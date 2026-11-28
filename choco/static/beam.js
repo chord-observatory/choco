@@ -12,8 +12,8 @@
 // Rows arrive in bursts of a pass (8 rows); they are drawn at their own
 // rate, one row of pixels per row, a few rows behind the newest, so the
 // picture moves steadily.  Frequency runs across, time down, the newest
-// row at the top.  A value is the bin's sum in sigma; a bin with nothing
-// in use (masked, no data) is left blank.
+// row at the top.  A value is the bin's sum in sigma; a masked bin is
+// drawn in grey and a bin with no data is left blank.
 (function () {
     "use strict";
 
@@ -57,16 +57,20 @@
         out[o + 3] = 255;
     }
 
-    // One colour per int8 value; -128, the stage's mark of a bin with
-    // nothing in use, stays a blank (transparent) pixel.
+    // One colour per int8 entry.  An entry is twice the bin's value (in
+    // 1/8 sigma) plus 1 when the bin is masked: a masked bin takes the grey
+    // of the colour its value would have, and is not in the histogram.
+    // -128, a bin without a value, stays a blank (transparent) pixel.
     var LUT = new Uint8ClampedArray(256 * 4);
     function setLut() {
         var stops = SCALES[scaleEl.value] || SCALES.afmhot;
         var total = 0, below = 0, v;
-        for (v = -127; v <= 127; v++) total += counts[v & 255];
-        for (v = -127; v <= 127; v++) {
-            var n = counts[v & 255];
-            colour(stops, total ? (below + n / 2) / total : (v + 127) / 254, LUT, (v & 255) * 4);
+        for (v = -63; v <= 63; v++) total += counts[(2 * v) & 255];
+        for (v = -63; v <= 63; v++) {
+            var n = counts[(2 * v) & 255], o = ((2 * v) & 255) * 4, g = ((2 * v + 1) & 255) * 4;
+            colour(stops, total ? (below + n / 2) / total : (v + 63) / 126, LUT, o);
+            LUT[g] = LUT[g + 1] = LUT[g + 2] = 0.2126 * LUT[o] + 0.7152 * LUT[o + 1] + 0.0722 * LUT[o + 2];
+            LUT[g + 3] = 255;
             below += n;
         }
         sinceLut = 0;
