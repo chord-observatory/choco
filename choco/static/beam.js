@@ -34,17 +34,29 @@
     var LEAD = 16;          // rows held back so the scroll does not wait for a poll
     var GAP = [179, 54, 46];
 
-    // The colour scales the page offers; the first is the default and the
-    // choice is kept in the browser.  The scale is histogram normalized:
-    // a value's place on it is the fraction of the bins on the screen
-    // that are below it, so the colours are spread evenly over the data.
+    // The colour scales and the normalizations the page offers; the first
+    // of each is the default and the choices are kept in the browser.  A
+    // normalization gives a value its place on the scale, from the unmasked
+    // bins on the screen:
+    //   histogram  the fraction of the bins that are below the value, so
+    //              the colours are spread evenly over the data
+    //   linear     between the 0.5th and the 99.5th percentile
+    //   log        from the 0.5th percentile to the largest value, the low
+    //              end stretched (log of 1 to 10)
+    //   fixed      -2 to +6 sigma whatever the data, so a colour is the
+    //              same value at all times
     var SCALES = {
         afmhot: [[0, 0, 0], [128, 0, 0], [255, 128, 0], [255, 255, 128], [255, 255, 255]],
         inferno: [[0, 0, 4], [31, 12, 72], [85, 15, 109], [136, 34, 106], [186, 54, 85],
                   [227, 89, 51], [249, 140, 10], [249, 201, 50], [252, 255, 164]]
     };
+    var NORMS = ["histogram", "linear", "log", "fixed"];
+    var FIXED = [-16, 48];  // the fixed normalization's ends, in 1/8 sigma
     var RELUT_ROWS = 24;    // rows drawn between two reckonings of the scale (1 s)
     var scaleEl = box.querySelector(".beam-scale");
+    var normEl = box.querySelector(".beam-norm");
+    var lowEl = box.querySelector(".beam-low");
+    var highEl = box.querySelector(".beam-high");
     var keyEl = box.querySelector(".beam-key canvas");
     var counts = new Float64Array(256);     // of each int8 value in `held`
     var held = [];          // the rows the histogram counts: those on the screen
@@ -64,16 +76,38 @@
     var LUT = new Uint8ClampedArray(256 * 4);
     function setLut() {
         var stops = SCALES[scaleEl.value] || SCALES.afmhot;
-        var total = 0, below = 0, v;
+        var norm = normEl.value, total = 0, below = 0, v;
+        var low = FIXED[0], high = FIXED[1];
         for (v = -63; v <= 63; v++) total += counts[(2 * v) & 255];
+        if (norm !== "fixed" && total) {
+            var seen = 0, top = -63;
+            low = high = null;
+            for (v = -63; v <= 63; v++) {
+                seen += counts[(2 * v) & 255];
+                if (low === null && seen >= 0.005 * total) low = v;
+                if (high === null && seen >= 0.995 * total) high = v;
+                if (counts[(2 * v) & 255] > 0) top = v;
+            }
+            if (norm === "log") high = top;
+            if (high <= low) high = low + 1;
+        }
+        var ends = norm !== "histogram";
+        lowEl.textContent = ends ? sigma(low) : "low";
+        highEl.textContent = ends ? sigma(high) : "high";
         for (v = -63; v <= 63; v++) {
             var n = counts[(2 * v) & 255], o = ((2 * v) & 255) * 4, g = ((2 * v + 1) & 255) * 4;
-            colour(stops, total ? (below + n / 2) / total : (v + 63) / 126, LUT, o);
+            var t = Math.min(Math.max((v - low) / (high - low), 0), 1);
+            if (norm === "log") t = Math.log(1 + 9 * t) / Math.LN10;
+            else if (norm === "histogram") t = total ? (below + n / 2) / total : (v + 63) / 126;
+            colour(stops, t, LUT, o);
             LUT[g] = LUT[g + 1] = LUT[g + 2] = 0.2126 * LUT[o] + 0.7152 * LUT[o + 1] + 0.0722 * LUT[o + 2];
             LUT[g + 3] = 255;
             below += n;
         }
         sinceLut = 0;
+    }
+    function sigma(v) {
+        return (v < 0 ? "−" : "+") + Math.abs(v / 8).toFixed(1) + "σ";
     }
     function count(data, sign) {
         for (var c = 0; c < data.length; c++) counts[data[c]] += sign;
@@ -89,25 +123,28 @@
         if (sinceLut >= RELUT_ROWS) setLut();
     }
     (function () {
-        var kept = null;
-        try { kept = localStorage.getItem("chocoBeamScale"); } catch (e) {}
-        Object.keys(SCALES).forEach(function (name, i) {
-            var o = document.createElement("option");
-            o.value = o.textContent = name;
-            o.selected = kept in SCALES ? name === kept : i === 0;
-            scaleEl.appendChild(o);
-        });
+        function choice(el, names, key, after) {
+            var kept = null;
+            try { kept = localStorage.getItem(key); } catch (e) {}
+            names.forEach(function (name, i) {
+                var o = document.createElement("option");
+                o.value = o.textContent = name;
+                o.selected = names.indexOf(kept) >= 0 ? name === kept : i === 0;
+                el.appendChild(o);
+            });
+            el.addEventListener("change", function () {
+                try { localStorage.setItem(key, el.value); } catch (e) {}
+                after();
+            });
+        }
         function key() {
             var kctx = keyEl.getContext("2d"), img = kctx.createImageData(keyEl.width, 1);
             for (var x = 0; x < keyEl.width; x++)
                 colour(SCALES[scaleEl.value], x / (keyEl.width - 1), img.data, x * 4);
             kctx.putImageData(img, 0, 0);
         }
-        scaleEl.addEventListener("change", function () {
-            try { localStorage.setItem("chocoBeamScale", scaleEl.value); } catch (e) {}
-            key();
-            setLut();
-        });
+        choice(scaleEl, Object.keys(SCALES), "chocoBeamScale", function () { key(); setLut(); });
+        choice(normEl, NORMS, "chocoBeamNorm", setLut);
         key();
     })();
 

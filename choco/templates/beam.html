@@ -67,8 +67,9 @@ table.beam-table td.beam-refused { color: var(--warn-text, var(--pico-muted-colo
         <span class="beam-state">waiting for kotekan</span>
         <span class="beam-clock"></span>
         <span class="beam-missed"></span>
-        <span class="beam-key">low <canvas width="64" height="1"></canvas> high
-            <select class="beam-scale" aria-label="Colour scale"></select> · histogram normalized · masked is grey</span>
+        <span class="beam-key"><span class="beam-low">low</span> <canvas width="64" height="1"></canvas> <span class="beam-high">high</span>
+            <select class="beam-scale" aria-label="Colour scale"></select>
+            <select class="beam-norm" aria-label="Normalization"></select> · masked is grey</span>
     </div>
 </div>
 {% endif %}
