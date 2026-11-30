@@ -9,7 +9,10 @@
     <dt>Last result</dt>
     <dd>{{ job.result }}{% if job.exit_status and job.exit_status != '0' %} (exit status {{ job.exit_status }}){% endif %}</dd>
     {% endif %}
-    {% if not job.systemd %}
+    {% if job.remote %}
+    <dt>Runs on</dt>
+    <dd><em>another host: no unit here; the status is its run record's{% if job.exit_status and job.exit_status != '0' %} (exit status {{ job.exit_status }}){% endif %}</em></dd>
+    {% elif not job.systemd %}
     <dt>systemd</dt>
     <dd><em>not reachable — unit state unknown</em></dd>
     {% endif %}

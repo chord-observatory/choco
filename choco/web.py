@@ -1884,7 +1884,8 @@ def _services_health(registry: dict | None = None) -> dict:
         if svc["kind"] == "job":
             # a copy: the reasons below belong to this job alone
             health[name] = dict(job_status(svc["unit"], state_file=svc["state_file"],
-                                           stale_after_s=svc["stale_after_s"]))
+                                           stale_after_s=svc["stale_after_s"],
+                                           run_file=svc.get("run_file")))
             if svc.get("run_file") and health[name]["health"] in ("degraded", "failed"):
                 health[name]["reasons"] = _run_reasons(svc["run_file"])
     return health
@@ -2088,7 +2089,7 @@ def _service_page_context(name: str, svc: dict) -> dict:
     and the pretty-printed raw state file.  Shared by /service/<name>
     and the page a folded job is shown on (the waterfall on /files)."""
     job = job_status(svc["unit"], state_file=svc["state_file"],
-                     stale_after_s=svc["stale_after_s"])
+                     stale_after_s=svc["stale_after_s"], run_file=svc.get("run_file"))
     timer = timer_status(svc["timer"]) if svc["timer"] else None
     # Pretty-printed raw state file, shown verbatim in a collapsed
     # <details> below the curated summary. Values already came from

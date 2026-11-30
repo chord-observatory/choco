@@ -254,3 +254,36 @@ class TestReadStateJson:
         p = tmp_path / "state.json"
         p.write_text("[1, 2, 3]")
         assert read_state_json(p) is None
+
+
+class TestJobOnAnotherHost:
+    """No unit file here and a run file: another host runs the job, and
+    the verdict is the run record's."""
+
+    @pytest.mark.parametrize("run,age_s,expect", [
+        ({"status": "ok", "exit_code": 0}, 60, "ok"),
+        ({"status": "skipped", "exit_code": 0}, 60, "ok"),        # a healthy run
+        ({"status": "degraded", "exit_code": 2}, 60, "degraded"),
+        ({"status": "failed", "exit_code": 1}, 60, "failed"),
+        ({"status": "ok", "exit_code": 0}, 9 * 3600, "stale"),    # it stopped running there
+        (None, None, "never_run"),
+    ])
+    def test_health_from_the_run_record(self, tmp_path, run, age_s, expect):
+        import json
+        run_file = tmp_path / "run.json"
+        if run is not None:
+            run_file.write_text(json.dumps(dict(run, time=time.time() - age_s)))
+        with _with_systemctl(), _patch_systemctl(_props(
+                LoadState="not-found", ExecMainExitTimestamp="")):
+            out = job_status(UNIT, state_file=tmp_path / "state.json", run_file=run_file)
+        assert out["health"] == expect and out["remote"] is True
+        assert out["systemd"] is False and out["running"] is False
+
+    def test_an_installed_unit_is_judged_by_systemd(self, tmp_path):
+        """The run file changes nothing for a job this host runs."""
+        import json
+        run_file = tmp_path / "run.json"
+        run_file.write_text(json.dumps({"status": "failed", "exit_code": 1, "time": 0}))
+        with _with_systemctl(), _patch_systemctl(_props(LoadState="loaded")):
+            out = job_status(UNIT, run_file=run_file)
+        assert out["health"] == "ok" and "remote" not in out

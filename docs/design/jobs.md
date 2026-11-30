@@ -212,6 +212,28 @@ the same to systemd; the journal had the answer and needed sudo.
 ``fpga.FileArchive`` serves the newest archive to the shared plot panel
 (``/api/eigencal/gain-data``, the F-engine gains' protocol).
 
+## A job on another host (2026-11-30)
+
+eigencal moved to the calibration host (corrcal): a transit solve took
+5.5 h on the choco VM (19,500 s on 2026-11-30, 128 elements and 7424
+channels, under the unit's 200 % CPU quota) and up to 6.4 GB of its 15.  The job is
+unchanged and still choco's code; what changed is where its unit lives.
+``choco.sh install --without-job eigencal`` installs the job's code and
+removes its units here.  The other host runs it with ``--state-dir`` on the
+data mount, and the deployment (chord-sysops) copies ``run.json``,
+``state.json`` and the ``gain_*.h5`` archives into ``/var/lib/choco/eigencal``
+on a timer.  choco therefore reads local files as before: a symlink to the
+mount was rejected because the job pages and ``/metrics`` read these files
+on the hub, where a wedged mount would stop every request.
+
+With no unit file (``LoadState`` ``not-found``) systemd has no verdict, so
+``job_status`` takes it from the run file, which every job run rewrites:
+``ok`` and ``skipped`` are healthy, ``degraded`` and ``failed`` as written,
+and ``stale`` when the record is older than ``REMOTE_RUN_STALE_S`` (8 h:
+longer than a transit solve, during which the file is not rewritten).
+``stale`` covers both the job stopping there and the copy stopping here.
+The journal stays on the other host (its syslog is in Loki).
+
 ## acqnotes: notes written into the data (2026-10)
 
 The per-acquisition READMEs began (2026-10-09) as ``tools/acqnotes``, scripts

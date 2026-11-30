@@ -29,7 +29,15 @@ _SYSTEMCTL_PROPS = (
     "SubState",
     "ExecMainStatus",
     "ExecMainExitTimestamp",
+    "LoadState",
 )
+
+# A job that another host runs (its unit is not installed here) is judged
+# by its run file, which it rewrites every run.  Older than this, the job
+# has stopped running there.  Longer than its longest run, during which the
+# file is not rewritten: an eigencal transit solve took 5.5 h on the choco
+# VM (2026-11-30).
+REMOTE_RUN_STALE_S = 8 * 3600
 
 # How old the EOP state file can be before we call it "stale".  The
 # job runs daily, so anything more than a day plus a little slop is a
@@ -126,8 +134,40 @@ def read_state_json(path: Path | str | None) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _remote_job_status(service_unit: str, state_file: Path | None,
+                       mtime: float | None, run_file: Path, now: float) -> dict:
+    """``job_status`` for a job whose unit is not installed on this host.
+
+    Another host runs it and writes its files where choco reads them, so
+    the verdict is the run file's: ``status`` as the job wrote it
+    (``skipped`` is a healthy run), ``stale`` when the file is older than
+    ``REMOTE_RUN_STALE_S``, ``never_run`` without one.
+    """
+    run = read_state_json(run_file)
+    health, exit_status = "never_run", None
+    if run is not None:
+        status = str(run.get("status") or "")
+        health = ("ok" if status in ("ok", "skipped")
+                  else "degraded" if status == "degraded" else "failed")
+        exit_status = None if run.get("exit_code") is None else str(run["exit_code"])
+        try:
+            age = now - float(run.get("time"))
+        except (TypeError, ValueError):
+            age = None
+        if age is None or age > REMOTE_RUN_STALE_S:
+            health = "stale"
+    return {
+        "health": health, "running": False, "state_mtime": mtime,
+        "result": None, "active_state": None, "sub_state": None,
+        "exit_status": exit_status, "systemd": False, "remote": True,
+        "unit": service_unit,
+        "state_file": str(state_file) if state_file else None,
+    }
+
+
 def job_status(service_unit: str, state_file: Path | None = None,
-               stale_after_s: float | None = None) -> dict:
+               stale_after_s: float | None = None,
+               run_file: Path | None = None) -> dict:
     """Best-effort health snapshot of a oneshot job.
 
     Combines two cheap signals, either of which may be unavailable:
@@ -156,6 +196,9 @@ def job_status(service_unit: str, state_file: Path | None = None,
     unit whose last exit status is 2 therefore reports ``degraded``
     rather than ``failed``.
 
+    A unit systemd has no file for (``LoadState`` ``not-found``) with a
+    *run_file* is a job another host runs: see ``_remote_job_status``.
+
     Returns a dict with ``health`` (``ok`` / ``degraded`` / ``stale`` /
     ``failed`` / ``never_run`` / ``unknown``), ``running``,
     ``state_mtime`` (epoch or ``None``), and raw systemd fields for the
@@ -170,6 +213,9 @@ def job_status(service_unit: str, state_file: Path | None = None,
             mtime = state_file.stat().st_mtime
         except OSError:
             mtime = None
+
+    if run_file is not None and (props or {}).get("LoadState") == "not-found":
+        return _remote_job_status(service_unit, state_file, mtime, Path(run_file), now)
 
     result = (props or {}).get("Result", "").strip()
     ran = (props or {}).get("ExecMainExitTimestamp", "").strip() not in ("", "n/a")

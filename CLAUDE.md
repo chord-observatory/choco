@@ -361,6 +361,12 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   folded into the DATA tag): no badge or landing row of its own and
   `/service/<name>` redirects, but `/api/status` and `/metrics` still
   report it by name.
+- A job another host runs is installed with `choco.sh install
+  --without-job <name>`: its code, no units.  choco still reads
+  `<state_dir>/<name>/` on local disk, never the other host's mount, so
+  the deployment copies the job's files there; with no unit file,
+  `job_status` takes the verdict from `run.json` and calls it `stale`
+  after `REMOTE_RUN_STALE_S`.
 - A job taken out of the repo goes into `RETIRED_JOBS` in `choco.sh`:
   install copies jobs without deleting, so its units would go on running
   from the old copy, unseen.  Its config block goes into `_RETIRED_KEYS`.

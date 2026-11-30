@@ -27,6 +27,7 @@ cd choco
 sudo ./choco.sh install                   # install; prompts to overwrite existing configs
 sudo ./choco.sh install --overwrite-configs  # overwrite configs without prompting
 sudo ./choco.sh install --keep-configs       # keep existing configs without prompting
+sudo ./choco.sh install --without-job eigencal  # install no units for a job that another host runs
 sudo $EDITOR /etc/choco/config.yaml  # edit server.proxy_auth + secret_key
 sudo systemctl restart choco
 ```

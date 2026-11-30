@@ -169,10 +169,23 @@ deploy_wiring_tables() {
 
 cmd_install() {
     local overwrite_configs=""
+    # Jobs another host runs (--without-job <job>, repeatable): their code
+    # is installed, their units are not, and choco reads their run file.
+    local without_jobs=" "
+    # True for a unit file (jobs/<job>/choco-*) of a --without-job job.
+    unit_without_job() {
+        case "$without_jobs" in *" $(basename "$(dirname "$1")") "*) return 0 ;; esac
+        return 1
+    }
     while [ $# -gt 0 ]; do
         case "$1" in
             --overwrite-configs)  overwrite_configs=yes; shift ;;
             --keep-configs)       overwrite_configs=no; shift ;;
+            --without-job)
+                if [ ! -d "$SCRIPT_DIR/jobs/${2:-}" ] || [ -z "${2:-}" ]; then
+                    echo "--without-job: no job '${2:-}' in jobs/"; exit 1
+                fi
+                without_jobs="$without_jobs$2 "; shift 2 ;;
             *) echo "Unknown install option: $1"; exit 1 ;;
         esac
     done
@@ -367,6 +380,13 @@ PY
     # systemd units: main service + any job units (jobs/<name>/choco-*.{service,timer})
     cp "$SCRIPT_DIR/jobs/choco.service" /etc/systemd/system/
     cp "$SCRIPT_DIR"/jobs/*/choco-*.{service,timer} /etc/systemd/system/ 2>/dev/null || true
+    # A --without-job job's units go, enabled links first (disable needs
+    # the unit file to find them): another host runs that job.
+    for unit in "$SCRIPT_DIR"/jobs/*/choco-*.{service,timer}; do
+        [ -f "$unit" ] && unit_without_job "$unit" || continue
+        systemctl disable --now "$(basename "$unit")" 2>/dev/null || true
+        rm -f "/etc/systemd/system/$(basename "$unit")"
+    done
     # `systemctl set-property` (an operator raising a memory line mid-run,
     # say) writes a drop-in under /run or /etc/systemd/system.control that
     # outranks the unit file -- silently, and across a daemon-reload -- so
@@ -409,13 +429,14 @@ PY
         # "run on choco start") can be enabled; timer-only units such as
         # choco-waterfall.service are static, and systemctl enable on one
         # just prints a long "no installation config" notice.
-        if [ -f "$unit" ] && grep -q '^\[Install\]' "$unit"; then
+        if [ -f "$unit" ] && ! unit_without_job "$unit" && grep -q '^\[Install\]' "$unit"; then
             systemctl enable "$(basename "$unit")"
         fi
     done
     # Timers are safe to start: that only schedules the job.
     for unit in "$SCRIPT_DIR"/jobs/*/choco-*.timer; do
-        [ -f "$unit" ] && systemctl enable --now "$(basename "$unit")"
+        [ -f "$unit" ] && ! unit_without_job "$unit" || continue
+        systemctl enable --now "$(basename "$unit")"
     done
 
     systemctl enable choco
@@ -749,6 +770,7 @@ cmd_help() {
     echo "  install     System install to $INSTALL_DIR and start daemon (requires root)"
     echo "                --overwrite-configs   Overwrite existing configs without prompting"
     echo "                --keep-configs        Keep existing configs without prompting"
+    echo "                --without-job <job>   Install no units for a job another host runs (repeatable)"
     echo "  uninstall   Remove daemon, iptables rules, and $INSTALL_DIR (requires root)"
     echo "  run         Run choco locally against config.yaml (requires root; extra args forwarded)"
     echo "  develop     Run a loopback-only dev instance: no auth, no TLS, dev/ configs (no root)"
