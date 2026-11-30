@@ -59,7 +59,7 @@
     var highEl = box.querySelector(".beam-high");
     var keyEl = box.querySelector(".beam-key canvas");
     var counts = new Float64Array(256);     // of each int8 value in `held`
-    var held = [];          // the rows the histogram counts: those on the screen
+    var held = [];          // the rows on the screen, oldest first; the histogram counts them
     var sinceLut = Infinity;
 
     function colour(stops, t, out, o) {
@@ -114,11 +114,13 @@
     }
     function hold(rows) {
         for (var r = 0; r < rows.length; r++) {
-            if (rows[r].gap) continue;
-            count(rows[r].data, 1);
-            held.push(rows[r].data);
+            if (!rows[r].gap) count(rows[r].data, 1);
+            held.push(rows[r]);
         }
-        while (held.length > SHOWN) count(held.shift(), -1);
+        while (held.length > SHOWN) {
+            var gone = held.shift();
+            if (!gone.gap) count(gone.data, -1);
+        }
         sinceLut += rows.length;
         if (sinceLut >= RELUT_ROWS) setLut();
     }
@@ -143,8 +145,8 @@
                 colour(SCALES[scaleEl.value], x / (keyEl.width - 1), img.data, x * 4);
             kctx.putImageData(img, 0, 0);
         }
-        choice(scaleEl, Object.keys(SCALES), "chocoBeamScale", function () { key(); setLut(); });
-        choice(normEl, NORMS, "chocoBeamNorm", setLut);
+        choice(scaleEl, Object.keys(SCALES), "chocoBeamScale", function () { key(); setLut(); paint(held); });
+        choice(normEl, NORMS, "chocoBeamNorm", function () { setLut(); paint(held); });
         key();
     })();
 
@@ -230,6 +232,15 @@
             ctx.drawImage(canvas, 0, 0, columns, SHOWN - k, 0, k, columns, SHOWN - k);
             ctx.globalCompositeOperation = "source-over";
         }
+        paint(rows);
+        for (var r = k - 1; r >= 0; r--)
+            if (!rows[r].gap) { drawn = rows[r].n; break; }
+    }
+
+    // Puts `rows` (oldest first) at the top of the picture.
+    function paint(rows) {
+        var k = rows.length;
+        if (!k || !columns) return;
         var img = ctx.createImageData(columns, k), out = img.data;
         for (var r = 0; r < k; r++) {
             var row = rows[k - 1 - r], o = r * columns * 4;
@@ -241,7 +252,6 @@
                     out[o] = LUT[i]; out[o + 1] = LUT[i + 1]; out[o + 2] = LUT[i + 2]; out[o + 3] = LUT[i + 3];
                 }
             }
-            if (!row.gap) drawn = row.n;
         }
         ctx.putImageData(img, 0, 0);
     }
