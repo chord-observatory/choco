@@ -49,6 +49,24 @@ def freq_axis(f: h5py.File) -> tuple[np.ndarray, np.ndarray]:
             np.asarray(freq["width"], dtype=np.float64).reshape(-1))
 
 
+def freq_ids(centre, width) -> np.ndarray:
+    """kotekan's frequency id of each row of a frequency axis.
+
+    In the first Nyquist zone a channel's centre is ``id * width``
+    (CHORDTelescope::to_freq_MHz: 768 at 150 MHz, 0.1953125 MHz wide).
+    An axis that does not sit on that grid raises ``ValueError``.
+    """
+    centre, width = np.asarray(centre, dtype=np.float64), np.asarray(width, dtype=np.float64)
+    if not (width > 0).all():
+        raise ValueError("frequency axis has a width that is not positive: "
+                         "not the first Nyquist zone, no frequency ids")
+    ids = np.rint(centre / width)
+    if (ids < 0).any() or not np.allclose(centre, ids * width, rtol=0, atol=1e-3 * width.min()):
+        raise ValueError("frequency centres are not whole multiples of the "
+                         "channel width: no frequency ids")
+    return ids.astype(np.int64)
+
+
 def prod_axis(f: h5py.File) -> tuple[np.ndarray, np.ndarray]:
     """``(input_a, input_b)``: the two elements of each product of ``vis``."""
     prod = f["index_map"]["prod"][()]

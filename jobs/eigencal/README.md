@@ -76,7 +76,9 @@ and does real work only once per transit, at night.
 The gains use the multiply convention (multiply visibilities by
 `g_i · g_j*` to calibrate, amplitudes referenced to the source flux so
 calibrated data come out in Jy); `weight` is the per-cell inverse variance
-from the fit, `0` marking cells with no valid gain. Arrays travel
+from the fit, `0` marking cells with no valid gain. `freq_id` is kotekan's
+frequency id of each row of `gain` (channel centre / width; 768 at 150 MHz):
+kotekan's `bufferGains` takes its own channels from the rows by it. Arrays travel
 base64-encoded (`{shape, dtype, encoding, data}`) inside choco's group-update
 API: eigencal POSTs `{"action": "updatable_config", "endpoint":
 "updatable_config/gains", "values": {…}}` to `<choco.url>/update/<group>`,
@@ -166,8 +168,6 @@ These encode conventions that cannot be checked without real CHORD data
   and rotated to East/North with `grid_orientation` (v_grid = R · v_topo,
   so positions @ R); verified against the kotekan source, not yet against
   a fitted transit;
-- **kotekan gain endpoint** (`choco.endpoint`) and the exact payload keys the
-  kotekan gain-apply stage expects;
 - ~~the N² file's **time convention**~~ — verified 2026-09-13: CHORD files
   have no `index_map/time`; `n2_io` reads the root-level
   `time_center_t_inst_ns` (unix ns, already the integration centre);

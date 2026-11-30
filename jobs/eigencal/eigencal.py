@@ -7,8 +7,8 @@ if so read the transit from kotekan's N² output files, eigendecompose the
 per-polarisation visibility matrix at each (time, frequency), fit the
 complex per-input response over the transit (``transit_fit.fit_transits``
 — the science of CHIME's ch_cal point-source calibrator, vectorised),
-archive one HDF5 file, and POST ``{update_id, start_time, gain, weight}``
-through choco's group-update API to every kotekan node in the group.
+archive one HDF5 file, and POST ``{update_id, start_time, freq_id, gain,
+weight}`` through choco's group-update API to every kotekan node in the group.
 
 No daemon, no dataset manager, no state between runs beyond the archive
 directory (which doubles as the already-processed record).  Flagging is
@@ -43,6 +43,7 @@ from astropy.coordinates import CIRS, AltAz, EarthLocation, SkyCoord, get_sun
 from astropy.time import Time
 
 import n2_io
+from choco import n2file
 from choco.dishlabels import pol_suffix
 from choco.acqtree import ACQ_NAME_RE, file_index
 from choco.observatory import SITE_HEIGHT_M, SITE_LAT_DEG, SITE_LON_DEG, SOURCES
@@ -573,7 +574,7 @@ def process_transit(cfg, transit_unix, eph):
              "over %d calibrated of %d elements",
              time.time() - t0, 100 * good_frac, calibrated.size, ninput)
     return {"gain": gain, "weight": weight, "chisq_per_dof": chisq_per_dof,
-            "freq_mhz": freq, "labels": labels, "transit_time": transit_unix,
+            "freq_mhz": freq, "freq_width_mhz": meta0.freq_width_mhz, "labels": labels, "transit_time": transit_unix,
             "source": cfg["source"]["name"], "good_frac": good_frac,
             "pols": list(pols), "lam_peak": lam_peak, "dyn_rng": dyn_rng,
             "n_calibrated": int(calibrated.size), "n_elements": int(ninput)}
@@ -596,6 +597,8 @@ def build_payload(result, choco_cfg, now):
         "update_id": f"eigencal_{tag}_{result['source'].lower()}",
         "start_time": now + float(choco_cfg["sync_delay"]),
         "transition_interval": float(choco_cfg["transition_interval"]),
+        # kotekan's bufferGains picks its own channels out of `gain` by these
+        "freq_id": n2file.freq_ids(result["freq_mhz"], result["freq_width_mhz"]).tolist(),
         "gain": encode_array(result["gain"].astype(np.complex64)),
         "weight": encode_array(result["weight"].astype(np.float32)),
     }

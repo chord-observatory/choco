@@ -62,3 +62,14 @@ def test_the_web_process_imports_no_scientific_stack():
          "'choco.n2file', 'choco.healpix') if m in sys.modules))"],
         capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "[]"
+
+
+def test_freq_ids():
+    """A channel's id is its centre over its width, as kotekan numbers the
+    first Nyquist zone; an axis off that grid has none."""
+    width = np.full(3, 0.1953125)
+    assert n2file.freq_ids([150.0, 150.1953125, 1599.8046875], width).tolist() == [768, 769, 8191]
+    with pytest.raises(ValueError, match="whole multiples"):
+        n2file.freq_ids([150.05, 150.2453125, 150.440625], width)
+    with pytest.raises(ValueError, match="not positive"):
+        n2file.freq_ids([150.0, 150.1953125, 150.390625], -width)

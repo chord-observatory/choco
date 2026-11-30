@@ -338,3 +338,17 @@ def test_newest_files_go_by_kotekan_names_not_mtimes(tmp_path):
     files = eigencal.newest_files({"kotekan_file": str(tmp_path / "acq_*" / "*.h5")})
     assert [os.path.basename(p)[:14] for p in files] == ["vis_0000000008", "vis_0000000007",
                                                          "vis_0000000005"]
+
+
+def test_payload_names_each_row_by_frequency_id():
+    """kotekan's bufferGains selects its channels from `gain` by freq_id and
+    needs every key of its config block in the POST."""
+    result = {"transit_time": 1.8e9, "source": "TAU_A",
+              "freq_mhz": np.array([150.0, 150.1953125]),
+              "freq_width_mhz": np.full(2, 0.1953125),
+              "gain": np.ones((2, 4), np.complex64), "weight": np.ones((2, 4), np.float32)}
+    payload = eigencal.build_payload(result, {"sync_delay": 5.0, "transition_interval": 0.0}, 100.0)
+    assert set(payload) == {"update_id", "start_time", "transition_interval",
+                            "freq_id", "gain", "weight"}
+    assert payload["freq_id"] == [768, 769]
+    assert payload["gain"]["shape"] == [2, 4] and payload["gain"]["dtype"] == "complex64"
