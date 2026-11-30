@@ -13,7 +13,7 @@
 // rate, one row of pixels per row, a few rows behind the newest, so the
 // picture moves steadily.  Frequency runs across, time down, the newest
 // row at the top.  A value is the bin's sum in sigma; a masked bin is
-// drawn in grey and a bin with no data is left blank.
+// drawn darker and a bin with no data is left blank.
 (function () {
     "use strict";
 
@@ -52,6 +52,7 @@
     };
     var NORMS = ["histogram", "linear", "log", "fixed"];
     var FIXED = [-16, 48];  // the fixed normalization's ends, in 1/8 sigma
+    var MASKED = 0.4;       // brightness of a masked bin's colour
     var RELUT_ROWS = 24;    // rows drawn between two reckonings of the scale (1 s)
     var scaleEl = box.querySelector(".beam-scale");
     var normEl = box.querySelector(".beam-norm");
@@ -70,8 +71,8 @@
     }
 
     // One colour per int8 entry.  An entry is twice the bin's value (in
-    // 1/8 sigma) plus 1 when the bin is masked: a masked bin takes the grey
-    // of the colour its value would have, and is not in the histogram.
+    // 1/8 sigma) plus 1 when the bin is masked: a masked bin takes the colour
+    // its value would have, darkened, and is not in the histogram.
     // -128, a bin without a value, stays a blank (transparent) pixel.
     var LUT = new Uint8ClampedArray(256 * 4);
     function setLut() {
@@ -100,7 +101,7 @@
             if (norm === "log") t = Math.log(1 + 9 * t) / Math.LN10;
             else if (norm === "histogram") t = total ? (below + n / 2) / total : (v + 63) / 126;
             colour(stops, t, LUT, o);
-            LUT[g] = LUT[g + 1] = LUT[g + 2] = 0.2126 * LUT[o] + 0.7152 * LUT[o + 1] + 0.0722 * LUT[o + 2];
+            for (var k = 0; k < 3; k++) LUT[g + k] = MASKED * LUT[o + k];
             LUT[g + 3] = 255;
             below += n;
         }
