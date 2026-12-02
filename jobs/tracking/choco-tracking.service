@@ -1,0 +1,28 @@
+[Unit]
+Description=choco job: tracking beams on the targets in transit
+Requires=choco.service
+After=choco.service
+
+[Service]
+Type=oneshot
+# systemd owns /var/lib/choco/tracking (creates it with the right
+# ownership) and exports it as $STATE_DIRECTORY; targets.yaml (written by
+# choco's Beams page), state.json, history.jsonl and run.json live there.
+# What the job publishes are two updatable endpoints, through choco's API.
+StateDirectory=choco/tracking
+User=choco
+Group=choco
+ExecStart=/opt/choco/jobs/run-job.sh tracking/tracking.py /etc/choco/tracking.yaml
+# No Restart: a run that cannot reach choco exits 2 and the next tick
+# sends the same change.  Exit 1 = config error / bug, or a targets.yaml
+# that does not check; the beams stay as they were.
+Nice=10
+# A YAML read and, when a window opens, one astropy conversion: the caps
+# are backstops.
+CPUQuota=100%
+CPUWeight=20
+MemoryHigh=512M
+MemoryMax=1G
+
+[Install]
+WantedBy=choco.service

@@ -21,17 +21,23 @@ def desired(value):
 
 class TestBeamPage:
     def test_requires_login(self, client):
-        assert client.get("/beam", follow_redirects=False).status_code == 302
-        assert client.get("/beam/waterfall", follow_redirects=False).status_code == 302
+        assert client.get("/triggering", follow_redirects=False).status_code == 302
+        assert client.get("/triggering/waterfall", follow_redirects=False).status_code == 302
 
-    def test_menu_has_beam_under_acquisitions(self, client):
+    def test_menu_has_triggering_under_acquisitions(self, client):
         login(client)
         body = client.get("/files").data.decode()
-        assert body.index('href="/files"') < body.index('href="/beam"') < body.index("Sky maps")
+        assert (body.index('href="/files"') < body.index('href="/triggering"')
+                < body.index("Sky maps"))
+
+    def test_the_old_address_redirects(self, client):
+        login(client)
+        resp = client.get("/beam", follow_redirects=False)
+        assert resp.status_code == 302 and resp.headers["Location"].endswith("/triggering")
 
     def test_page_without_a_search(self, client):
         login(client)
-        body = client.get("/beam").data.decode()
+        body = client.get("/triggering").data.decode()
         assert "nothing to draw" in body and "static/beam.js" not in body
         assert "no search with a candidate_file" in body
 
@@ -44,8 +50,8 @@ class TestBeamPage:
                                    "result": "forwarded", "event_id": 10103,
                                    "request": {"dm": 242.4}, "nodes": {"cx/cx1": {}}}) + "\n")
         with desired(config(tmp_path)):
-            body = client.get("/beam").data.decode()
-            partial = client.get("/partials/beam/events").data.decode()
+            body = client.get("/triggering").data.decode()
+            partial = client.get("/partials/triggering/events").data.decode()
         assert 'id="beam-waterfall"' in body and "static/beam.js" in body
         assert 'data-column-mhz="1.5625"' in body
         for text in (body, partial):
@@ -63,7 +69,7 @@ class TestBeamWaterfall:
 
     def test_rows_after_a_number(self, client, tmp_path):
         login(client)
-        resp, peek = self.get(client, tmp_path, "/beam/waterfall?after=1001", [frame()])
+        resp, peek = self.get(client, tmp_path, "/triggering/waterfall?after=1001", [frame()])
         assert resp.status_code == 200 and resp.content_type == "application/octet-stream"
         assert resp.data == bytes(range(6, 12))
         assert resp.headers["X-Beam-First"] == "1002"
@@ -78,8 +84,8 @@ class TestBeamWaterfall:
         login(client)
         (tmp_path / "c.jsonl").write_text(json.dumps(candidate(5000.0, fpga_seq=8192 * 1000)) + "\n")
         with desired(config(tmp_path)):
-            client.get("/partials/beam/events")          # reads the candidate file
-        resp, _ = self.get(client, tmp_path, "/beam/waterfall", [frame()])
+            client.get("/partials/triggering/events")          # reads the candidate file
+        resp, _ = self.get(client, tmp_path, "/triggering/waterfall", [frame()])
         assert resp.data == bytes(range(12)) and resp.headers["X-Beam-First"] == "1000"
         # The newest row, 1003, ends four rows after the candidate's sequence number.
         assert abs(float(resp.headers["X-Beam-End-Unix"]) - (5000.0 + 4 * 8192 * 5.12e-6)) < 2e-3
@@ -88,25 +94,25 @@ class TestBeamWaterfall:
         login(client)
         with desired(config(tmp_path)), \
                 patch.object(Node, "get_buffer_frame", side_effect=[frame()]) as peek:
-            assert client.get("/beam/waterfall?after=1000").data == bytes(range(3, 12))
-            assert client.get("/beam/waterfall?after=1002").data == bytes(range(9, 12))
+            assert client.get("/triggering/waterfall?after=1000").data == bytes(range(3, 12))
+            assert client.get("/triggering/waterfall?after=1002").data == bytes(range(9, 12))
         assert peek.call_count == 1
 
     def test_errors(self, client, app, tmp_path):
         login(client)
-        assert client.get("/beam/waterfall").status_code == 404
-        resp, _ = self.get(client, tmp_path, "/beam/waterfall?after=-1", [frame()])
+        assert client.get("/triggering/waterfall").status_code == 404
+        resp, _ = self.get(client, tmp_path, "/triggering/waterfall?after=-1", [frame()])
         assert resp.status_code == 400
-        resp, _ = self.get(client, tmp_path, "/beam/waterfall?after=1e3", [frame()])
+        resp, _ = self.get(client, tmp_path, "/triggering/waterfall?after=1e3", [frame()])
         assert resp.status_code == 400
-        resp, _ = self.get(client, tmp_path, "/beam/waterfall", [None])
+        resp, _ = self.get(client, tmp_path, "/triggering/waterfall", [None])
         assert resp.status_code == 502 and resp.get_json() == {"error": "kotekan unreachable"}
         app.config.pop("beam_frames")
-        resp, _ = self.get(client, tmp_path, "/beam/waterfall",
+        resp, _ = self.get(client, tmp_path, "/triggering/waterfall",
                            [{"error": "no full frame currently in buffer"}])
         assert resp.status_code == 404
         app.config.pop("beam_frames")
-        resp, peek = self.get(client, tmp_path, "/beam/waterfall", [frame()],
+        resp, peek = self.get(client, tmp_path, "/triggering/waterfall", [frame()],
                               waterfall_buf="../etc")
         assert resp.status_code == 404 and peek.call_count == 0
         assert beam.FRAME_TTL_S < 0.34          # one read per search pass at most

@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% from "_service_macros.html" import job_tone, job_label, tag %}
+
+{% block title %}Beams — CHOCO{% endblock %}
+
+{% block styles %}
+/* The timeline (tracking.timeline): the count of beams in use on top (the
+   info tint; the warn tone when every beam is taken), then a lane per
+   target on the surface tint with its windows in the info tone, the open
+   one in the ok tone; now as a line in the bad tone. */
+svg.tl { display: block; width: 100%; max-width: 1100px; height: auto; margin: 0.5em 0; }
+svg.tl .lane { fill: var(--surface); stroke: var(--surface-border); stroke-width: 0.5; }
+svg.tl .some { fill: var(--info-soft); }
+svg.tl .full { fill: var(--warn); }
+svg.tl .win { fill: var(--info); }
+svg.tl .win.open { fill: var(--ok); }
+svg.tl .now { stroke: var(--bad); stroke-width: 1.5; }
+svg.tl .tick { stroke: var(--surface-border); stroke-width: 0.5; }
+svg.tl .lbl { font-family: var(--pico-font-family-monospace); font-size: 11px; fill: var(--pico-muted-color); }
+svg.tl .n { font-family: var(--pico-font-family-monospace); font-size: 10.5px; fill: currentColor; }
+svg.tl .ax { font-family: var(--pico-font-family-monospace); font-size: 10.5px; fill: var(--pico-muted-color); }
+.tl-key { font-size: 0.85em; color: var(--pico-muted-color); }
+.tl-key span { display: inline-block; margin-right: 1em; }
+.tl-key i { display: inline-block; width: 1.4em; height: 0.8em; vertical-align: -0.05em; margin-right: 0.3em; border-radius: 2px; }
+.tl-key .win { background: var(--info); } .tl-key .open { background: var(--ok); }
+.tl-key .some { background: var(--info-soft); } .tl-key .full { background: var(--warn); }
+table.targets td, table.targets th { font-size: 0.9em; padding: 0.3em 0.8em; white-space: nowrap; }
+table.targets td.num { text-align: right; font-family: var(--pico-font-family-monospace); }
+table.targets tr.disabled td { color: var(--pico-muted-color); }
+table.targets form { display: inline; margin: 0; }
+.target-form input[type="text"] { flex: 1 1 9em; }
+.target-form label input[type="text"] { flex: 0 0 5em; width: 5em; }
+{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <h2>
+        <span class="crumb">{{ menu_group }}</span><span class="crumb-sep">/</span>Beams
+        {{ tag(job_tone(job.health, job.running), job_label(job.health, job.running)) }}
+    </h2>
+</div>
+<p class="note">kotekan forms {{ num_beams }} tracking beams on the X-engines. Each target here gets one
+    of them while its window around transit is open, and the receiver node writes the beams' power
+    (<code>bb_power</code>, with the pointings in <code>bb_pointing</code>) only while a beam is on.
+    A target keeps its beam for the whole window; a window that opens takes the lowest free beam, so
+    the beam of a target can differ from day to day. At most {{ num_beams }} windows may be open
+    together: an edit that needs more is refused.</p>
+
+<div id="beams"
+     hx-get="{{ request.script_root }}/partials/beams"
+     hx-trigger="every 30s"
+     hx-swap="innerHTML">
+{% include "_beams.html" %}
+</div>
+
+<h3>Add or replace a target</h3>
+<form method="post" action="{{ request.script_root }}/beams/set" class="action-row target-form">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <input type="text" name="name" placeholder="name" required maxlength="32" class="mono">
+    <input type="text" name="ra" placeholder="RA (ICRS)" required class="mono">
+    <input type="text" name="dec" placeholder="Dec (ICRS)" required class="mono">
+    <label title="Half the window around transit, in minutes">window &plusmn;
+        <input type="text" name="half_window_min" value="{{ '%g' % default_half_window }}" class="mono" size="4"> min</label>
+    <button type="submit" class="btn-inline">Save</button>
+</form>
+<p class="note">ICRS (J2000) coordinates: degrees (<code>83.6331 22.0145</code>), or sexagesimal with the
+    right ascension in hours (<code>05:34:31.9 +22:00:52</code>). choco converts them to the apparent
+    (CIRS) position kotekan takes when the window opens. A name that is in the list replaces that
+    target. A window of &plusmn;{{ '%g' % max_half_window }} min never closes.</p>
+
+<section id="job">
+<div class="section-head">
+    <h3>The job</h3>
+    {{ tag(job_tone(job.health, job.running), job_label(job.health, job.running)) }}
+</div>
+<p class="note">Runs every minute: it switches a beam on up to a minute before its window opens and off at
+    the window's end, and sends kotekan the beams only when one changes. <code>history.jsonl</code> in its
+    state directory has a line per change: which target each beam followed, and when.</p>
+<div id="service-status"
+     hx-get="{{ request.script_root }}/partials/service-status/{{ name }}"
+     hx-trigger="every 30s"
+     hx-swap="innerHTML">
+{% include "_service_status.html" %}
+</div>
+{% set lines_href = request.script_root ~ '/beams' %}{% set lines_anchor = '#job' %}
+{% include "_service_tail.html" %}
+</section>
+{% endblock %}

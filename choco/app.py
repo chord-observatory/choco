@@ -313,6 +313,8 @@ def create_app(
     )
     # The GNSS transit forecast (kvand's gnss-fengine service).  Its
     # boresight is checked against the pointing job's latest array value.
+    # The site's zone, for local times beside UTC (the transit and Beams pages)
+    app.config["site_tz"] = site_tz((config.get("waterfall") or {}).get("timezone"))
     gnss_cfg = config.get("gnss") or {}
     transit_monitor = TransitMonitor(
         host=gnss_cfg.get("host") or None,
@@ -321,7 +323,7 @@ def create_app(
         min_quiet_s=gnss_cfg.get("min_quiet_s"),
         pointing=lambda: (read_state_json(Path(app.config["state_dir"]) / "pointing" / STATE_NAME)
                           or {}).get("array_value"),
-        tz=site_tz((config.get("waterfall") or {}).get("timezone")),
+        tz=app.config["site_tz"],
     )
 
     # Data-file roots for /files.  Scanned on demand (and cached), never

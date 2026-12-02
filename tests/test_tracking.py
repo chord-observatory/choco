@@ -1,0 +1,182 @@
+"""choco.tracking: the targets file, when a target transits, how many
+beams a list needs and which beam a target gets."""
+
+import pytest
+
+from choco import tracking
+from choco.tracking import SIDEREAL_DAY_S, TICK_S
+
+NOW = 1796100000.0          # 2026-12-01
+
+
+def target(name="Tau A", ra=83.63308, dec=22.0145, half=10.0, enabled=True):
+    return {"name": name, "ra_deg": ra, "dec_deg": dec, "half_window_min": half,
+            "enabled": enabled}
+
+
+def spaced(n, minutes, half=10.0, ra0=100.0):
+    """*n* targets whose transits follow each other by *minutes*."""
+    return [target(f"t{i}", (ra0 + i * minutes / 4) % 360, 20.0, half) for i in range(n)]
+
+
+class TestAngles:
+    @pytest.mark.parametrize("text,hours,want", [
+        ("83.633", True, 83.633), ("05:34:31.9", True, 83.632917),
+        ("05h34m31.9s", True, 83.632917), ("+22 00 52", False, 22.014444),
+        ("-00:30:00", False, -0.5), ("22d00m52s", False, 22.014444)])
+    def test_reads(self, text, hours, want):
+        assert tracking.parse_angle(text, hours=hours) == pytest.approx(want, abs=1e-6)
+
+    @pytest.mark.parametrize("text", ["", "five", "05:61:00", "05:00:60", "nan", "inf", "1:2"])
+    def test_refuses(self, text):
+        with pytest.raises(ValueError):
+            tracking.parse_angle(text, hours=True)
+
+
+class TestTargets:
+    def test_a_form_row_is_normalised(self):
+        t = tracking.check_target({"name": " Crab ", "ra_deg": "05:34:31.9",
+                                   "dec_deg": "+22:00:52", "half_window_min": "15"})
+        assert t == {"name": "Crab", "ra_deg": 83.632917, "dec_deg": 22.014444,
+                     "half_window_min": 15.0, "enabled": True}
+
+    @pytest.mark.parametrize("change", [
+        {"name": ""}, {"name": "a/b"}, {"name": "x" * 33}, {"name": "<b>"},
+        {"ra_deg": 360}, {"ra_deg": -1}, {"dec_deg": 91}, {"dec_deg": "north"},
+        {"half_window_min": 0}, {"half_window_min": 721}, {"half_window_min": "long"},
+        {"enabled": "yes"}])
+    def test_refuses(self, change):
+        with pytest.raises(ValueError):
+            tracking.check_target({**target(), **change})
+
+    def test_round_trip_and_no_file(self, tmp_path):
+        path = tmp_path / "tracking" / tracking.TARGETS_NAME
+        assert tracking.read_targets(path) == []
+        tracking.write_targets(path, [target(), target("B", 10, -5, 30, False)])
+        assert tracking.read_targets(path) == [target(), target("B", 10, -5, 30, False)]
+        assert path.read_text().startswith("# The tracking beams' targets")
+
+    def test_a_name_twice_or_a_bad_file_is_refused(self, tmp_path):
+        with pytest.raises(ValueError, match="twice"):
+            tracking.check_targets([target(), target()])
+        path = tmp_path / tracking.TARGETS_NAME
+        for text in ("targets: [", "- a list", "targets: {a: 1}", "targets: [{name: x}]"):
+            path.write_text(text)
+            with pytest.raises(ValueError, match=path.name):
+                tracking.read_targets(path)
+
+
+class TestTransit:
+    def test_tau_a(self):
+        # 2026-12-01 23:33:52 UTC by astropy (CIRS RA against the Earth
+        # rotation angle at the site's longitude); the job's suite checks
+        # the same against astropy itself
+        assert tracking.next_transit(target(), NOW) == pytest.approx(NOW + 15220.5, abs=5)
+
+    def test_once_a_sidereal_day(self):
+        first = tracking.next_transit(target(), NOW)
+        assert first >= NOW
+        assert tracking.next_transit(target(), first + 1) == pytest.approx(
+            first + SIDEREAL_DAY_S, abs=0.1)
+
+    def test_window_and_its_lead(self):
+        t = target()
+        transit = tracking.next_transit(t, NOW)
+        assert tracking.window(t, NOW) == pytest.approx((transit - 600, transit + 600))
+        assert not tracking.is_open(t, transit - 600 - TICK_S - 1)
+        assert tracking.is_open(t, transit - 600 - TICK_S + 1)
+        assert tracking.is_open(t, transit + 599)
+        assert not tracking.is_open(t, transit + 601)
+        # past its end, the window is the next day's
+        assert tracking.window(t, transit + 601)[0] == pytest.approx(
+            transit + SIDEREAL_DAY_S - 600, abs=0.1)
+
+    def test_windows_in_a_span(self):
+        t = target()
+        got = tracking.windows(t, NOW, NOW + 2 * 86400)
+        assert len(got) == 2 or len(got) == 3
+        assert got[1][0] - got[0][0] == pytest.approx(SIDEREAL_DAY_S, abs=0.1)
+        assert tracking.windows(target(half=720), NOW, NOW + 10) == [(NOW, NOW + 10)]
+        assert tracking.is_open(target(half=720), NOW)
+
+
+class TestOccupancy:
+    def test_counts_the_lead(self):
+        # 20 min windows with a minute's lead, transits 2 min apart: 11 at once
+        assert tracking.occupancy(spaced(20, 2), NOW)[0] == 11
+        # further apart than the 21 min (RA steps are sidereal minutes), none meet
+        assert tracking.occupancy(spaced(5, 21.2), NOW)[0] == 1
+        assert tracking.occupancy(spaced(5, 20.9), NOW)[0] == 2
+
+    def test_the_same_whenever_it_is_asked(self):
+        ts = spaced(4, 10, ra0=355.0)
+        for now in (NOW, NOW + 20000, NOW + 40000, NOW + 80000):
+            count, names = tracking.occupancy(ts, now)
+            assert count == 3 and len(names) == 3
+
+    def test_disabled_and_always_on(self):
+        ts = spaced(3, 1) + [target("off", 100.0, 20.0, enabled=False),
+                             target("ever", 250.0, 20.0, half=720)]
+        count, names = tracking.occupancy(ts, NOW)
+        assert count == 4 and "ever" in names and "off" not in names
+
+    def test_refusal_names_the_targets(self):
+        assert tracking.refusal(spaced(16, 0.5), NOW) is None
+        message = tracking.refusal(spaced(17, 0.5), NOW)
+        assert message.startswith("17 windows") and "16 beams" in message and "t16" in message
+        assert tracking.refusal(spaced(3, 1), NOW, num=2) is not None
+
+
+class TestAssign:
+    def test_keeps_a_beam_and_fills_the_lowest(self):
+        assert tracking.assign({"a": 3, "b": 0}, ["b", "c", "d"], 4) == (
+            {"b": 0, "c": 1, "d": 2}, [])
+
+    def test_none_left(self):
+        slots, left = tracking.assign({}, ["a", "b", "c"], 2)
+        assert slots == {"a": 0, "b": 1} and left == ["c"]
+
+    def test_a_beam_out_of_range_is_not_kept(self):
+        assert tracking.assign({"a": 16, "b": -1}, ["a", "b"], 16) == ({"a": 0, "b": 1}, [])
+
+    def test_a_day_of_windows_never_runs_out(self):
+        """Any list the refusal passes runs, minute by minute, on 16 beams."""
+        ts = spaced(40, 1.5) + spaced(30, 7, half=45, ra0=300.0)
+        ts = [dict(t, name=f"n{i}") for i, t in enumerate(ts)]
+        assert tracking.refusal(ts, NOW) is None
+        held: dict = {}
+        most = 0
+        for k in range(int(SIDEREAL_DAY_S // TICK_S) + 30):
+            now = NOW + k * TICK_S
+            opened = sorted((t["name"] for t in ts if tracking.is_open(t, now)))
+            new, left = tracking.assign(held, opened)
+            assert not left
+            assert all(new[n] == held[n] for n in new if n in held)
+            assert len(set(new.values())) == len(new)
+            held, most = new, max(most, len(new))
+        # the sweep also counts a meeting shorter than a tick, which no run sees
+        assert 10 < most <= tracking.occupancy(ts, NOW)[0] <= tracking.NUM_BEAMS
+
+
+class TestPage:
+    def test_rows(self):
+        ts = [target(), target("late", 200.0, 10.0), target("off", 90.0, 20.0, enabled=False)]
+        transit = tracking.next_transit(ts[0], NOW)
+        rows = tracking.rows(ts, transit, {"Tau A": 5, "late": 2})
+        tau = next(r for r in rows if r["name"] == "Tau A")
+        assert tau["open"] and tau["slot"] == 5
+        late = next(r for r in rows if r["name"] == "late")
+        assert not late["open"] and late["slot"] is None
+        assert [r["transit"] for r in rows] == sorted(r["transit"] for r in rows)
+
+    def test_timeline(self):
+        ts = spaced(3, 5) + [target("off", 90.0, 20.0, enabled=False)]
+        tl = tracking.timeline(ts, NOW)
+        assert [lane["label"] for lane in tl["lanes"]] != [] and len(tl["lanes"]) == 3
+        assert all(lane["bars"] for lane in tl["lanes"])
+        assert max(u["count"] for u in tl["use"]) == 3
+        assert all(u["kind"] == "some" for u in tl["use"])
+        assert tl["gutter"] <= tl["now_x"] <= tl["plot_x1"]
+        assert tracking.timeline([], NOW)["lanes"] == []
+        full = tracking.timeline(spaced(3, 5), NOW, num=3)
+        assert any(u["kind"] == "full" for u in full["use"])

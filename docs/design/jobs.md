@@ -301,6 +301,51 @@ read 0.0 against 63 at −27.3 on the first fetch, so outliers are reported,
 not applied.  Per-dish offsets (``coelev_disp_deg``) are not written: whether
 fringestopping uses them has not been checked.
 
+## tracking: beams on targets around transit (2026-12-01)
+
+kotekan's 16 tracking beams (PR #1970: ``setBBBeams`` takes its beams from
+the updatable block ``updatable_config/bb_tracking_beams``, a beam with
+``active: false`` has zero phases and so zero power, and a ``bufferSwitch``
+on ``bb_write_enabled`` gates the power sent to recv1) record a target
+only around its transit: 16 beams written all day are 15.7 TB, a 20 minute
+window per target about 220 GB.  The decisions, the user's on 12-01:
+
+- **Targets and windows, not a timetable.**  The dishes are fixed, so a
+  target's window is fixed in sidereal time and the whole day's plan
+  follows from the list.  The page edits the list; nobody assigns beams.
+- **More than 16 open together is refused at the edit**, not resolved by
+  priority at run time.  Every window is an arc of the sidereal day and
+  the arcs do not move against each other, so one sweep answers for every
+  day (``occupancy``).  The sweep counts the minute's lead and a meeting
+  shorter than a tick, so it can refuse a list that the minute-by-minute
+  runs would have fitted; it never passes one they cannot.
+- **Beams are given as windows open**, the lowest free one, and kept to
+  the window's end.  A fixed daily colouring of arcs on a circle can need
+  more colours than the largest overlap; giving beams in time order never
+  does, at the price that a target's beam can differ from day to day.
+  ``history.jsonl`` and kotekan's ``bb_pointing`` record say which it was.
+- **One job period, one lead.**  The job runs on the minute and holds a
+  beam from one period before its window (``TICK_S``), so the written
+  span always covers the window; the cost is up to a minute of extra data
+  at the start.
+- **The gate is on the X-engines**, beside the beams, as the DTV products'
+  ``dtv_write_enabled`` is: one group gets both endpoints, nothing crosses
+  the 1 GbE link between windows, and recv1's config does not change.
+- **CIRS in the job, arithmetic in the page.**  kotekan takes CIRS of
+  date; astropy converts when a window opens (the position is then kept
+  for the window, so the block does not change every run).  The web
+  process must not import astropy, and the windows need only the transit
+  time: IAU 1976 precession and mean sidereal time in the stdlib agree
+  with astropy's CIRS transit to 3 s (checked 12-01 on seven positions,
+  and in the job's suite).  J2000 positions sent as they are would be
+  0.06 to 0.15° off on the sky (Tau A 0.065°, Vir A 0.15°: the pole has
+  moved 0.15° since 2000), up to most of a beam at 1.6 GHz.  The CIRS
+  right ascension itself differs little from the J2000 one because it is
+  counted from the CIO, not from the equinox, which has moved 0.38°.
+- **Not built:** a check that a target is inside the primary beam (the
+  dishes point at Dec +22), proper motion, and a per-target record in the
+  acquisition notes.
+
 ## EOP merge policy
 
 ``jobs/eop/eop_update.py::merge_tables`` is **append-only and no-overwrite**.

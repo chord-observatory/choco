@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Beam — CHOCO{% endblock %}
+{% block title %}Triggering — CHOCO{% endblock %}
 
 {% block styles %}
 /* Two event lists side by side (one column below 1024 px), each a few
@@ -38,7 +38,7 @@ table.beam-table td.beam-refused { color: var(--warn-text, var(--pico-muted-colo
 
 {% block content %}
 <div class="page-head">
-    <h2><span class="crumb">{{ menu_group }}</span><span class="crumb-sep">/</span>Beam</h2>
+    <h2><span class="crumb">{{ menu_group }}</span><span class="crumb-sep">/</span>Triggering</h2>
 </div>
 <p class="note">The incoherent beam: the summed power of every feed, which the pulse search on
     {% if node %}<code>{{ node.key }}</code>{% else %}the receiver node{% endif %} reads. Left, the search's
@@ -46,7 +46,7 @@ table.beam-table td.beam-refused { color: var(--warn-text, var(--pico-muted-colo
     that choco relayed. Below, the samples as the search sees them, after the raw data mask.</p>
 
 <div id="beam-events"
-     hx-get="{{ request.script_root }}/partials/beam/events"
+     hx-get="{{ request.script_root }}/partials/triggering/events"
      hx-trigger="every 5s"
      hx-swap="innerHTML">
 {% include "_beam_events.html" %}

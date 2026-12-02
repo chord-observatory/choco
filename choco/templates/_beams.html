@@ -1,0 +1,88 @@
+{# The Beams page's live part (web._beams_context): what is on now, the
+   targets in the order of their next transit, and the next day's
+   timeline.  Refreshed every 30 s. #}
+{% from "_service_macros.html" import tag %}
+{% if targets_error %}
+<div class="notice notice-warn">&#9888; The list of targets cannot be read, so the job has stopped changing
+    the beams: {{ targets_error }}</div>
+{% endif %}
+{% set on = targets | selectattr('open') | list %}
+<dl class="service-facts">
+    <dt>Now</dt>
+    <dd>{% if on %}{{ tag('ok', 'on') }} {{ on | length }} of {{ num_beams }} beams:
+        {% for t in on %}{{ t.name }}{% if t.slot is not none %} (beam {{ t.slot }}){% endif %}{{ '' if loop.last else ', ' }}{% endfor %}
+        {% else %}{{ tag('off', 'off') }} no window is open{% endif %}
+        {%- if writing != (on | length > 0) %} <small class="muted">&middot; the job has not run since this changed</small>{% endif %}</dd>
+    <dt>Most at once</dt>
+    <dd>{{ most_open }} of {{ num_beams }} beams, over a day</dd>
+</dl>
+
+<h3>Targets</h3>
+{% if targets %}
+<figure class="scroll-x">
+<table class="targets">
+    <thead><tr><th>Target</th><th>RA</th><th>Dec</th><th>Window</th><th>Transit (UTC)</th>{% if timeline.tz_name %}<th class="muted">{{ timeline.tz_name }}</th>{% endif %}<th></th><th></th></tr></thead>
+    <tbody>
+    {% for t in targets %}
+    <tr class="{{ '' if t.enabled else 'disabled' }}">
+        <td class="mono">{{ t.name }}</td>
+        <td class="num">{{ '%.4f' % t.ra_deg }}&deg;</td><td class="num">{{ '%+.4f' % t.dec_deg }}&deg;</td>
+        <td class="num">{% if t.always %}always{% else %}&plusmn;{{ '%g' % t.half_window_min }} min{% endif %}</td>
+        <td>{{ t.transit_fmt }}</td>{% if timeline.tz_name %}<td class="muted">{{ t.transit_local }}</td>{% endif %}
+        <td>{% if not t.enabled %}{{ tag('off', 'disabled') }}{% elif t.open %}{{ tag('ok', 'on') }}{% if t.slot is not none %} beam {{ t.slot }}{% endif %}{% endif %}</td>
+        <td>
+            <form method="post" action="{{ request.script_root }}/beams/{{ 'disable' if t.enabled else 'enable' }}">
+                <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="name" value="{{ t.name }}">
+                <button type="submit" class="btn-sm secondary outline">{{ 'Disable' if t.enabled else 'Enable' }}</button>
+            </form>
+            <form method="post" action="{{ request.script_root }}/beams/delete"
+                  onsubmit="return confirm('Delete the target {{ t.name }}?')">
+                <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="name" value="{{ t.name }}">
+                <button type="submit" class="btn-sm secondary outline">Delete</button>
+            </form>
+        </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+</table>
+</figure>
+{% else %}
+<p class="note"><em>No targets: every beam is off and nothing is written.</em></p>
+{% endif %}
+
+{% set tl = timeline %}
+{% if tl.lanes %}
+<h3>The next day</h3>
+<figure class="scroll-x">
+<svg class="tl" viewBox="0 0 {{ tl.width }} {{ tl.height }}" role="img" aria-label="Each target's windows and the beams in use, {{ tl.t0_fmt }} to {{ tl.t1_fmt }} UTC a day later">
+    <rect class="lane" x="{{ tl.gutter }}" y="{{ tl.top }}" width="{{ tl.plot_x1 - tl.gutter }}" height="{{ tl.lane_h - 2 }}"/>
+    <text class="lbl" x="{{ tl.gutter - 8 }}" y="{{ tl.top + tl.lane_h * 0.68 }}" text-anchor="end">beams in use</text>
+    {% for u in tl.use %}
+    <rect class="{{ u.kind }}" x="{{ '%.1f' % u.x0 }}" y="{{ tl.top }}" width="{{ '%.1f' % (u.x1 - u.x0) }}" height="{{ tl.lane_h - 2 }}"><title>{{ u.count }} of {{ num_beams }}</title></rect>
+    {% if u.label %}<text class="n" x="{{ '%.1f' % ((u.x0 + u.x1) / 2) }}" y="{{ tl.top + tl.lane_h * 0.68 }}" text-anchor="middle">{{ u.label }}</text>{% endif %}
+    {% endfor %}
+    {% for lane in tl.lanes %}
+    <rect class="lane" x="{{ tl.gutter }}" y="{{ lane.y }}" width="{{ tl.plot_x1 - tl.gutter }}" height="{{ tl.lane_h - 2 }}"/>
+    <text class="lbl" x="{{ tl.gutter - 8 }}" y="{{ lane.y + tl.lane_h * 0.68 }}" text-anchor="end">{{ lane.label }}</text>
+    {% for b in lane.bars %}
+    <rect class="win{{ ' open' if b.open }}" x="{{ '%.1f' % b.x0 }}" y="{{ lane.y + 3 }}" width="{{ '%.1f' % (b.x1 - b.x0) }}" height="{{ tl.lane_h - 8 }}"><title>{{ b.title }}</title></rect>
+    {% endfor %}
+    {% endfor %}
+    <text class="ax" x="{{ tl.gutter - 8 }}" y="{{ tl.axis_y + 14 }}" text-anchor="end">UTC</text>
+    {% if tl.tz_name %}<text class="ax" x="{{ tl.gutter - 8 }}" y="{{ tl.axis_y + 28 }}" text-anchor="end">{{ tl.tz_name }}</text>{% endif %}
+    {% for t in tl.ticks %}
+    <line class="tick" x1="{{ '%.1f' % t.x }}" x2="{{ '%.1f' % t.x }}" y1="{{ tl.top }}" y2="{{ tl.axis_y }}"/>
+    <text class="ax" x="{{ '%.1f' % t.x }}" y="{{ tl.axis_y + 14 }}" text-anchor="middle">{{ t.label }}</text>
+    {% if t.local %}<text class="ax" x="{{ '%.1f' % t.x }}" y="{{ tl.axis_y + 28 }}" text-anchor="middle">{{ t.local }}</text>{% endif %}
+    {% endfor %}
+    <line class="now" x1="{{ '%.1f' % tl.now_x }}" x2="{{ '%.1f' % tl.now_x }}" y1="{{ tl.top - 3 }}" y2="{{ tl.axis_y + 2 }}"/>
+</svg>
+<figcaption class="tl-key">
+    <span><i class="win"></i>window</span><span><i class="open"></i>open now</span>
+    <span><i class="some"></i>beams in use</span><span><i class="full"></i>every beam in use</span>
+    &middot; times UTC{% if tl.tz_name %} and {{ tl.tz_name }}{% endif %}, now in red; the windows come 3 min 56 s earlier each day
+</figcaption>
+</figure>
+{% endif %}

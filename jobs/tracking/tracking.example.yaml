@@ -1,0 +1,25 @@
+# tracking job config: /etc/choco/tracking.yaml, seeded from this file by
+# ./choco.sh install.  The job gives each target whose window around
+# transit is open one of kotekan's tracking beams and turns the beams'
+# power on and off.  The targets are not here: choco's Beams page keeps
+# them in targets.yaml in the job's state directory
+# (/var/lib/choco/tracking), beside state.json, history.jsonl and
+# run.json.  All keys are optional; the defaults shown are what an absent
+# key means.
+
+# choco's loopback API (localhost bypasses auth; TLS is unverified on
+# purpose, the cert is self-signed).
+choco_url: https://localhost:5000
+timeout_s: 10
+
+# The nodes that form the beams: a group in choco's nodes.yaml.  choco
+# relays both endpoints to every node of the group and keeps them for a
+# node that is away.
+group: cx
+
+# kotekan's updatable endpoints (config/chord/pathfinder.j2 and bb.j2):
+# the list of tracking beams, and the switch that sends their power to
+# the receiver node.  A node whose config has neither (bb_enabled off)
+# ignores them.
+beams_endpoint: updatable_config/bb_tracking_beams
+write_endpoint: bb_write_enabled

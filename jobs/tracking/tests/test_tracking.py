@@ -1,0 +1,191 @@
+"""Tests for the tracking job: the beams a run puts in force, what it
+sends through a stubbed choco and when, and the pointing against astropy."""
+
+import json
+from unittest.mock import patch
+
+import pytest
+import yaml
+
+import tracking as job
+from choco import tracking
+from choco.jobclient import Degraded
+from choco.observatory import SITE_LON_DEG
+
+NOW = 1796100000.0
+
+
+def target(name="Tau A", ra=83.63308, dec=22.0145, half=10.0, enabled=True):
+    return {"name": name, "ra_deg": ra, "dec_deg": dec, "half_window_min": half,
+            "enabled": enabled}
+
+
+def fake_cirs(ra, dec, unix):
+    return [round(ra + 0.1, 6), round(dec + 0.01, 6)]
+
+
+@pytest.fixture
+def state_dir(scratch_state_dir):
+    scratch_state_dir.mkdir(parents=True, exist_ok=True)
+    return scratch_state_dir
+
+
+@pytest.fixture
+def pushes():
+    """Every ``push_updatable`` call of the run, as (endpoint, values)."""
+    sent = []
+    with patch.object(job, "push_updatable",
+                      side_effect=lambda url, group, endpoint, values, timeout: sent.append(
+                          (group, endpoint, values))):
+        yield sent
+
+
+def run_at(state_dir, now, **kw):
+    return job.run(dict(job.DEFAULTS), state_dir, now, to_cirs=fake_cirs, **kw)
+
+
+class TestCirs:
+    def test_against_astropy_and_the_shared_transit(self):
+        """The pointing is the apparent place, and the page's transit time
+        is when that place crosses the meridian."""
+        from astropy.time import Time
+
+        t = target()
+        transit = tracking.next_transit(t, NOW)
+        ra, dec = job.cirs_of_date(t["ra_deg"], t["dec_deg"], transit)
+        # precession since J2000 is a few arcminutes: larger than a beam
+        assert ra == pytest.approx(83.6997, abs=2e-3) and dec == pytest.approx(22.0329, abs=2e-3)
+        era = Time(transit, format="unix").earth_rotation_angle(longitude=0).deg
+        hour_angle = (era + SITE_LON_DEG - ra + 180) % 360 - 180
+        assert abs(hour_angle) * 240 < 5          # seconds of time
+
+
+class TestBeams:
+    def test_block_has_every_beam(self):
+        block = job.beams_block({"A": {"slot": 2, "cirs": [10.0, 20.0]}})
+        rows = block["tracking_beams"]
+        assert [r["id"] for r in rows] == list(range(tracking.NUM_BEAMS))
+        assert rows[2] == {"id": 2, "ra_cirs_deg": 10.0, "dec_cirs_deg": 20.0, "active": True}
+        assert all(not r["active"] for r in rows if r["id"] != 2)
+
+    def test_a_held_target_keeps_its_beam_and_pointing(self):
+        ts = [target("A", half=720), target("B", 200.0, half=720)]
+        held = {"B": {"slot": 0, "icrs": [200.0, 22.0145], "cirs": [1.0, 2.0]}}
+        beams, left = job.beams_now(ts, held, NOW, fake_cirs)
+        assert not left
+        assert beams["B"] == held["B"]
+        assert beams["A"] == {"slot": 1, "icrs": [83.63308, 22.0145], "cirs": [83.73308, 22.0245]}
+
+    def test_an_edited_position_is_pointed_again(self):
+        held = {"A": {"slot": 3, "icrs": [1.0, 2.0], "cirs": [1.1, 2.01]}}
+        beams, _ = job.beams_now([target("A", half=720)], held, NOW, fake_cirs)
+        assert beams["A"]["slot"] == 3 and beams["A"]["cirs"] == [83.73308, 22.0245]
+
+    def test_disabled_and_closed_targets_have_no_beam(self):
+        ts = [target("off", half=720, enabled=False), target("later", 300.0)]
+        assert job.beams_now(ts, {}, tracking.next_transit(target(), NOW), fake_cirs) == ({}, [])
+
+
+class TestRun:
+    def test_no_targets_sends_every_beam_off_once(self, state_dir, pushes):
+        rc, facts = run_at(state_dir, NOW)
+        assert rc == 0 and facts["beams"] == {} and facts["writing"] is False
+        # a first run records the off state: beams, then the switch
+        assert [(g, e) for g, e, _ in pushes] == [
+            ("cx", "updatable_config/bb_tracking_beams"), ("cx", "bb_write_enabled")]
+        assert pushes[1][2] == {"enabled": False}
+        assert not any(r["active"] for r in pushes[0][2]["tracking_beams"])
+        del pushes[:]
+        run_at(state_dir, NOW + 60)
+        assert pushes == []
+
+    def test_a_window_opens_and_closes(self, state_dir, pushes):
+        t = target()
+        tracking.write_targets(state_dir / tracking.TARGETS_NAME, [t])
+        transit = tracking.next_transit(t, NOW)
+        run_at(state_dir, transit - 3600)
+        del pushes[:]
+
+        # the run before the window opens switches the power on, then the beam
+        rc, facts = run_at(state_dir, transit - 600 - 30)
+        assert rc == 0 and facts["beams"] == {"0": "Tau A"} and facts["writing"] is True
+        assert [e for _, e, _ in pushes] == ["bb_write_enabled", "updatable_config/bb_tracking_beams"]
+        assert pushes[0][2] == {"enabled": True}
+        assert pushes[1][2]["tracking_beams"][0] == {
+            "id": 0, "ra_cirs_deg": 83.73308, "dec_cirs_deg": 22.0245, "active": True}
+        state = json.loads((state_dir / "state.json").read_text())
+        assert state["beams"]["Tau A"]["slot"] == 0 and state["writing"] is True
+        mtime = (state_dir / "state.json").stat().st_mtime_ns
+
+        # nothing is sent or written while the window stays open
+        del pushes[:]
+        for dt in (0, 60, 300, 599):
+            run_at(state_dir, transit + dt)
+        assert pushes == [] and (state_dir / "state.json").stat().st_mtime_ns == mtime
+
+        # at its end the beam goes off, then the power
+        rc, facts = run_at(state_dir, transit + 601)
+        assert facts["beams"] == {} and facts["writing"] is False
+        assert [e for _, e, _ in pushes] == ["updatable_config/bb_tracking_beams", "bb_write_enabled"]
+        assert pushes[1][2] == {"enabled": False}
+        history = [json.loads(line) for line in
+                   (state_dir / job.HISTORY_NAME).read_text().splitlines()]
+        assert [h["beams"] for h in history] == [{}, {"0": "Tau A"}, {}]
+        assert [h["writing"] for h in history] == [False, True, False]
+
+    def test_a_failed_push_is_sent_again(self, state_dir):
+        tracking.write_targets(state_dir / tracking.TARGETS_NAME, [target(half=720)])
+        with patch.object(job, "push_updatable", side_effect=OSError("choco is down")):
+            with pytest.raises(OSError):
+                run_at(state_dir, NOW)
+        assert not (state_dir / "state.json").exists()
+        sent = []
+        with patch.object(job, "push_updatable",
+                          side_effect=lambda u, g, e, v, timeout: sent.append(e)):
+            run_at(state_dir, NOW + 60)
+        assert sent == ["bb_write_enabled", "updatable_config/bb_tracking_beams"]
+
+    def test_dry_run_sends_and_writes_nothing(self, state_dir, pushes):
+        tracking.write_targets(state_dir / tracking.TARGETS_NAME, [target(half=720)])
+        rc, facts = run_at(state_dir, NOW, dry_run=True)
+        assert rc == 0 and facts["beams"] == {"0": "Tau A"}
+        assert pushes == [] and not (state_dir / "state.json").exists()
+
+    def test_more_open_than_beams_is_degraded_but_the_rest_run(self, state_dir, pushes):
+        ts = [target(f"t{i:02d}", 10.0 * i, half=720) for i in range(17)]
+        (state_dir / tracking.TARGETS_NAME).write_text(yaml.safe_dump({"targets": ts}))
+        with pytest.raises(Degraded, match="no beam left for t16"):
+            run_at(state_dir, NOW)
+        assert sum(r["active"] for r in pushes[1][2]["tracking_beams"]) == 16
+
+    def test_a_bad_targets_file_changes_nothing(self, state_dir, pushes):
+        (state_dir / tracking.TARGETS_NAME).write_text("targets: [{name: x}]\n")
+        with pytest.raises(ValueError):
+            run_at(state_dir, NOW)
+        assert pushes == []
+
+
+class TestMain:
+    def test_run_record(self, state_dir, tmp_path, pushes):
+        with patch.object(job, "cirs_of_date", fake_cirs):
+            assert job.main([]) == 0
+        run = json.loads((state_dir / "run.json").read_text())
+        assert run["status"] == "ok" and run["beams"] == {} and run["writing"] is False
+
+    def test_bad_targets_is_failed_and_bad_config_too(self, state_dir, tmp_path, pushes):
+        (state_dir / tracking.TARGETS_NAME).write_text("- nope\n")
+        assert job.main([]) == 1
+        assert "expected a mapping" in json.loads((state_dir / "run.json").read_text())["reason"]
+        cfg = tmp_path / "tracking.yaml"
+        cfg.write_text("grup: cx\n")
+        assert job.main(["--config", str(cfg)]) == 1
+        assert "unknown key grup" in json.loads((state_dir / "run.json").read_text())["reason"]
+
+    def test_choco_down_is_degraded(self, state_dir):
+        with patch.object(job, "push_updatable", side_effect=OSError("refused")):
+            assert job.main([]) == 2
+        assert json.loads((state_dir / "run.json").read_text())["status"] == "degraded"
+
+    def test_the_example_config_loads(self):
+        cfg = job.load_config("tracking.example.yaml")
+        assert cfg == job.DEFAULTS

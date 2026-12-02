@@ -49,7 +49,7 @@ from .gnss import timeline as transit_timeline
 from .pipeline_svg import PIPELINE_LAYOUTS, render_dot_svg, sanitize_pipeline_svg
 from .state import Mode, NodeStatus, find_updatable_blocks, fits_block, validate_nodes_payload
 from .sync import ChangeItem, ChangeType
-from . import beam, trigger
+from . import beam, tracking, trigger
 from .updatable import endpoint_block, fleet_rows, node_states, switch_values
 
 logger = logging.getLogger(__name__)
@@ -1339,7 +1339,9 @@ def partial_dashboard_table():
 def _updatable_context() -> dict:
     """The X-engine page's updatable panel: a row per endpoint
     (``updatable.fleet_rows``) and the jobs that push some of them."""
-    owners = {job["pushes"]: name for name, job in _JOBS.items() if "pushes" in job}
+    owners = {endpoint: name for name, job in _JOBS.items()
+              for endpoint in ([job["pushes"]] if isinstance(job.get("pushes"), str)
+                               else job.get("pushes", ()))}
     return {"rows": fleet_rows(list(_registry().nodes.values()), owners), "jobs": _JOBS}
 
 
@@ -1660,8 +1662,9 @@ def waterfall_view(root, acq, name):
 #: run gets a ``stale_after_s``.  ``page`` is where a folded job is
 #: shown (see ``_service_registry``); ``description`` heads the job's
 #: page.  ``pushes`` is the kotekan updatable
-#: endpoint the job sets, as its own config names it (``endpoint`` in
-#: eop.yaml, ``choco.endpoint`` in bffs.yaml and eigencal.yaml); the
+#: endpoint the job sets (a tuple when it sets several), as its own config
+#: names it (``endpoint`` in eop.yaml, ``choco.endpoint`` in bffs.yaml and
+#: eigencal.yaml, the two ``*_endpoint`` keys of tracking.yaml); the
 #: X-engine page credits the job with that row.
 _JOBS: dict[str, dict] = {
     # EOP rewrites its state file on every successful (daily) run, so
@@ -1738,6 +1741,15 @@ _JOBS: dict[str, dict] = {
         "label": "Acquisition notes", "unit": "choco-acqnotes.service",
         "state": "index.json", "run": RUN_NAME, "mtime_label": "last measurement",
         "page": "/files",
+    },
+    # tracking rewrites its state file when a beam goes on or off, so the
+    # mtime is "last change"; run.json says every minute which target
+    # each beam follows.  Its page is /beams, where its targets are kept.
+    "tracking": {
+        "label": "Tracking beams", "unit": "choco-tracking.service",
+        "state": STATE_NAME, "run": RUN_NAME, "mtime_label": "last change",
+        "page": "/beams",
+        "pushes": ("updatable_config/bb_tracking_beams", "bb_write_enabled"),
     },
 }
 
@@ -1818,7 +1830,8 @@ MENU = (
     )),
     ("Data", (
         ("Acquisitions", "/files", "data", ("/waterfall/",)),
-        ("Beam", "/beam", None, ()),
+        ("Beams", "/beams", "tracking", ()),
+        ("Triggering", "/triggering", None, ("/beam",)),
         ("Sky maps", "/service/mapmaker", "mapmaker", ()),
         ("Stellarium", STELLARIUM_URL, None, ()),
     )),
@@ -3572,10 +3585,17 @@ def _beam_events_context() -> dict:
 
 @bp.route("/beam")
 @login_required
+def beam_redirect():
+    """The page's address until 2026-12, when it became Triggering."""
+    return redirect(url_for("web.beam_page"))
+
+
+@bp.route("/triggering")
+@login_required
 def beam_page():
-    """The incoherent beam: the newest events of the search and of the
-    relayed baseband triggers, and the live waterfall of the samples the
-    search sees (``choco.beam``)."""
+    """Triggering: the newest events of the incoherent beam's search and
+    of the relayed baseband triggers, and the live waterfall of the
+    samples the search sees (``choco.beam``)."""
     node, stage = beam.find_search(_registry().nodes.values())
     buffer_name = stage.get("waterfall_buf") if stage else None
     return render_template(
@@ -3584,14 +3604,14 @@ def beam_page():
         **_beam_events_context())
 
 
-@bp.route("/partials/beam/events")
+@bp.route("/partials/triggering/events")
 @login_required
 def partial_beam_events():
     """The two event lists (htmx, every 5 s)."""
     return render_template("_beam_events.html", **_beam_events_context())
 
 
-@bp.route("/beam/waterfall")
+@bp.route("/triggering/waterfall")
 @login_required
 def beam_waterfall():
     """The waterfall's rows after row number ``after``, as raw int8,
@@ -3633,6 +3653,117 @@ def beam_waterfall():
         resp.headers["X-Beam-End-Unix"] = f"{end:.3f}"
     resp.headers["Cache-Control"] = "no-store"
     return resp
+
+
+# --- Beams: the tracking beams' targets --------------------------------------
+
+def _targets_file() -> Path:
+    return _state_root() / "tracking" / tracking.TARGETS_NAME
+
+
+def _beams_context() -> dict:
+    """The Beams page: the targets (``choco.tracking``), the beam the
+    job's state gives each open one, the next day's timeline and the
+    job's status."""
+    registry = _service_registry()
+    svc = registry["tracking"]
+    error = None
+    try:
+        targets = tracking.read_targets(_targets_file())
+    except ValueError as e:
+        targets, error = [], str(e)
+    now = time.time()
+    tz = current_app.config.get("site_tz")
+    state = read_state_json(svc["state_file"]) or {}
+    beams = state.get("beams") if isinstance(state.get("beams"), dict) else {}
+    slots = {name: b.get("slot") for name, b in beams.items() if isinstance(b, dict)}
+    count, _names = tracking.occupancy(targets, now)
+    return {
+        "name": "tracking", "targets": tracking.rows(targets, now, slots, tz),
+        "targets_error": error, "timeline": tracking.timeline(targets, now, tz),
+        "most_open": count, "num_beams": tracking.NUM_BEAMS,
+        "default_half_window": tracking.DEFAULT_HALF_WINDOW_MIN,
+        "max_half_window": tracking.MAX_HALF_WINDOW_MIN,
+        "writing": bool(state.get("writing")),
+        **_service_page_context("tracking", svc),
+    }
+
+
+@bp.route("/beams")
+@login_required
+def beams_page():
+    """The tracking beams: the targets, when each is followed, and the
+    job that points the beams (``choco.tracking``)."""
+    return render_template("beams.html", nlines=_journal_lines_arg(), **_beams_context())
+
+
+@bp.route("/partials/beams")
+@login_required
+def partial_beams():
+    """The page's live part (htmx, every 30 s)."""
+    return render_template("_beams.html", **_beams_context())
+
+
+@bp.route("/beams/<action>", methods=["POST"])
+@login_required
+def beams_edit(action):
+    """Add or replace a target (``set``), switch one on or off
+    (``enable``, ``disable``) or take one out (``delete``).
+
+    The whole list is rewritten in the job's state directory, where the
+    job reads it on its next run.  A name is accepted for the last three
+    only if the list has it, and no edit is written that would hold more
+    windows open together than there are beams.  Login + CSRF, and one
+    audit line naming the operator, like the bffs flags.
+    """
+    _check_csrf()
+    if action not in ("set", "enable", "disable", "delete"):
+        abort(404)
+    path = _targets_file()
+
+    def done(ok: bool, message: str):
+        flash(f"Beams: {message}", "success" if ok else "error")
+        return redirect(url_for("web.beams_page"))
+
+    try:
+        targets = tracking.read_targets(path)
+    except ValueError as e:
+        return done(False, f"the list was not rewritten: {e}")
+    name = request.form.get("name", "").strip()
+    names = [t["name"] for t in targets]
+    try:
+        if action == "set":
+            target = tracking.check_target({
+                "name": name, "ra_deg": request.form.get("ra", ""),
+                "dec_deg": request.form.get("dec", ""),
+                "half_window_min": request.form.get("half_window_min")
+                or tracking.DEFAULT_HALF_WINDOW_MIN,
+                "enabled": True})
+            if name in names:
+                target["enabled"] = targets[names.index(name)]["enabled"]
+                targets[names.index(name)] = target
+            else:
+                targets.append(target)
+            what = f"{target['name']} set to {target['ra_deg']:g} {target['dec_deg']:+g}, " \
+                   f"±{target['half_window_min']:g} min"
+        elif name not in names:
+            abort(400)
+        elif action == "delete":
+            del targets[names.index(name)]
+            what = f"{name} deleted"
+        else:
+            targets[names.index(name)]["enabled"] = action == "enable"
+            what = f"{name} {action}d"
+        refused = tracking.refusal(targets, time.time())
+        if refused:
+            return done(False, f"not saved: {refused}")
+        tracking.write_targets(path, targets)
+    except ValueError as e:
+        return done(False, f"not saved: {e}")
+    except OSError as e:
+        return done(False, f"could not write {path}: {e}")
+    logger.warning(f"tracking targets: {what}, requested by {_audit_user()} ({path})")
+    return done(True, f"{what}; the job applies it within a minute")
 
 
 @bp.route("/trigger/baseband", methods=["POST"])

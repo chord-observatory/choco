@@ -1,0 +1,11 @@
+[Unit]
+Description=tracking beams on the targets in transit (every minute)
+
+[Timer]
+# On the minute: choco.tracking.TICK_S, the lead a beam is switched on
+# with, is this period.  Change the two together.
+OnCalendar=*:*:00
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

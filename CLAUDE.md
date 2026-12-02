@@ -71,7 +71,8 @@ choco/
 ├── instrument.py   # / (front page): wiring.csv, boards from dish_inputs + crs_board_remap, InstrumentMonitor (kotekan /metrics, switch eAPI, Prometheus), flow_diagram
 ├── datafiles.py    # /files scan and the DATA badge probe (threadpooled NFS access)
 ├── waterfalls.py   # Read side of the waterfall image tree (hub-safe, cached)
-├── beam.py         # /beam: the incoherent search's live waterfall (rows by number from its peek-held frame) and the newest candidates and relayed triggers (no Flask)
+├── beam.py         # /triggering (the page was Beam until 2026-12; /beam redirects): the incoherent search's live waterfall (rows by number from its peek-held frame) and the newest candidates and relayed triggers (no Flask)
+├── tracking.py     # /beams and the tracking job: the targets file, transit windows, how many beams a list needs (occupancy), which beam a target gets (stdlib + yaml; shared with the job)
 ├── h5read.py       # h5py subprocess for the gain archive (never imported for its deps)
 ├── dishlabels.py   # dish_inputs table (dish_table, DishType) + per-element label layout (stdlib; shared with the jobs)
 ├── acqtree.py      # the data trees and their names: acquisitions, vis files, waterfall shards (stdlib)
@@ -91,6 +92,7 @@ jobs/               # One dir per job: systemd units, code, tests; run-job.sh ru
 ├── waterfall/      # Append-only visibility waterfall PNGs (2 min timer)
 ├── mapmaker/       # Drift-scan sky maps, frequency as hue, sky + last day (2 min timer); CLEAN of the sky map (15 min timer)
 ├── pointing/       # Dish pointing from the site's angle table into vars.yaml (10 min timer); pauses the nodes it re-renders
+├── tracking/       # kotekan's tracking beams on the Beams page's targets around transit, and the switch that writes their power (1 min timer)
 └── acqnotes/       # Per-acquisition README + acq_info.yaml written into subset/ (hourly); timeline.yaml is curated history
 configs/            # nodes.yaml, vars.yaml, pdb_map.csv, wiring.csv, the config library (<dir>/<file>.j2, legacy <group>/<node>.yaml|.j2)
 tests/              # pytest; test_<module>.py per module, test_web_<area>.py for routes, test_route_auth.py sweeps every route's exposure
@@ -411,6 +413,20 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   the authority on what is a feed: `Missing` elements are always bad
   (`dish-type` source) and `RFIDish` elements are never power-outlier
   flagged nor part of its median (`exclude_types`).
+- The tracking beams have one rule for the page and the job,
+  `choco.tracking`: a window is open from `TICK_S` before its start to
+  its end (`is_open`), `TICK_S` is the job timer's period (change the
+  two together), and the only place a list is refused for needing more
+  than `NUM_BEAMS` is the page's edit (`refusal`, a sweep of one sidereal
+  day, since the windows do not move against each other); the job never
+  refuses, it leaves the latest windows without a beam and exits
+  degraded.  A target keeps its beam while its window is open (the job's
+  `state.json`); never re-pack the beams mid-window.  The job sends only
+  on change, the switch before the first beam and after the last, and
+  writes its state after the pushes so a failed one is sent again.  The
+  pointing is astropy's CIRS in the job; the web process only does the
+  transit arithmetic, stdlib, good to a few seconds
+  ([jobs.md](docs/design/jobs.md)).
 - `jobs/eop/eop_utils.py` is vendored from kotekan: do not modify, update
   from upstream.  EOP merging is append-only and never overwrites a stored
   entry ([jobs.md](docs/design/jobs.md)).
