@@ -1,5 +1,5 @@
 """The /service/<name> pages and the job files behind them: logs, the job
-pages, eigencal, the bffs run file and manual flags."""
+pages, calibration, the bffs run file and manual flags."""
 
 import json
 import time
@@ -71,7 +71,7 @@ class TestServicePage:
         assert resp.status_code == 404
 
     @pytest.mark.parametrize("name, title", [("choco", "choco"), ("eop", "Earth orientation"),
-                                             ("bffs", "Bad feeds"), ("eigencal", "Eigencal"),
+                                             ("bffs", "Bad feeds"), ("calibration", "Gain calibration"),
                                              ("mapmaker", "Sky maps")])
     def test_job_pages_render(self, client, name, title, jobs):
         """A page is titled by its menu item."""
@@ -134,7 +134,7 @@ class TestServicePage:
         assert 'href="/files?lines=100#waterfall"' in body
         assert "/service/waterfall" not in body
 
-    @pytest.mark.parametrize("name", ["choco", "eop", "bffs", "eigencal",
+    @pytest.mark.parametrize("name", ["choco", "eop", "bffs", "calibration",
                                   "waterfall", "mapmaker", "acqnotes"])
     def test_status_partial_renders(self, client, name, jobs):
         login(client)
@@ -286,14 +286,14 @@ class TestServicePage:
         assert rows[4][2] is None and rows[7][2] is None   # ragged last column
         assert element_grid([], set(), {}) == []
 
-    def test_eigencal_detail_from_state_file(self, client, app, tmp_path, jobs):
+    def test_calibration_detail_from_state_file(self, client, app, tmp_path, jobs):
         login(client)
         state = {"updated": 1700000200.0, "transit_time": 1700000100.0,
                  "source": "CYG_A", "good_frac": 0.87, "sent": True}
-        state_file = tmp_path / "eigencal-state.json"
+        state_file = tmp_path / "calibration-state.json"
         state_file.write_text(json.dumps(state))
-        _install_state(app, "eigencal", state_file)
-        resp = client.get("/service/eigencal")
+        _install_state(app, "calibration", state_file)
+        resp = client.get("/service/calibration")
         body = resp.data.decode()
         assert "CYG_A" in body
         assert "87.0%" in body
@@ -434,13 +434,13 @@ class TestServicePage:
 
     def test_raw_state_file_shown(self, client, app, tmp_path, jobs):
         login(client)
-        # a key the eigencal summary never surfaces, so finding it in the
+        # a key the calibration summary never surfaces, so finding it in the
         # response proves the raw file dump is rendered
         state = {"source": "CYG_A", "sent": True, "raw_marker": 4242}
-        state_file = tmp_path / "eigencal-state.json"
+        state_file = tmp_path / "calibration-state.json"
         state_file.write_text(json.dumps(state))
-        _install_state(app, "eigencal", state_file)
-        resp = client.get("/service/eigencal")
+        _install_state(app, "calibration", state_file)
+        resp = client.get("/service/calibration")
         body = resp.data.decode()
         assert "State file" in body
         assert "raw_marker" in body
@@ -514,7 +514,7 @@ class TestServicePage:
                   "flag_reasons": "lots", "labels": ["f1"]}),
         ("bffs", {"bad_inputs": ["f1"], "flagged_by": {"f1": ["power"]},
                   "flag_reasons": {"f1": "off"}, "labels": ["f1"]}),
-        ("eigencal", {"updated": [], "transit_time": "noon",
+        ("calibration", {"updated": [], "transit_time": "noon",
                       "good_frac": "most", "sent": "yes"}),
         ("waterfall", {"updated": "just now", "roots": 7, "errors": "none",
                        "backlog": "lots"}),
@@ -547,26 +547,27 @@ class TestServicePage:
         assert "SPI bus 0" in body
 
 
-class TestEigencalPage:
-    """The EIGENCAL page explains itself from the job's run.json (every
+class TestCalibrationPage:
+    """The CALIBRATION page explains itself from the job's run.json (every
     run) and state.json (per solution), lists the archives, and shows the
     newest solution in the plot panel through the same protocol as the
     F-engine gains."""
 
     RUN = {"time": 1791126511.0, "status": "skipped", "exit_code": 0,
-           "reason": "last transit too old", "source": "CYG_A",
-           "transit": 1791083172.0, "transit_tag": "20261004T030612Z",
-           "transit_complete": 1791085900.0, "eligible_until": 1791093100.0,
-           "next_transit": 1791169336.0, "sun_alt_deg": -16.1,
-           "archive_only": True, "dry_run": False}
-    STATE = {"updated": 1791090000.0, "transit_time": 1791083172.0, "source": "CYG_A",
-             "good_frac": 0.415, "n_calibrated": 128, "n_elements": 144,
-             "archive": "/var/lib/choco/eigencal/gain_20261004T030612Z_cyg_a.h5",
+           "reason": "no night calibrated yet", "source": "TAU_A",
+           "archive_only": True, "dry_run": False,
+           "nightly": {"time": 1791120000.0, "status": "running", "exit_code": 0,
+                       "reason": "calibrating acq_20261003_000000_000000000_20261004",
+                       "night": "acq_20261003_000000_000000000_20261004"}}
+    STATE = {"updated": 1791090000.0, "transit_time": 1791083172.0, "source": "TAU_A",
+             "name": "acq_20261003_000000_000000000_20261004",
+             "good_frac": 0.415, "n_calibrated": 107, "n_elements": 128,
+             "archive": "/var/lib/choco/calibration/gain_kotekan_acq_20261003_000000_000000000_20261004.h5",
              "sent": False}
 
     def _page(self, client, app, run=None, state=None, archives=()):
         login(client)
-        d = job_dir(app, "eigencal")
+        d = job_dir(app, "calibration")
         if run is not None:
             (d / "run.json").write_text(json.dumps(run))
         if state is not None:
@@ -575,12 +576,12 @@ class TestEigencalPage:
             (d / name).write_bytes(b"\x89HDF\r\n\x1a\n" + b"x" * 100)
         with patch("choco.web.job_status", return_value=dict(_JOB_STUB)), \
              patch("choco.web.timer_status", return_value=None):
-            return client.get("/service/eigencal").data.decode()
+            return client.get("/service/calibration").data.decode()
 
     def test_strip_tooltip_says_why_when_degraded(self, client, app):
-        """eigencal's one-line ``reason`` is the badge's why."""
+        """calibration's one-line ``reason`` is the badge's why."""
         login(client)
-        (job_dir(app, "eigencal") / "run.json").write_text(json.dumps(dict(
+        (job_dir(app, "calibration") / "run.json").write_text(json.dumps(dict(
             self.RUN, status="degraded", exit_code=2,
             reason="OSError: no N² data overlaps the transit window")))
         degraded = dict(_JOB_STUB, health="degraded", result="exit-code", exit_status="2")
@@ -591,20 +592,20 @@ class TestEigencalPage:
     def test_run_record_explains_a_quiet_job(self, client, app):
         body = self._page(client, app, run=self.RUN)
         assert "Last run" in body and 'class="tag tag-off run-status"' in body
-        assert "last transit too old" in body
-        assert "Transit considered" in body and "2026-10-04 03:06" in body
-        assert "sun at -16" in body
-        assert "Next transit" in body and "2026-10-05 03:02" in body
-        assert "Solutions" not in body          # a run record is enough to explain
+        assert "no night calibrated yet" in body
+        assert "Pipeline" in body and 'class="tag tag-info nightly-status"' in body
+        assert "calibrating acq_20261003_000000_000000000_20261004" in body
+        assert "<dt>Gains</dt>" not in body     # a run record is enough to explain
 
     def test_solution_and_archives_listed(self, client, app):
-        body = self._page(client, app, run=dict(self.RUN, status="ok", reason="archived, not sent (no choco url)"),
-                          state=self.STATE, archives=["gain_20261004T030612Z_cyg_a.h5", "gain_20261003T031008Z_cyg_a.h5"])
+        body = self._page(client, app, run=dict(self.RUN, status="ok", reason="not sent: no choco url"),
+                          state=self.STATE, archives=["gain_kotekan_acq_20261003_000000_000000000_20261004.h5",
+                                                      "gain_kotekan_acq_20261002_000000_000000000_20261003.h5"])
         assert 'class="tag tag-ok run-status"' in body
         assert "archive-only: no choco url" in body
-        assert "Last solution" in body and "41.5% of 128 calibrated cells good" in body
-        assert "archived, not sent" in body
-        assert "Archives" in body and body.count("gain_2026100") >= 2
+        assert "Last night" in body and "41.5% of the band solved, 107 of 128 inputs" in body
+        assert "not sent" in body
+        assert "Copies" in body and body.count("gain_kotekan_acq_2026100") >= 2
 
     def test_degraded_run_shows_the_reason(self, client, app):
         body = self._page(client, app, run=dict(self.RUN, status="degraded", exit_code=2,
@@ -614,14 +615,14 @@ class TestEigencalPage:
 
     def test_nothing_at_all_shows_only_common_facts(self, client, app):
         body = self._page(client, app)
-        assert "Last run" not in body and "Archives" not in body
-        assert 'id="eigencal-gains"' in body     # the solution card still loads
+        assert "Last run" not in body and "Copies" not in body
+        assert 'id="calibration-gains"' in body     # the solution card still loads
 
     def _prefill(self, app, name="gain_20261004T030612Z_cyg_a.h5"):
-        d = job_dir(app, "eigencal")
+        d = job_dir(app, "calibration")
         f = d / name
         f.write_bytes(b"\x89HDF\r\n\x1a\n" + b"x" * 100)
-        archive = app.config["eigencal_archive"]
+        archive = app.config["calibration_archive"]
         archive._path, archive._mtime = f, f.stat().st_mtime
         archive._manifest = {
             "datasets": [
@@ -630,7 +631,7 @@ class TestEigencalPage:
                 {"name": "dyn_rng", "value_type": "float32", "extents": [4, 2],
                  "dimnames": ["freq", "pol"], "bytes": 4 * 2 * 4},
             ],
-            "attrs": {"source": "CYG_A", "transit_time": 1791083172.0, "good_frac": 0.415},
+            "attrs": {"source": "TAU_A", "transit_time": 1791083172.0, "good_frac": 0.415},
             "scalars": {}, "index_map": {"freq": {"n": 4}},
         }
         archive._data = {"gain": bytes(range(256)), "dyn_rng": b"\x00" * 32}
@@ -640,45 +641,45 @@ class TestEigencalPage:
     def test_solution_card_names_the_archive(self, client, app):
         self._prefill(app)
         login(client)
-        body = client.get("/partials/eigencal-gains").data.decode()
-        assert "gain_20261004T030612Z_cyg_a.h5" in body and "CYG_A transit 2026-10-04 03:06" in body
-        assert "41.5% of calibrated cells good" in body
+        body = client.get("/partials/calibration-gains").data.decode()
+        assert "gain_20261004T030612Z_cyg_a.h5" in body and "TAU_A transit 2026-10-04 03:06" in body
+        assert "41.5% of the band solved" in body
         assert 'value="gain"' in body and 'value="dyn_rng"' in body
-        assert "/api/eigencal/gain-data?dataset=" in body
+        assert "/api/calibration/gain-data?dataset=" in body
 
     def test_solution_card_without_an_archive(self, client, app):
         login(client)
-        body = client.get("/partials/eigencal-gains").data.decode()
+        body = client.get("/partials/calibration-gains").data.decode()
         assert "no gain solution archived yet" in body.lower()
 
     def test_gain_data_descriptor_and_bytes(self, client, app):
         self._prefill(app)
         login(client)
-        desc = client.get("/api/eigencal/gain-data?dataset=gain&len=0").get_json()
+        desc = client.get("/api/calibration/gain-data?dataset=gain&len=0").get_json()
         assert desc["frame_desc"] == {"value_type": "complex64", "extents": [4, 8], "dimnames": ["freq", "input"]}
         assert desc["frame_id"].startswith("gain_20261004T030612Z_cyg_a.h5@")
-        assert desc["metadata"]["attrs"]["source"] == "CYG_A"
-        resp = client.get("/api/eigencal/gain-data?dataset=gain&len=64")
+        assert desc["metadata"]["attrs"]["source"] == "TAU_A"
+        resp = client.get("/api/calibration/gain-data?dataset=gain&len=64")
         assert resp.status_code == 200 and resp.data == bytes(range(64))
         assert resp.headers["X-Frame-Size"] == "256"
         # the manifest is the allowlist: an unknown name, path-like or not,
         # is a 404; only characters outside the dataset-name alphabet are 400
-        assert client.get("/api/eigencal/gain-data?dataset=nope&len=0").status_code == 404
-        assert client.get("/api/eigencal/gain-data?dataset=../x&len=0").status_code == 404
-        assert client.get("/api/eigencal/gain-data?dataset=bad%20name&len=0").status_code == 400
+        assert client.get("/api/calibration/gain-data?dataset=nope&len=0").status_code == 404
+        assert client.get("/api/calibration/gain-data?dataset=../x&len=0").status_code == 404
+        assert client.get("/api/calibration/gain-data?dataset=bad%20name&len=0").status_code == 400
 
     def test_gain_data_without_an_archive_is_404(self, client, app):
         login(client)
-        resp = client.get("/api/eigencal/gain-data?dataset=gain&len=0")
+        resp = client.get("/api/calibration/gain-data?dataset=gain&len=0")
         assert resp.status_code == 404 and "archived" in resp.get_json()["error"]
 
     def test_plot_page_and_download(self, client, app):
         self._prefill(app)
         login(client)
-        body = client.get("/service/eigencal/plot?dataset=gain").data.decode()
-        assert 'data-source-url="/api/eigencal/gain-data?dataset=gain"' in body
-        assert 'data-source-id="eigencal-gain|gain"' in body
-        resp = client.get("/service/eigencal/gain.h5")
+        body = client.get("/service/calibration/plot?dataset=gain").data.decode()
+        assert 'data-source-url="/api/calibration/gain-data?dataset=gain"' in body
+        assert 'data-source-id="calibration-gain|gain"' in body
+        resp = client.get("/service/calibration/gain.h5")
         assert resp.status_code == 200 and resp.mimetype == "application/x-hdf5"
         assert resp.headers["Content-Disposition"].endswith('gain_20261004T030612Z_cyg_a.h5"')
 

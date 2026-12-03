@@ -1,0 +1,38 @@
+{# The CALIBRATION page's summary (jobdetail.calibration_detail): the relay's
+   last run and why, the pipeline's last run on the calibration host, the
+   last night's gains, the copies kept. #}
+{% from "_service_macros.html" import run_tone, since, tag %}
+<dl class="service-facts">
+    {% if detail.run %}{% set run = detail.run %}
+    <dt>Last run</dt>
+    <dd>
+        {{ tag(run_tone(run.status), run.status, extra='run-status') }}
+        {% if run.time_fmt %} {{ run.time_fmt }} ({{ since(run.time, now_ts) }}){% endif %}
+        {% if run.reason %} &middot; {{ run.reason }}{% endif %}
+        {% if run.archive_only and run.status == 'ok' %}<br><small class="muted">archive-only: no choco url is configured, so nothing is sent to kotekan</small>{% endif %}
+    </dd>
+    {% endif %}
+    {% if detail.nightly %}{% set nightly = detail.nightly %}
+    <dt>Pipeline</dt>
+    <dd>
+        {{ tag('info' if nightly.status == 'running' else run_tone(nightly.status), nightly.status, extra='nightly-status') }}
+        {% if nightly.time_fmt %} {{ nightly.time_fmt }} ({{ since(nightly.time, now_ts) }}){% endif %}
+        {% if nightly.reason %} &middot; {{ nightly.reason }}{% endif %}
+        {% if nightly.seconds %} &middot; {{ '%.1f' | format(nightly.seconds / 3600) }} h{% endif %}
+        <br><small class="muted">the nightly run on the calibration host</small>
+    </dd>
+    {% endif %}
+    {% if detail.has_state %}
+    <dt>Last night</dt>
+    <dd>{{ detail.source or '' }} transit {{ detail.transit_time }}
+        {%- if detail.good_frac is not none %} &middot; {{ '%.1f' | format(detail.good_frac * 100) }}% of the band solved{% if detail.n_calibrated %}, {{ detail.n_calibrated }}{% if detail.n_elements %} of {{ detail.n_elements }}{% endif %} inputs{% endif %}{% endif %}
+        &middot; {% if detail.sent %}sent to kotekan{% else %}not sent{% endif %}
+        {% if detail.archive %}<br><small class="muted"><code>{{ detail.archive }}</code>, received {{ detail.updated }}</small>{% endif %}</dd>
+    {% elif not detail.run %}
+    <dt>Gains</dt><dd class="muted">none yet</dd>
+    {% endif %}
+    {% if detail.archives %}
+    <dt>Copies</dt>
+    <dd>{% for a in detail.archives %}<code>{{ a.name }}</code> <small class="muted">{{ a.bytes | filesize }}, {{ a.mtime_fmt }}</small>{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
+    {% endif %}
+</dl>

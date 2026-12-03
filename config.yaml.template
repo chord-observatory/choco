@@ -185,9 +185,10 @@ bffs:
   service_unit: choco-bffs-flag.service  # systemd unit to query for last-run status
   control: true                          # clicking the element grid adds/removes manual flags
 
-# eigencal gain-calibration job (EIGENCAL badge in the web UI header).
-eigencal:
-  service_unit: choco-eigencal.service       # systemd unit to query for last-run status
+# calibration job: relays the nightly pipeline's gains to kotekan
+# (CALIBRATION item in the web UI menu).
+calibration:
+  service_unit: choco-calibration.service    # systemd unit to query for last-run status
 
 # waterfall image-rendering job (WF badge, /files column, contact sheet).
 # What to render, and where, is configured in /etc/choco/waterfall.yaml;

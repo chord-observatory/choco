@@ -2,7 +2,7 @@
 
 One function per job, ``f(state, run, svc)``: the job's state and run
 files already read (None when missing) and its registry entry (for the
-files beside them -- eigencal's archives, the mapmaker's images).  Each
+files beside them -- calibration's archives, the mapmaker's images).  Each
 pre-shapes everything its ``_detail_<name>.html`` touches, so a malformed
 file fails here, under :func:`choco.web._service_detail`'s guard, and not
 mid-render.  Nothing here reads the request or the app.
@@ -12,7 +12,7 @@ import logging
 import time
 from pathlib import Path
 
-from .jobclient import EIGENCAL_ARCHIVE_GLOB
+from .jobclient import CALIBRATION_ARCHIVE_GLOB
 from .jobstatus import read_state_json
 from .manualflags import read_manual_flags
 
@@ -213,21 +213,22 @@ def float_or_none(value):
         return None
 
 
-def eigencal_detail(state: dict | None, run: dict | None, svc: dict) -> dict | None:
-    """The EIGENCAL page's summary from the job's two files and the
+def calibration_detail(state: dict | None, run: dict | None, svc: dict) -> dict | None:
+    """The CALIBRATION page's summary from the job's two files and the
     archives beside them.
 
     ``run.json`` is written every run and says what the run did and why
-    (skipped: transit not complete / too old / daytime / already done;
-    degraded: no data or the quality gate; ok: archived or sent) with the
-    transit it considered and the next one -- the question "why has it
-    not produced anything?" answered without the journal.  ``state.json``
-    changes only when a solution is produced.  The archives are the
-    ``gain_*.h5`` files in the state directory, newest first.
+    (skipped: no night yet, or already sent; degraded: the products are
+    unreachable; ok: sent, or not sent and why) -- the question "why has
+    it not sent anything?" answered without the journal.  Its ``nightly``
+    is the run record of the pipeline on the calibration host, which the
+    job copies from the product directory.  ``state.json`` changes only
+    when a night's gains arrive or are sent.  The archives are the
+    ``gain_*.h5`` copies in the state directory, newest first.
     """
     archives = []
     try:
-        files = sorted(svc["state_file"].parent.glob(EIGENCAL_ARCHIVE_GLOB),
+        files = sorted(svc["state_file"].parent.glob(CALIBRATION_ARCHIVE_GLOB),
                        key=lambda f: f.stat().st_mtime, reverse=True)
     except OSError:
         files = []
@@ -263,18 +264,20 @@ def eigencal_detail(state: dict | None, run: dict | None, svc: dict) -> dict | N
             "reason": run.get("reason"),
             "exit_code": run.get("exit_code"),
             "source": run.get("source"),
-            "transit_tag": run.get("transit_tag"),
-            "transit_fmt": fmt_utc(run.get("transit")),
-            "transit_complete_fmt": fmt_utc(run.get("transit_complete")),
-            "eligible_until": float_or_none(run.get("eligible_until")),
-            "eligible_until_fmt": fmt_utc(run.get("eligible_until")),
-            "next_transit": float_or_none(run.get("next_transit")),
-            "next_transit_fmt": fmt_utc(run.get("next_transit")),
-            "sun_alt_deg": float_or_none(run.get("sun_alt_deg")),
+            "night": run.get("night"),
             "archive_only": run.get("archive_only"),
             "dry_run": run.get("dry_run"),
-            "good_frac": float_or_none(run.get("good_frac")),
         }
+        nightly = run.get("nightly")
+        if isinstance(nightly, dict):
+            out["nightly"] = {
+                "status": str(nightly.get("status") or "unknown"),
+                "time": float_or_none(nightly.get("time")),
+                "time_fmt": fmt_utc(nightly.get("time")),
+                "reason": nightly.get("reason"),
+                "night": nightly.get("night"),
+                "seconds": float_or_none(nightly.get("seconds")),
+            }
     return out
 
 
@@ -607,7 +610,7 @@ def waterfall_detail(state: dict | None, run, svc) -> dict | None:
 JOB_DETAILS = {
     "eop": eop_detail,
     "bffs": bffs_detail,
-    "eigencal": eigencal_detail,
+    "calibration": calibration_detail,
     "mapmaker": mapmaker_detail,
     "pointing": pointing_detail,
     "acqnotes": acqnotes_detail,

@@ -40,7 +40,7 @@ MONITOR_STATES = {
 _JOB_FILES = {
     "eop": (STATE_NAME,),
     "bffs": (RUN_NAME,),
-    "eigencal": (RUN_NAME, STATE_NAME),
+    "calibration": (RUN_NAME, STATE_NAME),
     "waterfall": (STATE_NAME,),
     "mapmaker": (STATE_NAME, "clean.json"),
     "pointing": (RUN_NAME, STATE_NAME),
@@ -243,17 +243,20 @@ def _job_bffs(g: Gauges, run: dict, state: dict, files: dict) -> None:
               _num(src.get("n_flagged")), source=kind)
 
 
-def _job_eigencal(g: Gauges, run: dict, state: dict, files: dict) -> None:
-    g.add("choco_eigencal_good_frac", "Fraction of the last solution's inputs that calibrated.",
+def _job_calibration(g: Gauges, run: dict, state: dict, files: dict) -> None:
+    g.add("choco_calibration_good_frac", "Fraction of the calibrated band the last night's gains solve.",
           _num(state.get("good_frac")))
-    g.add("choco_eigencal_calibrated_inputs", "Inputs the last solution calibrated.",
+    g.add("choco_calibration_calibrated_inputs", "Inputs the last night's gains solve.",
           _num(state.get("n_calibrated")))
-    g.add("choco_eigencal_transit_timestamp_seconds", "Transit of the last solution's calibrator.",
+    g.add("choco_calibration_transit_timestamp_seconds", "Calibrator transit of the last night with gains.",
           _num(state.get("transit_time")))
-    g.add("choco_eigencal_solution_timestamp_seconds", "When the last solution was written.",
+    g.add("choco_calibration_solution_timestamp_seconds", "When the last night's gains arrived or were sent.",
           _num(state.get("updated")))
-    g.add("choco_eigencal_next_transit_timestamp_seconds",
-          "The next calibrator transit the job is waiting for.", _num(run.get("next_transit")))
+    g.add("choco_calibration_sent", "1 if the last night's gains were sent to kotekan.",
+          _num(state.get("sent")))
+    nightly = run.get("nightly") if isinstance(run.get("nightly"), dict) else {}
+    g.add("choco_calibration_nightly_timestamp_seconds",
+          "Last run record of the pipeline on the calibration host.", _num(nightly.get("time")))
 
 
 def _job_waterfall(g: Gauges, run: dict, state: dict, files: dict) -> None:

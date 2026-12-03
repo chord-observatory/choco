@@ -17,8 +17,8 @@ every unit's ``ExecStart`` is the one ``jobs/run-job.sh <name>/<script>.py
 an **exit-code convention**, read back by ``job_status`` via systemd's
 ``ExecMainStatus``: **0 = ok** (success or nothing-to-do), **2 = degraded** —
 the job itself is fine but a dependency or input wasn't
-(fpga_master/IERS/choco unreachable, no or stale N² data, an eigencal solution
-failing its quality gate); retries self-heal, badge yellow — and **1 =
+(fpga_master/IERS/choco unreachable, no or stale N² data, the calibration
+products out of reach); retries self-heal, badge yellow — and **1 =
 failed** — a config error or bug that needs a human; badge red.  Rule of thumb
 inside a job's ``main``: ``OSError`` (network, missing files) → 2,
 ``ValueError``/``yaml.YAMLError`` (config, consistency) → 1.  The plumbing
@@ -189,42 +189,55 @@ as feeds, and with 16 of the subset file's 48 elements they were a third
 of the statistic.  Both rules abstain without a config (choco down, the
 file's own axis), where ``dish_types`` is None.
 
-## eigencal's run record (2026-10)
+## The calibration job (2026-12)
 
-eigencal writes ``run.json`` on **every** exit, as bffs does: ``status``
-(``ok`` / ``skipped`` / ``degraded`` / ``failed``), ``exit_code``, a one-line
-``reason`` ("transit not complete yet", "last transit too old", "transit in
-daytime", "transit already processed", "archived, not sent (no choco url)",
-"sent <id> to group <g>", the quality gate's numbers, or the OSError /
-ValueError text), the transit it considered (``transit``, ``transit_tag``,
-``transit_complete``, ``eligible_until``, ``sun_alt_deg``), ``next_transit``,
-and ``archive_only`` / ``dry_run``.  ``state.json`` still changes only when a
-solution is produced, and now names the ``archive`` and the calibrated
-element count.  The archive carries, beside ``gain`` / ``weight`` /
-``chisq_per_dof``, the per-(freq, pol) eigenvalue diagnostics ``lam_peak``
-(largest eigenvalue at the transit peak) and ``dyn_rng`` (its ratio to the
-off-source floor, the dynamic-range gate's own number) with
-``index_map/pol``.  Motivation: on 2026-10-04 twelve runs in the transit
-window exited "no N² data overlaps" and the page could only say *ok*,
-because exit 0 after a skipped transit and exit 0 after a sent solution are
-the same to systemd; the journal had the answer and needed sudo.
-``jobdetail.eigencal_detail`` reads both files plus the ``gain_*.h5`` list, and
-``fpga.FileArchive`` serves the newest archive to the shared plot panel
-(``/api/eigencal/gain-data``, the F-engine gains' protocol).
+eigencal (2026-08 to 2026-12) fitted gains from each calibrator transit
+itself.  It is retired: chord_pipeline's nightly calibration (RFI mask,
+eigendecomposition with the short baselines filled, transit fit, flagging,
+ring map) is the collaboration's calibration, and one set of gains is
+enough.  ``jobs/calibration`` has what replaced it, in two halves on two
+hosts.
+
+``nightly.py`` runs on the calibration host (corrcal) in the pipeline's
+venv, from a unit chord-sysops installs.  A night does not fit in memory in
+one piece (about 0.26 GB a channel, 6145 channels), so it runs chord_pipeline's
+tasks in frequency blocks, then one caput run for the band (the RFI mask and
+everything after the decomposition work across frequency on small arrays)
+and one for the ring map.  ``pipeline_tasks.py`` has the joints; the science
+tasks and their parameters are the pipeline's.  On 64 channels the products
+are bit-identical to the unchanged pipeline's (2026-12-03).  The
+decomposition is made only within the hour angle EigenCalibration reads.
+The products go to ``<product_dir>/<acquisition>_<YYYYMMDD>/`` by a rename
+from ``.partial/``, with ``night.json`` as the record that the night is
+done; ``run.json`` and ``state.json`` in ``product_dir`` say how the last
+run went and which night is the newest.  The script reaches neither choco
+nor kotekan: only this host scripts choco.
+
+``calibration.py`` is choco's job, on the choco host.  It copies the newest
+night's gains into its state directory (choco reads local files, never the
+mount: a wedged mount must stop this unit and not choco's requests), copies
+the pipeline's run record into its own ``run.json`` (``nightly``) for the
+page, and POSTs the gains to choco once.  It checks first that the gains
+are for the acquisition kotekan records now (a restart moves the delays by
+whole ADC samples), that the digital gains are those of the transit, and
+that the axes are the files'.  Gains that are not sent for one of those
+reasons leave the run ``ok`` with the reason; the next night heals it.
+
+The gains are in kotekan's frame: the pipeline's gains are for visibilities
+with the normalised digital gains divided out, kotekan's visibilities carry
+them, so the file holds ``gain / digital gain`` on the files' 7424 channels
+and their element order.  A channel or input without a solution has gain 0
+and weight 0: bufferGains takes any finite value and reads no weight, so 0
+is the one value that says "no gain".  The measured gains are sent
+(``gain_final``), not the ones interpolated across masked channels.
 
 ## A job on another host (2026-11-30)
 
-eigencal moved to the calibration host (corrcal): a transit solve took
-5.5 h on the choco VM (19,500 s on 2026-11-30, 128 elements and 7424
-channels, under the unit's 200 % CPU quota) and up to 6.4 GB of its 15.  The job is
-unchanged and still choco's code; what changed is where its unit lives.
-``choco.sh install --without-job eigencal`` installs the job's code and
-removes its units here.  The other host runs it with ``--state-dir`` on the
-data mount, and the deployment (chord-sysops) copies ``run.json``,
-``state.json`` and the ``gain_*.h5`` archives into ``/var/lib/choco/eigencal``
-on a timer.  choco therefore reads local files as before: a symlink to the
-mount was rejected because the job pages and ``/metrics`` read these files
-on the hub, where a wedged mount would stop every request.
+``choco.sh install --without-job <job>`` installs a job's code and removes
+its units here, for a job whose unit runs on another host with
+``--state-dir`` on the data mount (eigencal ran this way on corrcal for its
+last days: a transit solve took 5.5 h on the choco VM).  No job uses it now;
+the calibration job's remote half has its own script instead.
 
 With no unit file (``LoadState`` ``not-found``) systemd has no verdict, so
 ``job_status`` takes it from the run file, which every job run rewrites:

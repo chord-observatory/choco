@@ -36,7 +36,8 @@ class TestRetiredKeys:
         ("bffs:\n  state_file: /var/lib/choco/bffs/state.json\n", "state_dir"),
         ("bffs:\n  run_file: /var/lib/choco/bffs/run.json\n", "state_dir"),
         ("bffs:\n  manual_file: /x/manual.yaml\n", "state_dir"),
-        ("eigencal:\n  state_file: /x/state.json\n", "state_dir"),
+        # 2026-12: the eigencal job is retired, block and all
+        ("eigencal:\n  service_unit: choco-eigencal.service\n", "eigencal job is retired"),
         ("waterfall:\n  state_file: /x/state.json\n", "state_dir"),
         # 2026-11: the skymap job is retired, block and all
         ("skymap:\n  service_unit: choco-skymap.service\n", "/observatory/"),

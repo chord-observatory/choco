@@ -125,7 +125,7 @@ fetches the running config via `GET /config` and compares it against the
 desired config; `strip_updatable_values` ignores updatable blocks for the
 base-drift comparison, and `_sync_updatable` separately re-pushes stored
 updatable values that differ from the live config.  This drift path is also
-the delivery guarantee for job pushes (bffs flags, EOP tables, eigencal
+the delivery guarantee for job pushes (bffs flags, EOP tables, calibration
 gains): a node that is down when a group update lands keeps the values as on-
 disk desired state and catches up on the first successful poll after it
 returns — no job-side re-send needed (an unreachable node's checks back off

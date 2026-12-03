@@ -162,9 +162,10 @@ class TestRender:
     def test_the_other_jobs(self, tmp_path):
         _write(tmp_path, "eop", "state.json", {"earth_orientation_parameter_table": [
             {"t_inst_ns": 1793491200000000000}, {"t_inst_ns": 1793577600000000000}, "junk"]})
-        _write(tmp_path, "eigencal", "state.json", {
-            "updated": 20.0, "transit_time": 10.0, "good_frac": 0.71, "n_calibrated": 128})
-        _write(tmp_path, "eigencal", "run.json", {"time": 30.0, "next_transit": 40.0, "status": "skipped"})
+        _write(tmp_path, "calibration", "state.json", {
+            "updated": 20.0, "transit_time": 10.0, "good_frac": 0.71, "n_calibrated": 128, "sent": True})
+        _write(tmp_path, "calibration", "run.json", {"time": 30.0, "status": "skipped",
+                                                     "nightly": {"time": 40.0, "status": "ok"}})
         _write(tmp_path, "mapmaker", "state.json", {
             "backlog": 2, "files_imaged": 3, "files_uncalibrated": 1, "errors": [], "run_seconds": 0.5,
             "gains": {"solved_at": 50.0}, "degraded": ["a", "b"]})
@@ -174,15 +175,16 @@ class TestRender:
         _write(tmp_path, "pointing", "run.json", {"time": 80.0, "changed": False})
         _write(tmp_path, "acqnotes", "run.json", {
             "time": 90.0, "acquisitions": 76, "backlog": 0, "measured": [], "written": ["a", "b"]})
-        body = _render(tmp_path, jobs=["eop", "eigencal", "mapmaker", "pointing", "acqnotes"])
+        body = _render(tmp_path, jobs=["eop", "calibration", "mapmaker", "pointing", "acqnotes"])
         assert "choco_eop_table_entries 3" in body
         assert "choco_eop_table_end_timestamp_seconds 1793577600.0" in body
-        assert "choco_eigencal_good_frac 0.71" in body
-        assert "choco_eigencal_calibrated_inputs 128" in body
-        assert "choco_eigencal_transit_timestamp_seconds 10.0" in body
-        assert "choco_eigencal_solution_timestamp_seconds 20.0" in body
-        assert "choco_eigencal_next_transit_timestamp_seconds 40.0" in body
-        assert 'choco_job_run_timestamp_seconds{job="eigencal"} 30.0' in body
+        assert "choco_calibration_good_frac 0.71" in body
+        assert "choco_calibration_calibrated_inputs 128" in body
+        assert "choco_calibration_transit_timestamp_seconds 10.0" in body
+        assert "choco_calibration_solution_timestamp_seconds 20.0" in body
+        assert "choco_calibration_sent 1" in body
+        assert "choco_calibration_nightly_timestamp_seconds 40.0" in body
+        assert 'choco_job_run_timestamp_seconds{job="calibration"} 30.0' in body
         assert "choco_mapmaker_backlog 2" in body
         assert "choco_mapmaker_files_imaged 3" in body
         assert "choco_mapmaker_files_uncalibrated 1" in body

@@ -92,8 +92,9 @@ STATE_ROOT = Path("/var/lib/choco")
 #: (rewritten every run, see :func:`write_run`).
 STATE_NAME = "state.json"
 RUN_NAME = "run.json"
-#: eigencal's archived solutions, beside its state.json (gain_<transit>_<source>.h5).
-EIGENCAL_ARCHIVE_GLOB = "gain_*.h5"
+#: The calibration job's copies of the nights' gains, beside its state.json
+#: (gain_kotekan_<acquisition>_<night>.h5).
+CALIBRATION_ARCHIVE_GLOB = "gain_*.h5"
 
 #: The bffs manual override file: written by choco's BFFS page (the
 #: element grid) and read by the job's ``manual`` source, so the name is
@@ -263,7 +264,7 @@ def write_run(state_dir, rc: int, *, status: str | None = None, **facts) -> None
     """Rewrite ``<state_dir>/run.json``: how this run went, every run.
 
     ``time``, ``status`` (from *rc*, unless the job has a finer word such
-    as eigencal's ``skipped``) and ``exit_code``, then the job's *facts*.
+    as the calibration job's ``skipped``) and ``exit_code``, then the job's *facts*.
     Why a run was not plain ok goes in ``reason`` (one line), ``error``
     or ``degraded`` (a list): choco's badge shows all three.  It is a
     window onto the run, not part of it, so a failed write is logged and

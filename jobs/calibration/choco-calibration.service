@@ -1,0 +1,28 @@
+[Unit]
+Description=choco job: relay the nightly calibration's gains to kotekan
+Requires=choco.service
+After=choco.service
+
+[Service]
+Type=oneshot
+# systemd owns /var/lib/choco/calibration (creates it with the right
+# ownership) and exports it as $STATE_DIRECTORY; the copies of the gains,
+# state.json and run.json live there.
+StateDirectory=choco/calibration
+User=choco
+Group=choco
+ExecStart=/opt/choco/jobs/run-job.sh calibration/calibration.py /etc/choco/calibration.yaml
+Nice=10
+IOSchedulingClass=idle
+# A run reads two small JSON files; with a new night it also copies and
+# reads one gain file (about 10 MB) and builds the POST from it.
+CPUWeight=20
+MemoryHigh=1G
+MemoryMax=2G
+# No Restart: the script gates itself (it exits in a second unless a new
+# night's gains are there), so the next timer tick retries a failed run.
+# Exit code 2 = degraded (the product directory or choco was unavailable);
+# 1 = config error, bad gains or a bug.
+
+[Install]
+WantedBy=choco.service

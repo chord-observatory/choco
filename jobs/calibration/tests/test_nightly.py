@@ -1,0 +1,207 @@
+"""The nightly driver's own logic: which night, the blocks, the publish, the
+gains in kotekan's frame.  The pipeline's tasks are not run here (they need
+the pipeline's venv); pipeline_tasks.py is checked against a run of the
+unchanged pipeline on the calibration host."""
+
+import datetime
+import json
+import sys
+import types
+
+import numpy as np
+import pytest
+import yaml
+
+import gainfile
+import nightly
+import stage_configs
+
+UTC = datetime.timezone.utc
+ACQ = "acq_20261201_185850_379246440"
+
+
+def test_to_kotekan_frame():
+    gain = np.array([[2 + 0j, 4j, 6], [8, 10, 12]])
+    weight = np.array([[1.0, 2.0, 0.0], [1.0, 1.0, 1.0]])
+    digital = np.array([[2.0, 2j, 1.0], [0.0, 5.0, np.nan]])
+    k_gain, k_weight = gainfile.to_kotekan_frame(
+        gain, weight, digital, band=[3, 4], num_freq=6, input_list=[2, 0, 1], num_elements=4)
+    assert k_gain.shape == (6, 4) and k_gain.dtype == np.complex64
+    # file element = input_list[input]; gain / digital gain
+    assert np.allclose(k_gain[3], [2, 0, 1, 0])        # the third input has weight 0
+    assert np.allclose(k_gain[4], [2, 0, 0, 0])        # digital gain 0 and NaN: no gain
+    assert np.array_equal(k_weight[3], [2, 0, 1, 0]) and np.array_equal(k_weight[4], [1, 0, 0, 0])
+    # outside the band, and the element no input maps to: 0
+    assert not k_gain[[0, 1, 2, 5]].any() and not k_weight[:, 3].any()
+    assert np.isfinite(k_gain).all()
+
+    plain, _ = gainfile.to_kotekan_frame(gain, weight, None, [0, 1], 2, [0, 1, 2], 3)
+    assert np.allclose(plain, [[2, 4j, 0], [8, 10, 12]])
+
+
+def test_stage_configs_are_caput_configs():
+    night = {"acquisition": ACQ, "night": "2026-12-02", "source": "TAU_A",
+             "source_window": 3.55, "data_root": "/data"}
+    block = yaml.safe_load(stage_configs.block_config(night, 3, 192, 256, [5, 60]))
+    tasks = {t["type"].rsplit(".", 1)[-1]: t for t in block["pipeline"]["tasks"]}
+    assert tasks["QueryAcquisitions"]["params"]["night"] == "2026-12-02"
+    assert tasks["LoadCorrDataFiles"]["params"]["channel_range"] == [192, 256]
+    assert tasks["LoadCorrDataFiles"]["params"]["exclude_datasets"] == ["eval", "evec", "erms"]
+    assert tasks["QueryInputs"]["params"]["save"] is False
+    assert tasks["PerformEigenDecomp"]["params"]["output_name"] == "eigen_0003.h5"
+    assert tasks["SelectFreq"]["params"] == {"channel_index": [5, 60], "save": True,
+                                             "output_name": "rm_0003.h5"}
+    first = yaml.safe_load(stage_configs.block_config(night, 0, 0, 64, []))
+    types_ = [t["type"].rsplit(".", 1)[-1] for t in first["pipeline"]["tasks"]]
+    assert "SelectFreq" not in types_
+    assert first["pipeline"]["tasks"][3]["params"]["save"] is True      # the input map
+
+    band = yaml.safe_load(stage_configs.band_config(night, "n"))
+    assert band["pipeline"]["tasks"][2]["params"]["channels"] is None
+    assert band["pipeline"]["tasks"][-1]["params"]["output_name"] == "gain_interp_n.h5"
+    ring = yaml.safe_load(stage_configs.ringmap_config("n", [1, 135]))
+    assert ring["pipeline"]["tasks"][2]["params"]["channels"] == [1, 135]
+    assert ring["pipeline"]["tasks"][-1]["params"]["output_name"] == "ringmap_n.h5"
+
+
+def test_load_config(tmp_path):
+    path = tmp_path / "c.yaml"
+    path.write_text("source: CYG_A\nnightly:\n  workers: 2\nrelay:\n  min_good_frac: 0.3\n")
+    cfg = nightly.load_config(path)
+    assert cfg["source"] == "CYG_A" and cfg["nightly"]["workers"] == 2
+    assert cfg["nightly"]["block_channels"] == 64 and cfg["source_window"] == 3.55
+    path.write_text("nightly:\n  worker: 2\n")
+    with pytest.raises(ValueError, match="unknown nightly keys"):
+        nightly.load_config(path)
+
+
+@pytest.fixture
+def query(monkeypatch):
+    """A stand-in for chord_pipeline's data query: a transit at 09:00 UTC
+    every day, held by ACQ with the window `hours` gives."""
+    hours = {"before": 3.55, "after": 3.55}
+
+    def source_transit(source, after):
+        return after + 9 * 3600.0
+
+    def find_transit(source, acquisition, night, window, data_root):
+        if night == "2026-11-30":
+            raise RuntimeError("No acquisition holds the transit")
+        day0 = datetime.datetime.fromisoformat(night).replace(tzinfo=UTC).timestamp()
+        return {"acquisition": ACQ, "transit": day0 + 9 * 3600.0, "files": ["f"], **hours}
+
+    module = types.ModuleType("chord_pipeline.core.dataquery")
+    module.source_transit, module.find_transit = source_transit, find_transit
+    module.to_date = lambda night: datetime.date.fromisoformat(night)
+    for name in ("chord_pipeline", "chord_pipeline.core"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, "chord_pipeline.core.dataquery", module)
+    return hours
+
+
+def at(text):
+    return datetime.datetime.fromisoformat(text).replace(tzinfo=UTC).timestamp()
+
+
+def config(tmp_path):
+    cfg = {**nightly.DEFAULTS, "product_dir": str(tmp_path / "products"),
+           "nightly": {**nightly.DEFAULTS["nightly"], "work_dir": str(tmp_path / "work")}}
+    return cfg
+
+
+def test_pick_night(tmp_path, query):
+    cfg = config(tmp_path)
+    products = tmp_path / "products"
+    # 12-03's window ends 12:33 UTC and settles at 13:03; before that the
+    # newest complete night is 12-02
+    found, name = nightly.pick_night(cfg, at("2026-12-03T12:50"))
+    assert name == ACQ + "_20261202" and found["files"] == ["f"]
+    found, name = nightly.pick_night(cfg, at("2026-12-03T13:10"))
+    assert name == ACQ + "_20261203"
+
+    # done nights are passed over, and the lookback ends
+    for night in ("20261203", "20261202", "20261201"):
+        (products / f"{ACQ}_{night}").mkdir(parents=True)
+        (products / f"{ACQ}_{night}" / "night.json").write_text("{}")
+    found, why = nightly.pick_night(cfg, at("2026-12-03T13:10"))
+    assert found is None and why == f"{ACQ}_20261203 is done"
+    # ... but a named night is looked at whatever its age; no acquisition, no night
+    found, name = nightly.pick_night(cfg, at("2026-12-03T13:10"), only="2026-11-29")
+    assert name == ACQ + "_20261129"
+    found, why = nightly.pick_night(cfg, at("2026-12-03T13:10"), only="2026-11-30")
+    assert found is None and why == "no complete night yet"
+
+
+def test_pick_night_leaves_a_cut_window_and_a_failing_night(tmp_path, query):
+    cfg = config(tmp_path)
+    now = at("2026-12-03T13:10")
+    work = tmp_path / "work" / f"{ACQ}_20261203"
+    work.mkdir(parents=True)
+    nightly.attempts_path(work).write_text("3")
+    found, name = nightly.pick_night(cfg, now)
+    assert name == ACQ + "_20261202"                    # 12-03 failed three times
+
+    query["after"] = 0.4
+    found, why = nightly.pick_night(cfg, now)
+    assert found is None
+    record = json.loads((tmp_path / "products" / f"{ACQ}_20261202" / "night.json").read_text())
+    assert record["status"] == "skipped" and "0.40 h after" in record["reason"]
+
+
+def test_a_night_run_late_does_not_replace_a_newer_one(tmp_path, query, monkeypatch):
+    path = tmp_path / "c.yaml"
+    path.write_text(yaml.safe_dump({
+        "data_root": str(tmp_path), "product_dir": str(tmp_path / "products"),
+        "nightly": {"work_dir": str(tmp_path / "work")}}))
+    (tmp_path / "work").mkdir()
+
+    def run_night(cfg, found, name):
+        return {"name": name, "transit_time": found["transit"], "seconds": 1.0, "good_frac": 0.5}
+
+    monkeypatch.setattr(nightly, "run_night", run_night)
+    state = tmp_path / "products" / "state.json"
+    assert nightly.main(["-c", str(path), "--night", "2026-12-02"]) == 0
+    assert json.loads(state.read_text())["name"] == ACQ + "_20261202"
+    assert nightly.main(["-c", str(path), "--night", "2026-12-01"]) == 0
+    assert json.loads(state.read_text())["name"] == ACQ + "_20261202"
+    run = json.loads((tmp_path / "products" / "run.json").read_text())
+    assert run["status"] == "ok" and run["night"] == ACQ + "_20261201"
+
+
+def fake_caput(monkeypatch, fail=()):
+    """`caput-pipeline run block_NNNN.yaml` that fails for the named blocks."""
+    code = ("import sys; name = sys.argv[1]; print('ran', name); "
+            f"sys.exit('ValueError: bad ' + name if name[6:10] in {tuple(fail)!r} else 0)")
+    monkeypatch.setattr(nightly, "caput_cmd", lambda: [sys.executable, "-c", code])
+
+
+def test_run_blocks_resumes_and_reports_the_failure(tmp_path, monkeypatch):
+    fake_caput(monkeypatch, fail=("0002",))
+    with pytest.raises(RuntimeError, match=r"block 2 failed \(1\): ValueError: bad block_0002"):
+        nightly.run_blocks(tmp_path, [0, 1, 2], workers=1)
+    assert (tmp_path / "block_0000.done").exists() and (tmp_path / "block_0001.done").exists()
+    assert not (tmp_path / "block_0002.done").exists()
+
+    (tmp_path / "block_0000.log").unlink()
+    fake_caput(monkeypatch)
+    nightly.run_blocks(tmp_path, [0, 1, 2], workers=2)
+    assert (tmp_path / "block_0002.done").exists()
+    assert not (tmp_path / "block_0000.log").exists()          # a done block is not run again
+
+
+def test_publish_is_all_or_nothing(tmp_path):
+    work, products = tmp_path / "work", tmp_path / "products"
+    work.mkdir()
+    names = [p.format(name="n") for p in nightly.PRODUCTS + (gainfile.NAME,)]
+    for name in names[1:] + ["inputmap.h5", "band.log", "band.yaml"]:
+        (work / name).write_text(name)
+    with pytest.raises(FileNotFoundError):
+        nightly.publish(work, products, "n", {"name": "n"})
+    assert not (products / "n").exists()
+
+    (work / names[0]).write_text("mask")
+    nightly.publish(work, products, "n", {"name": "n", "status": "ok"})
+    assert sorted(p.name for p in (products / "n").iterdir()) == sorted(
+        names + ["inputmap_n.h5", "logs", "night.json"])
+    assert sorted(p.name for p in (products / "n" / "logs").iterdir()) == ["band.log", "band.yaml"]
+    assert not (products / ".partial" / "n").exists()

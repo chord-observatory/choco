@@ -23,7 +23,7 @@ class TestFrontPage:
         assert 'class="fl"' in body and "instrument.prometheus_url" in body
         # the control column and the processing lane: one card per badge
         # that is not hardware
-        for label in ("choco", "Earth orientation", "Bad feeds", "Eigencal", "Sky maps", "Waterfalls",
+        for label in ("choco", "Earth orientation", "Bad feeds", "Gain calibration", "Sky maps", "Waterfalls",
                       "Acquisition notes"):
             assert f">{label}<" in body
 
@@ -211,7 +211,7 @@ class TestServicesPartial:
         body = resp.data.decode()
         assert "Earth orientation" in body
         assert "Bad feeds" in body
-        assert "Eigencal" in body
+        assert "Calibration" in body
         # Monitor badges are only rendered if a monitor is set on
         # app.config.  The test app installs both (unconfigured).
         assert "F-engine" in body
@@ -405,7 +405,7 @@ class TestStatusApi:
         assert data["up"] is True
         assert data["services"]["eop"] == "ok"
         assert data["services"]["bffs"] == "ok"
-        assert data["services"]["eigencal"] == "ok"
+        assert data["services"]["calibration"] == "ok"
         assert "fpga" in data["services"]
         assert data["services"]["pdb"] == "unconfigured"
         assert data["nodes"]["total"] == 3
@@ -459,7 +459,7 @@ class TestMetrics:
         assert 'choco_service_state{service="eop",state="failed"} 1' in body
         assert 'choco_service_state{service="eop",state="ok"} 0' in body
         assert 'choco_service_state{service="eop",state="degraded"} 0' in body
-        assert 'choco_service_state{service="eigencal",state="failed"} 1' in body
+        assert 'choco_service_state{service="calibration",state="failed"} 1' in body
         assert 'choco_service_state{service="pdb",state="unconfigured"} 1' in body
         assert 'choco_service_state{service="pdb",state="no_states"} 0' in body
         assert "choco_nodes_total 3" in body

@@ -16,7 +16,7 @@ from flask import Flask
 from .archive import ArchiveMonitor
 from .auth import init_auth, parse_proxy_auth, parse_trusted_hosts
 from .datafiles import DataFileScan
-from .jobclient import EIGENCAL_ARCHIVE_GLOB, STATE_NAME, STATE_ROOT
+from .jobclient import CALIBRATION_ARCHIVE_GLOB, STATE_NAME, STATE_ROOT
 from .waterfalls import WaterfallStore, site_tz
 from .pdbmap import DEFAULT_MAP_FILENAME, PdbMapFile
 from .fengine import FengineMonitor
@@ -64,7 +64,7 @@ _DEFAULT_CONFIG = {
     "gnss": {},
     "eop": {},
     "bffs": {},
-    "eigencal": {},
+    "calibration": {},
     "waterfall": {},
     "mapmaker": {},
     "acqnotes": {},
@@ -115,7 +115,6 @@ _RETIRED_KEYS = (
     (("bffs", "state_file"), _STATE_FIX),
     (("bffs", "run_file"), _STATE_FIX),
     (("bffs", "manual_file"), _STATE_FIX),
-    (("eigencal", "state_file"), _STATE_FIX),
     (("waterfall", "state_file"), _STATE_FIX),
     (("waterfall", "images_dir"), "remove it: choco reads the tree's location from the "
                                   "waterfall job's state.json (waterfalls_dir in "
@@ -124,6 +123,10 @@ _RETIRED_KEYS = (
     # observatory page on the site proxy took its place.
     (("skymap",), "remove the block: the skymap job is retired; the site proxy's "
                   "/observatory/ page replaced it"),
+    # 2026-12: the eigencal job is retired; the calibration job relays the
+    # gains of the nightly pipeline on the calibration host.
+    (("eigencal",), "remove the block: the eigencal job is retired; the "
+                    "calibration job took its place (calibration: service_unit)"),
     (("mapmaker", "state_file"), _STATE_FIX),
     (("mapmaker", "image_file"), _STATE_FIX + "; the job writes mapmaker/sky.png and daily.png"),
     (("mapmaker", "maps_dir"), _STATE_FIX),
@@ -387,11 +390,12 @@ def create_app(
     app.config["fengine_monitor"] = fengine_monitor
     app.config["fengine_cfg"] = fengine_cfg
     app.config["gain_archive"] = gain_archive
-    # eigencal's newest archived solution, read from the job's state
-    # directory on demand; the path is looked up at each refresh so a
-    # state_dir set later (tests) and a new solution both take effect.
-    app.config["eigencal_archive"] = FileArchive(
-        lambda: newest_file(Path(app.config["state_dir"]) / "eigencal", EIGENCAL_ARCHIVE_GLOB))
+    # The calibration job's newest copy of a night's gains, read from the
+    # job's state directory on demand; the path is looked up at each refresh
+    # so a state_dir set later (tests) and a new night both take effect.
+    app.config["calibration_archive"] = FileArchive(
+        lambda: newest_file(Path(app.config["state_dir"]) / "calibration",
+                            CALIBRATION_ARCHIVE_GLOB))
     app.config["pdb_monitor"] = pdb_monitor
     app.config["pdb_cfg"] = pdb_cfg
     app.config["transit_monitor"] = transit_monitor

@@ -1,0 +1,89 @@
+"""The gains of a night in kotekan's frame: the file the nightly run writes
+and the relay sends.
+
+kotekan's visibilities carry the F-engine's digital gains; the pipeline's
+gains are for visibilities with those divided out.  The file holds
+``pipeline gain / normalised digital gain``, for every channel and element of
+the N² files, in the files' order.  A channel or input without a solution has
+gain 0 and weight 0: no gain, a mask.
+
+The gains hold for one acquisition (a restart moves the delays) and for one
+set of digital gains; the file names both.
+
+numpy and h5py only: this module runs in the pipeline's venv and in choco's.
+"""
+
+from __future__ import annotations
+
+import h5py
+import numpy as np
+
+#: The night's gains in kotekan's frame, in its product directory.
+NAME = "gain_kotekan_{name}.h5"
+
+
+def digital_gain_key(fh: h5py.File) -> str:
+    """Which set of digital gains an N² file was taken with ("" if it
+    records none): the gain archive, the update and its time."""
+    if "digital_gains" not in fh:
+        return ""
+    dg = fh["digital_gains"]
+    upd = int(dg.attrs.get("selected_update_idx", 0))
+
+    def text(value):
+        return value.decode() if isinstance(value, bytes) else str(value)
+
+    return "|".join((text(dg.attrs.get("acquisition_name", "")), text(dg["update_id"][upd]),
+                     repr(float(dg["index_map/update_time"][upd]))))
+
+
+def to_kotekan_frame(gain, weight, digital_gain, band, num_freq, input_list, num_elements):
+    """Gains and weights on the files' axes from the pipeline's.
+
+    *gain* and *weight* are (band channel, input); *digital_gain* is the
+    normalised set the loader divided out, or None; *band* is the file
+    channel of each band channel; *input_list* is the file element of each
+    input.  Everything else is 0.
+    """
+    gain = np.asarray(gain, dtype=np.complex128)
+    weight = np.asarray(weight, dtype=np.float64)
+    divisor = (np.ones_like(gain) if digital_gain is None
+               else np.asarray(digital_gain, dtype=np.complex128))
+    good = (weight > 0) & np.isfinite(gain) & (gain != 0) & np.isfinite(divisor) & (divisor != 0)
+    solved = np.zeros_like(gain)
+    solved[good] = gain[good] / divisor[good]
+
+    out_gain = np.zeros((num_freq, num_elements), dtype=np.complex64)
+    out_weight = np.zeros((num_freq, num_elements), dtype=np.float32)
+    rows = np.asarray(band)[:, np.newaxis]
+    cols = np.asarray(input_list)[np.newaxis, :]
+    out_gain[rows, cols] = solved
+    out_weight[rows, cols] = np.where(good, weight, 0.0)
+    return out_gain, out_weight
+
+
+def write(path, *, gain, weight, freq, labels, attrs: dict) -> None:
+    """Write the file.  *freq* is the files' ``index_map/freq`` (centre and
+    width, MHz); *attrs* must name ``name``, ``acquisition``,
+    ``transit_time``, ``source``, ``digital_gain_key`` and ``good_frac`` (the
+    solved fraction of the calibrated band)."""
+    with h5py.File(path, "w") as fh:
+        for key, value in attrs.items():
+            fh.attrs[key] = value
+        fh.create_dataset("gain", data=gain)
+        fh.create_dataset("weight", data=weight)
+        fh.create_dataset("index_map/freq", data=freq)
+        fh.create_dataset("index_map/input", data=np.array(labels, dtype="S64"))
+
+
+def read(path) -> dict:
+    """The file as a dict: its datasets (``freq`` for ``index_map/freq``,
+    ``labels`` as str) and attributes."""
+    with h5py.File(path, "r") as fh:
+        out = {key: (value.decode() if isinstance(value, bytes) else value)
+               for key, value in fh.attrs.items()}
+        out["gain"] = fh["gain"][:]
+        out["weight"] = fh["weight"][:]
+        out["freq"] = fh["index_map/freq"][:]
+        out["labels"] = [label.decode() for label in fh["index_map/input"][:]]
+    return out

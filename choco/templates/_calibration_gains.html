@@ -1,0 +1,18 @@
+{# The calibration page's gains card: the newest night's gains in the
+   shared live-plot panel (the same one the pipeline buffers and the
+   F-engine gains use), loaded on its own because reading the file is a
+   subprocess.  See web.partial_calibration_gains. #}
+{% from "_service_macros.html" import gain_panel %}
+<section>
+    <h3>Latest gains</h3>
+    {% if not gains.available %}
+    <p class="note">{{ gains.error or 'No gain solution archived yet.' }}</p>
+    {% else %}
+    <p class="note">
+    <code>{{ gains.filename }}</code>{% if gains.transit_fmt %} — {{ gains.source }} transit {{ gains.transit_fmt }}{% endif %}{% if gains.good_frac is not none %}, {{ '%.1f' | format(gains.good_frac * 100) }}% of the band solved{% endif %}.
+    <code>gain</code> is the complex gain per (frequency, element) that multiplies kotekan's visibilities, the F-engine's digital gains
+    left in — pick <code>abs</code> or <code>arg</code>; <code>weight</code> is its inverse variance. A gain of 0 with weight 0 is
+    no solution: a masked channel, a bad input, or a channel outside the calibrated band.</p>
+    {{ gain_panel('calibration', gains.datasets, poll_ms, fetch_bytes) }}
+    {% endif %}
+</section>

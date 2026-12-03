@@ -1,5 +1,5 @@
 [Unit]
-Description=eigencal point-source gain calibration (every 10 min; self-gating)
+Description=relay of the nightly calibration's gains (every 10 min; self-gating)
 
 [Timer]
 OnBootSec=5min

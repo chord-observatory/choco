@@ -75,7 +75,7 @@ frame0-time``; also records the daemon's ``state`` / ``start_result``),
 shares, verified against the live controller) and ``datafiles.DataFileScan``
 (the DATA badge — see the data-file bullet) — and ``jobstatus`` supplies a
 generic on-demand ``job_status(service_unit, state_file, stale_after_s)``
-helper for the oneshot jobs (EOP, bffs, eigencal).  ``job_status`` combines
+helper for the oneshot jobs (EOP, bffs, calibration).  ``job_status`` combines
 two cheap signals without parsing any timestamps: ``systemctl show``'s
 ``Result`` (the only reliable "last run failed" signal;
 ``ExecMainExitTimestamp`` is tested for emptiness only, to detect never-run)
@@ -93,7 +93,7 @@ the waterfall ~50 s of every 2 min); a fresh process shows ``running`` until
 the first completion it sees.  With ``stale_after_s`` set (EOP: 25 h — the job rewrites its state
 file on every successful daily run) an old mtime downgrades health to
 ``stale``; without it (bffs — state rewritten only when the bad-feed list
-*changes*; eigencal — daytime transits are silently skipped by design) the
+*changes*; calibration — a night without gains is silent by design) the
 mtime is informational only.  The cluster itself is the strip's first badge:
 NODES (``web._nodes_health``, linking to the ``/nodes`` dashboard) rolls per-
 node status up to one colour — green when every node is STARTED, red when
@@ -204,7 +204,7 @@ wrapped row, the old strip's shape; ``?wall=1`` hides it.
 
 each badge links to a ``/service/<name>`` detail page, all keyed off the
 ``web._service_registry()`` allowlist (``choco`` / ``eop`` / ``bffs`` /
-``eigencal`` / ``mapmaker``, plus the monitor pages ``fpga`` / ``pdb``) — page
+``calibration`` / ``mapmaker``, plus the monitor pages ``fpga`` / ``pdb``) — page
 slugs are looked up there, never passed to journalctl raw.  An entry with a
 ``page`` is shown on that page instead (the waterfall on ``/files``, below
 the scan: its status block, then the state file and journal from
@@ -217,7 +217,7 @@ JSON state file (``jobstatus.read_state_json``: bffs element grid — every
 element of the recorded axis, eight to a column in kotekan's order, good/bad
 with the flagging source on hover, ``jobdetail.element_grid``; the bad list alone
 for a state file that predates the axis — + recent transitions, EOP table
-span, eigencal last transit; one summariser per service in
+span, calibration last transit; one summariser per service in
 ``jobdetail.JOB_DETAILS``, one ``_detail_<name>.html`` each, both behind
 ``web._service_detail``), a collapsed ``<details>`` dump of the **raw** state-
 file JSON (pretty-printed once at page-load, kept out of the 5 s status poll
@@ -237,17 +237,16 @@ error path); a PDB poll failure keeps the last-known grid with an explicit
 "showing stale states" banner; and ``web._service_detail`` wraps all state-
 file summarising so corrupt job state degrades to "no summary", never a 500.
 
-The EIGENCAL page (2026-10) reads the job's ``run.json`` the same way
-(``jobdetail.eigencal_detail``): a **Last run** fact with a status tag and the
-reason, the **transit considered** with its completion and eligibility
-times and the sun's altitude, the **next transit**, the **last solution**
-(good fraction over the calibrated elements, sent or archived, the archive
-name) and the list of archives — so "why has it produced nothing?" is
-answered on the page.  Below the facts a **Latest solution** card, loaded
-on its own like the FPGA gains card, puts the newest archive's datasets
-(``gain`` complex with the plotter's abs/arg selector, ``weight``,
-``chisq_per_dof``, ``lam_peak``, ``dyn_rng``) in the shared plot panel via
-``fpga.FileArchive`` and ``/api/eigencal/gain-data``, with a full-screen
+The CALIBRATION page (eigencal's page until 2026-12) reads the job's
+``run.json`` the same way (``jobdetail.calibration_detail``): a **Last run**
+fact with a status tag and the reason, the **Pipeline** fact (the run record
+of the nightly pipeline on the calibration host, which the job copies), the
+**last night** (solved fraction of the band, inputs, sent or not, the copy's
+name) and the list of copies — so "why has it sent nothing?" is answered on
+the page.  Below the facts a **Latest gains** card, loaded on its own like
+the FPGA gains card, puts the newest copy's datasets (``gain`` complex with
+the plotter's abs/arg selector, ``weight``) in the shared plot panel via
+``fpga.FileArchive`` and ``/api/calibration/gain-data``, with a full-screen
 page and a download link.
 
 **Who is here (2026-10).**  ``web._note_presence`` records every

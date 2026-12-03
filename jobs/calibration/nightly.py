@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+"""The nightly calibration: RFI mask, gains and ring map of one calibrator
+transit, from the N² files, with chord_pipeline's tasks.
+
+Runs on the calibration host, in the pipeline's venv, from a timer.  A run
+takes the newest complete night that has no products yet, and does nothing
+when there is none, so the timer can tick often.  The night is run in
+frequency blocks (it does not fit in memory in one piece), then one run for
+the band and one for the ring map: see pipeline_tasks.py.  The products go
+to ``<product_dir>/<acquisition>_<YYYYMMDD>/``, complete or not at all, and
+``night.json`` in there is the record that the night is done.
+
+The relay (calibration.py, on the choco host) sends the gains on to kotekan;
+this script talks to neither choco nor kotekan.
+
+    nightly.py -c /etc/choco/calibration.yaml [--night YYYY-MM-DD]
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import glob
+import json
+import logging
+import os
+import pickle
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import yaml
+
+from choco.jobclient import (Degraded, failure, setup_logging, single_run,
+                             write_json_atomic, write_run)
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import gainfile  # noqa: E402
+import stage_configs  # noqa: E402
+
+log = logging.getLogger("calibration.nightly")
+
+UTC = datetime.timezone.utc
+
+#: The record of a finished night, in its product directory.
+NIGHT_NAME = "night.json"
+#: The newest finished night, in the product directory (the relay reads it).
+STATE_NAME = "state.json"
+
+DEFAULTS = {
+    "source": "TAU_A",
+    # Hours on each side of the transit (2560 samples of 10 s)
+    "source_window": 3.55,
+    # A night with less than this on either side is not calibrated
+    "min_window": 1.0,
+    "data_root": "/mnt/cs00/data/kotekan_vis_files/subset",
+    "product_dir": "/mnt/cs00/data/kotekan_vis_files/calibration",
+    "nightly": {
+        # Local disk: about 35 GB while a night runs
+        "work_dir": "/var/tmp/calibration",
+        # A block of 64 channels peaks at about 16 GB; `workers` run at once
+        "block_channels": 64,
+        "workers": 4,
+        # How far back to look for a night without products
+        "lookback_nights": 2,
+        # After the end of the window, for recv to finish the last file
+        "settle_s": 1800,
+        # Failed runs of one night before it is left alone
+        "max_attempts": 3,
+        # The decomposition is made within this hour angle of the source
+        # (EigenCalibration reads nothing beyond its own, the same)
+        "max_hour_angle": 20.0,
+    },
+}
+
+PRODUCTS = ("rfimask_sens_mad_{name}.h5", "gain_flagged_{name}.h5", "gain_final_{name}.h5",
+            "gain_interp_{name}.h5", "ringmap_{name}.h5")
+
+
+def load_config(path) -> dict:
+    with open(path) as fh:
+        raw = yaml.safe_load(fh) or {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path}: not a mapping")
+    cfg = {**DEFAULTS, **{k: v for k, v in raw.items() if k != "nightly"}}
+    cfg["nightly"] = {**DEFAULTS["nightly"], **(raw.get("nightly") or {})}
+    unknown = set(cfg["nightly"]) - set(DEFAULTS["nightly"])
+    if unknown:
+        raise ValueError(f"{path}: unknown nightly keys {sorted(unknown)}")
+    return cfg
+
+
+def utc(t: float) -> datetime.datetime:
+    return datetime.datetime.fromtimestamp(t, UTC)
+
+
+def night_name(found: dict) -> str:
+    """The name of a night's products, as chord_pipeline's make_config has it."""
+    return f"{found['acquisition']}_{utc(found['transit']):%Y%m%d}"
+
+
+def attempts_path(work: Path) -> Path:
+    return work / "attempts"
+
+
+def attempts(work: Path) -> int:
+    try:
+        return int(attempts_path(work).read_text())
+    except (OSError, ValueError):
+        return 0
+
+
+def pick_night(cfg: dict, now: float, only: str | None = None):
+    """The newest complete night without products, as ``(found, name)``, or
+    ``(None, why)``.  *only* (``YYYY-MM-DD``) names the night instead."""
+    from chord_pipeline.core.dataquery import find_transit, source_transit, to_date
+
+    half = cfg["source_window"] * 3600.0
+    product_dir, work_dir = Path(cfg["product_dir"]), Path(cfg["nightly"]["work_dir"])
+    today = utc(now).date()
+    dates = [to_date(only)] if only else [
+        today - datetime.timedelta(days=d) for d in range(cfg["nightly"]["lookback_nights"] + 1)]
+    why = None
+    for date in dates:
+        day0 = datetime.datetime.combine(date, datetime.time(), UTC).timestamp()
+        transit = source_transit(cfg["source"], day0)
+        if now < transit + half + cfg["nightly"]["settle_s"]:
+            continue
+        try:
+            found = find_transit(cfg["source"], "acq_*", night=f"{date:%Y-%m-%d}",
+                                 window=cfg["source_window"], data_root=cfg["data_root"])
+        except RuntimeError as exc:
+            # No acquisition holds this transit
+            log.info("%s: %s", date, exc)
+            continue
+        name = night_name(found)
+        if (product_dir / name / NIGHT_NAME).exists():
+            why = why or f"{name} is done"
+            continue
+        need = min(cfg["min_window"], cfg["source_window"])
+        if min(found["before"], found["after"]) < need - 1e-6:
+            reason = (f"{found['before']:.2f} h before and {found['after']:.2f} h after the "
+                      f"transit, less than {need} h")
+            log.warning("%s: %s; not calibrated", name, reason)
+            (product_dir / name).mkdir(parents=True, exist_ok=True)
+            write_json_atomic(product_dir / name / NIGHT_NAME, {
+                "name": name, "status": "skipped", "reason": reason,
+                "acquisition": found["acquisition"], "transit_time": found["transit"],
+                "finished": time.time()})
+            continue
+        if attempts(work_dir / name) >= cfg["nightly"]["max_attempts"] and not only:
+            gave_up = (f"{name} failed {attempts(work_dir / name)} times; "
+                       f"remove {work_dir / name} to retry")
+            log.warning("%s", gave_up)
+            why = why or gave_up
+            continue
+        return found, name
+    return None, why or "no complete night yet"
+
+
+def band_channels(first_file: str) -> dict:
+    """The files' axes and the band's place in them, from the first file."""
+    import h5py
+    import numpy as np
+
+    with h5py.File(first_file, "r") as fh:
+        freq = fh["index_map/freq"][:]
+        labels = [label.decode() for label in fh["index_map/label"][:]]
+        input_list = np.array(fh.attrs["input_list"]) if "input_list" in fh.attrs \
+            else np.arange(len(labels))
+        num_elements = int(fh.attrs.get("num_elements", len(labels)))
+        key = gainfile.digital_gain_key(fh)
+    centre = freq["centre"]
+    lo, hi = stage_configs.FREQ_RANGE
+    # As LoadCorrDataFiles selects its freq_range
+    band = np.flatnonzero((centre >= lo) & (centre <= hi))
+    if band.size == 0:
+        raise ValueError(f"{first_file} has no channel in {lo}-{hi} MHz")
+    # As draco's SelectFreq maps freq_physical to channels
+    ring = sorted({int(np.argmin(np.abs(centre[band] - f))) for f in stage_configs.RINGMAP_FREQS})
+    return {"freq": freq, "band": band, "ring": ring, "labels": labels,
+            "input_list": input_list, "num_elements": num_elements, "digital_gain_key": key}
+
+
+def pipeline_env(threads: int) -> dict:
+    env = dict(os.environ)
+    env["OMP_NUM_THREADS"] = env["OPENBLAS_NUM_THREADS"] = env["MKL_NUM_THREADS"] = str(threads)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(HERE), env.get("PYTHONPATH")]))
+    return env
+
+
+def caput_cmd() -> list[str]:
+    """caput's runner, from the venv this script runs in."""
+    return [str(Path(sys.executable).with_name("caput-pipeline")), "run"]
+
+
+def last_line(path: Path) -> str:
+    try:
+        lines = [line for line in path.read_text(errors="replace").splitlines() if line.strip()]
+    except OSError:
+        return ""
+    errors = [line for line in lines if "Error" in line]
+    return (errors or lines or [""])[-1].strip()[:300]
+
+
+def run_stage(work: Path, stage: str, threads: int) -> None:
+    """One caput run in *work*; its output goes to ``<stage>.log``."""
+    done = work / f"{stage}.done"
+    if done.exists():
+        return
+    t0 = time.time()
+    with open(work / f"{stage}.log", "w") as out:
+        rc = subprocess.run(caput_cmd() + [f"{stage}.yaml"], cwd=work, stdout=out,
+                            stderr=subprocess.STDOUT, env=pipeline_env(threads)).returncode
+    if rc != 0:
+        raise RuntimeError(f"{stage} failed ({rc}): {last_line(work / f'{stage}.log')}")
+    done.touch()
+    log.info("%s: %.0f s", stage, time.time() - t0)
+
+
+def run_blocks(work: Path, blocks: list[int], workers: int) -> None:
+    """Run the blocks' stages, *workers* at a time, one thread each.  A
+    block that finished in an earlier run is not run again."""
+    todo = [b for b in blocks if not (work / f"block_{b:04d}.done").exists()]
+    log.info("%d blocks, %d to run", len(blocks), len(todo))
+    running: dict[int, tuple] = {}
+    failed = None
+    t0 = time.time()
+    while todo or running:
+        while todo and failed is None and len(running) < workers:
+            b = todo.pop(0)
+            out = open(work / f"block_{b:04d}.log", "w")
+            proc = subprocess.Popen(caput_cmd() + [f"block_{b:04d}.yaml"], cwd=work, stdout=out,
+                                    stderr=subprocess.STDOUT, env=pipeline_env(1))
+            running[b] = (proc, out)
+        if failed is not None:
+            todo.clear()
+        for b, (proc, out) in list(running.items()):
+            rc = proc.poll()
+            if rc is None:
+                continue
+            out.close()
+            del running[b]
+            if rc == 0:
+                (work / f"block_{b:04d}.done").touch()
+            elif failed is None:
+                failed = f"block {b} failed ({rc}): {last_line(work / f'block_{b:04d}.log')}"
+        time.sleep(1.0)
+    if failed is not None:
+        raise RuntimeError(failed)
+    log.info("blocks: %.0f s", time.time() - t0)
+
+
+def write_kotekan_gains(work: Path, name: str, found: dict, axes: dict, source: str) -> dict:
+    """The night's gains in kotekan's frame, from ``gain_final``; returns
+    facts about them."""
+    import h5py
+    import numpy as np
+
+    headers = []
+    for path in sorted(glob.glob(str(work / "header_*.pkl"))):
+        with open(path, "rb") as fh:
+            headers.append(pickle.load(fh))
+    freq = np.concatenate([h["freq"]["centre"] for h in headers])
+    if not np.array_equal(freq, axes["freq"]["centre"][axes["band"]]):
+        raise RuntimeError("the blocks' channels are not the band's")
+    digital = None
+    if all("digital_gain" in h for h in headers):
+        digital = np.concatenate([h["digital_gain"] for h in headers], axis=0)
+
+    with h5py.File(work / f"gain_final_{name}.h5", "r") as fh:
+        gain, weight = fh["gain"][:], fh["weight"][:]
+        if not np.array_equal(fh["index_map/freq"]["centre"][:], freq):
+            raise RuntimeError("the gains' channels are not the band's")
+    k_gain, k_weight = gainfile.to_kotekan_frame(
+        gain, weight, digital, axes["band"], axes["freq"].size, axes["input_list"],
+        axes["num_elements"])
+    labels = [""] * axes["num_elements"]
+    for index, label in zip(axes["input_list"], axes["labels"]):
+        labels[int(index)] = label
+
+    with h5py.File(found["files"][-1], "r") as fh:
+        last_key = gainfile.digital_gain_key(fh)
+    changed = last_key != axes["digital_gain_key"]
+    if changed:
+        log.warning("%s: the digital gains changed within the window; the gains in kotekan's "
+                    "frame are for the first set", name)
+    solved = k_weight[axes["band"]] > 0
+    gainfile.write(work / gainfile.NAME.format(name=name), gain=k_gain, weight=k_weight,
+                   freq=axes["freq"], labels=labels, attrs={
+                       "name": name, "acquisition": found["acquisition"],
+                       "transit_time": float(found["transit"]), "source": source,
+                       "digital_gain_key": axes["digital_gain_key"],
+                       "digital_gain_changed_in_window": bool(changed),
+                       "good_frac": float(solved.mean()), "created": time.time()})
+    return {"good_frac": float(solved.mean()),
+            "n_calibrated": int(np.any(solved, axis=0).sum()),
+            "n_elements": int(axes["num_elements"]),
+            "n_channels": int(np.any(solved, axis=1).sum()),
+            "digital_gain_key": axes["digital_gain_key"],
+            "digital_gain_changed_in_window": bool(changed)}
+
+
+def publish(work: Path, product_dir: Path, name: str, record: dict) -> None:
+    """Copy the night's products to ``<product_dir>/<name>``: built under
+    ``.partial/`` and renamed, so a reader sees all of the night or none."""
+    partial = product_dir / ".partial" / name
+    if partial.exists():
+        shutil.rmtree(partial)
+    (partial / "logs").mkdir(parents=True)
+    for pattern in PRODUCTS + (gainfile.NAME,):
+        shutil.copy2(work / pattern.format(name=name), partial)
+    shutil.copy2(work / "inputmap.h5", partial / f"inputmap_{name}.h5")
+    for path in sorted(work.glob("*.log")) + sorted(work.glob("*.yaml")):
+        shutil.copy2(path, partial / "logs")
+    write_json_atomic(partial / NIGHT_NAME, record)
+    final = product_dir / name
+    if final.exists():
+        shutil.rmtree(final)
+    os.replace(partial, final)
+
+
+def newest_transit(product_dir: Path) -> float:
+    """The transit of the night ``state.json`` names (0 if there is none)."""
+    try:
+        return float(json.loads((product_dir / STATE_NAME).read_text())["transit_time"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0.0
+
+
+def run_night(cfg: dict, found: dict, name: str) -> dict:
+    """Calibrate one night; returns its record."""
+    ncfg = cfg["nightly"]
+    work = Path(ncfg["work_dir"]) / name
+    work.mkdir(parents=True, exist_ok=True)
+    attempts_path(work).write_text(str(attempts(work) + 1))
+    t0 = time.time()
+
+    axes = band_channels(found["files"][0])
+    nband, size = int(axes["band"].size), int(ncfg["block_channels"])
+    night = {"acquisition": found["acquisition"], "night": f"{utc(found['transit']):%Y-%m-%d}",
+             "source": cfg["source"], "source_window": cfg["source_window"],
+             "data_root": cfg["data_root"]}
+    blocks = []
+    for block, start in enumerate(range(0, nband, size)):
+        stop = min(start + size, nband)
+        ring = [c - start for c in axes["ring"] if start <= c < stop]
+        (work / f"block_{block:04d}.yaml").write_text(stage_configs.block_config(
+            night, block, start, stop, ring, max_hour_angle=ncfg["max_hour_angle"]))
+        blocks.append(block)
+    (work / "band.yaml").write_text(stage_configs.band_config(
+        night, name, max_hour_angle=ncfg["max_hour_angle"]))
+    (work / "ringmap.yaml").write_text(stage_configs.ringmap_config(name, axes["ring"]))
+    log.info("%s: %d files, %d channels in %d blocks", name, len(found["files"]), nband,
+             len(blocks))
+
+    run_blocks(work, blocks, int(ncfg["workers"]))
+    run_stage(work, "band", int(ncfg["workers"]))
+    run_stage(work, "ringmap", int(ncfg["workers"]))
+    facts = write_kotekan_gains(work, name, found, axes, cfg["source"])
+
+    record = {"name": name, "status": "ok", "acquisition": found["acquisition"],
+              "night": night["night"], "source": cfg["source"],
+              "transit_time": float(found["transit"]),
+              "hours_before": found["before"], "hours_after": found["after"],
+              "files": len(found["files"]), "channels": nband, "blocks": len(blocks),
+              "seconds": time.time() - t0, "finished": time.time(), **facts}
+    publish(work, Path(cfg["product_dir"]), name, record)
+    shutil.rmtree(work)
+    return record
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(prog="nightly", description=__doc__.splitlines()[0])
+    p.add_argument("-c", "--config", required=True, help="path to the YAML config")
+    p.add_argument("--night", default=None,
+                   help="UTC date of the transit to run (default: the newest complete night "
+                        "without products)")
+    p.add_argument("-v", "--verbose", action="count", default=0)
+    args = p.parse_args(argv)
+    setup_logging(args.verbose, log)
+
+    try:
+        cfg = load_config(args.config)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        log.error("bad config %s: %s", args.config, exc)
+        return 1
+    product_dir = Path(cfg["product_dir"])
+    facts: dict = {"source": cfg["source"]}
+
+    def done(code, status, reason):
+        write_run(product_dir, code, status=status, reason=reason, **facts)
+        return code
+
+    with single_run(Path(cfg["nightly"]["work_dir"]) / "lock") as free:
+        if not free:
+            log.info("another run holds the lock; nothing to do")
+            return 0
+        try:
+            if not os.path.isdir(cfg["data_root"]):
+                raise Degraded(f"no data directory {cfg['data_root']}")
+            product_dir.mkdir(parents=True, exist_ok=True)
+            found, name = pick_night(cfg, time.time(), args.night)
+            if found is None:
+                log.info("%s; nothing to do", name)
+                return done(0, "skipped", name)
+            facts.update(night=name, transit=float(found["transit"]), started=time.time())
+            write_run(product_dir, 0, status="running", reason=f"calibrating {name}", **facts)
+            record = run_night(cfg, found, name)
+            # A night run late (--night, or after a failure) does not take
+            # the place of a newer one
+            if record["transit_time"] >= newest_transit(product_dir):
+                write_json_atomic(product_dir / STATE_NAME, record)
+            facts["seconds"] = record["seconds"]
+            log.info("%s: done in %.0f s, %.1f %% of the band's gains solved", name,
+                     record["seconds"], 100.0 * record["good_frac"])
+            return done(0, "ok", f"calibrated {name}")
+        except (Degraded, OSError, ValueError, RuntimeError) as exc:
+            code, reason = failure(exc, log)
+            return done(code, None, reason)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

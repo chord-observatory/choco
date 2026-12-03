@@ -9,7 +9,7 @@ description = "CHORD Config Orchestrator — manages kotekan instances on a clus
 requires-python = ">=3.10"
 # Core = what the choco web service itself imports.  The scientific
 # stack lives in the [jobs] extra: only the timer jobs (EOP, bffs,
-# eigencal) need it, and keeping it out of core shrinks the web-facing
+# calibration) need it, and keeping it out of core shrinks the web-facing
 # process's supply chain.  choco.sh installs .[jobs], so a deployed venv
 # still carries everything.
 dependencies = [

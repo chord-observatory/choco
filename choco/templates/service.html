@@ -26,11 +26,11 @@
 {% include "_service_status.html" %}
 </div>
 
-{% if name == 'eigencal' %}
+{% if name == 'calibration' %}
 {# The newest archived solution in the live-plot panel, loaded after the
-   page paints (reading the file is a subprocess); see web.partial_eigencal_gains. #}
+   page paints (reading the file is a subprocess); see web.partial_calibration_gains. #}
 <script src="{{ url_for('static', filename='bufferplot.js') }}"></script>
-<div id="eigencal-gains" hx-get="{{ request.script_root }}/partials/eigencal-gains" hx-trigger="load" hx-swap="innerHTML">
+<div id="calibration-gains" hx-get="{{ request.script_root }}/partials/calibration-gains" hx-trigger="load" hx-swap="innerHTML">
     <p class="note"><em>Loading the latest solution…</em></p>
 </div>
 {% endif %}

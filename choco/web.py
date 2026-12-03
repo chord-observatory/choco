@@ -1156,12 +1156,12 @@ def _archive_data_response(archive, dataset: str, length: int, frame_id):
     return resp
 
 
-# --- eigencal's archived solution, the same way ------------------------------
+# --- the calibration job's newest gains, the same way ------------------------
 
-def _eigencal_gain_context() -> dict:
-    """What the EIGENCAL page's solution card shows: the newest archive's
+def _calibration_gain_context() -> dict:
+    """What the CALIBRATION page's solution card shows: the newest archive's
     datasets and headline attributes, or why there is nothing to show."""
-    archive = _component("eigencal_archive")
+    archive = _component("calibration_archive")
     if archive is None:
         return {"available": False, "error": "no archive reader", "datasets": []}
     if not archive.refresh():
@@ -1179,22 +1179,22 @@ def _eigencal_gain_context() -> dict:
     }
 
 
-@bp.route("/partials/eigencal-gains")
+@bp.route("/partials/calibration-gains")
 @login_required
-def partial_eigencal_gains():
+def partial_calibration_gains():
     """The solution card, loaded after the page paints: reading the
     archive is a subprocess and must not delay the facts above it."""
-    return render_template("_eigencal_gains.html", gains=_eigencal_gain_context(),
+    return render_template("_calibration_gains.html", gains=_calibration_gain_context(),
                            poll_ms=GAIN_POLL_MS, fetch_bytes=GAIN_FETCH_BYTES)
 
 
-@bp.route("/api/eigencal/gain-data")
+@bp.route("/api/calibration/gain-data")
 @localhost_or_login_required
-def api_eigencal_gain_data():
-    """The newest eigencal solution's datasets, in the buffer-plot protocol
+def api_calibration_gain_data():
+    """The newest night's gains, dataset by dataset, in the buffer-plot protocol
     (see api_fpga_gain_data).  The frame id is the file and its mtime, so
     the plotter's staleness note means "no new solution"."""
-    archive = _component("eigencal_archive")
+    archive = _component("calibration_archive")
     if archive is None:
         return {"error": "no archive reader"}, 404
     dataset = request.args.get("dataset", "")
@@ -1209,16 +1209,16 @@ def api_eigencal_gain_data():
     return _archive_data_response(archive, dataset, length, frame_id)
 
 
-@bp.route("/service/eigencal/gain.h5")
+@bp.route("/service/calibration/gain.h5")
 @login_required
-def eigencal_gain_file():
+def calibration_gain_file():
     """The newest archived solution itself."""
-    archive = _component("eigencal_archive")
+    archive = _component("calibration_archive")
     raw = archive.file_bytes() if archive is not None else None
     if raw is None:
         flash(f"Gain solution unavailable: {archive.error if archive else 'no archive reader'}",
               "error")
-        return redirect(url_for("web.service_page", name="eigencal"))
+        return redirect(url_for("web.service_page", name="calibration"))
     resp = Response(raw, mimetype="application/x-hdf5")
     resp.headers["Content-Disposition"] = \
         f'attachment; filename="{archive.path.name}"'
@@ -1226,20 +1226,20 @@ def eigencal_gain_file():
     return resp
 
 
-@bp.route("/service/eigencal/plot")
+@bp.route("/service/calibration/plot")
 @login_required
-def eigencal_gain_plot_page():
+def calibration_gain_plot_page():
     """Full-viewport plot of one dataset of the newest solution."""
     dataset = request.args.get("dataset", "")
     if not _GAIN_DATASET_RE.fullmatch(dataset):
         flash("Invalid dataset name", "error")
-        return redirect(url_for("web.service_page", name="eigencal"))
-    return render_template("plot.html", title=dataset, subtitle="eigencal solution",
-                           source_url=request.script_root + "/api/eigencal/gain-data?dataset="
+        return redirect(url_for("web.service_page", name="calibration"))
+    return render_template("plot.html", title=dataset, subtitle="calibration solution",
+                           source_url=request.script_root + "/api/calibration/gain-data?dataset="
                                       + quote(dataset, safe=""),
-                           source_id="eigencal-gain|" + dataset,
-                           back_url=url_for("web.service_page", name="eigencal"),
-                           back_label="eigencal",
+                           source_id="calibration-gain|" + dataset,
+                           back_url=url_for("web.service_page", name="calibration"),
+                           back_label="calibration",
                            node_key=None, poll_ms=GAIN_POLL_MS,
                            fetch_bytes=GAIN_FETCH_BYTES)
 
@@ -1664,7 +1664,7 @@ def waterfall_view(root, acq, name):
 #: page.  ``pushes`` is the kotekan updatable
 #: endpoint the job sets (a tuple when it sets several), as its own config
 #: names it (``endpoint`` in eop.yaml, ``choco.endpoint`` in bffs.yaml and
-#: eigencal.yaml, the two ``*_endpoint`` keys of tracking.yaml); the
+#: calibration.yaml, the two ``*_endpoint`` keys of tracking.yaml); the
 #: X-engine page credits the job with that row.
 _JOBS: dict[str, dict] = {
     # EOP rewrites its state file on every successful (daily) run, so
@@ -1690,15 +1690,15 @@ _JOBS: dict[str, dict] = {
         "description": "Feed flagging — combines per-feed health sources and pushes the "
                        "bad-input list to kotekan on change.",
     },
-    # eigencal rewrites its state file once per processed transit;
-    # transits skipped for daytime are silent by design, so an old
-    # mtime is informational, not a health downgrade.
-    "eigencal": {
-        "label": "Eigencal", "unit": "choco-eigencal.service",
+    # calibration rewrites its state file once per night of gains; a
+    # night without them (a restart in the window, no data) is silent by
+    # design, so an old mtime is informational, not a health downgrade.
+    "calibration": {
+        "label": "Gain calibration", "unit": "choco-calibration.service",
         "state": STATE_NAME, "run": RUN_NAME, "mtime_label": "last calibration",
         "pushes": "updatable_config/gains",
-        "description": "Point-source gain calibration — fits per-input complex gains once "
-                       "per calibrator transit, at night.",
+        "description": "Nightly gain calibration — relays to kotekan the gains the "
+                       "pipeline on the calibration host solves from each calibrator transit.",
     },
     # waterfall rewrites its state file on every run, but a run with
     # nothing to render is the normal case between acquisitions, so the
@@ -1826,7 +1826,7 @@ MENU = (
     )),
     ("Calibration", (
         ("Bad feeds", "/service/bffs", "bffs", ()),
-        ("Eigencal", "/service/eigencal", "eigencal", ()),
+        ("Gain calibration", "/service/calibration", "calibration", ()),
     )),
     ("Data", (
         ("Acquisitions", "/files", "data", ("/waterfall/",)),
@@ -1908,7 +1908,7 @@ def _run_reasons(run_file) -> list[str]:
     """Why a job's last run was not plain ok, in the job's own words.
 
     Read from the job's per-run file (``degraded`` reasons, ``error``,
-    and the one-line ``reason`` eigencal gives), so a yellow badge can say
+    and the one-line ``reason`` the calibration job gives), so a yellow badge can say
     *which* input was unavailable instead of just "degraded".  A missing
     or malformed file contributes nothing; the verdict itself stays
     systemd's.
@@ -2757,13 +2757,13 @@ def _instrument_jobs(root: str) -> dict:
                        else "bad-feed flags"))
     w = detail("waterfall") or {}
     n = detail("acqnotes") or {}
-    g = detail("eigencal") or {}
+    g = detail("calibration") or {}
     m = detail("mapmaker") or {}
     jobs = [
         job("waterfall", "waterfalls" + (f" · backlog {w['backlog']}" if w.get("backlog") else "")),
         job("acqnotes", f"{n['n_with_notes']}/{n['acquisitions']} acquisitions" if n.get("acquisitions") is not None
             else "acquisition notes"),
-        job("eigencal", f"last transit {g['transit_time'][:16]}" if g.get("transit_time") else "gains"),
+        job("calibration", f"last transit {g['transit_time'][:16]}" if g.get("transit_time") else "gains"),
         job("mapmaker", "sky map" + (f" · Dec {m['pointing_dec_deg']:g}" if m.get("pointing_dec_deg") is not None
                                     else "")),
     ]

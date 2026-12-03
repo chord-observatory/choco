@@ -33,7 +33,7 @@ jobs' convention — 0 ok, 1 rejected (the server's ``error`` field echoed on
 stderr) or misused, 2 choco unreachable — with argparse's own usage-error exit
 remapped to 1 so that 2 stays unambiguous in scripts.  It speaks only the
 routes decorated ``localhost_or_login_required``, with certificate
-verification off exactly as bffs and eigencal do (loopback, self-signed);
+verification off exactly as bffs and calibration do (loopback, self-signed);
 ``--url`` / ``$CHOCO_URL`` point it at a dev instance (``choco.sh develop``
 prints the line), and redirects are *not* followed — the login redirect a non-
 loopback caller gets is reported as an error with a hint, where urllib's

@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""Relay the nightly calibration's gains to kotekan, through choco.
+
+The calibration host runs the pipeline (nightly.py) and leaves each night's
+products in ``product_dir``.  This job, on the choco host, takes the newest
+night's gains in kotekan's frame, checks that they are for the acquisition
+kotekan is recording now, and POSTs them to choco, which relays them to
+every node of the group (``updatable_config/gains``; kotekan records them,
+it does not apply them).  It keeps a copy of the gains and the pipeline's
+run record in its state directory, where choco's page reads them.
+
+Gains are sent once.  They are not sent when:
+
+- they are for another acquisition (a restart moves the delays, so the gains
+  of the acquisition before it are wrong);
+- the F-engine's digital gains changed since the transit (the gains are
+  relative to them);
+- their axes are not those of the files kotekan writes now, a value is not
+  finite, or too little of the band has a solution.
+
+    calibration.py -c /etc/choco/calibration.yaml [-n]
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import logging
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+import h5py
+import numpy as np
+import yaml
+
+from choco import n2file
+from choco.acqtree import list_acquisitions, source_files
+from choco.jobclient import (CALIBRATION_ARCHIVE_GLOB, RUN_NAME, STATE_NAME, Degraded,
+                             atomic_output, failure, job_state_dir, push_updatable,
+                             setup_logging, write_json_atomic, write_run)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import gainfile  # noqa: E402
+
+log = logging.getLogger("calibration")
+
+DEFAULTS = {
+    "source": "TAU_A",
+    "data_root": "/mnt/cs00/data/kotekan_vis_files/subset",
+    "product_dir": "/mnt/cs00/data/kotekan_vis_files/calibration",
+    "relay": {
+        # Gains with a smaller solved fraction of the calibrated band are not sent
+        "min_good_frac": 0.2,
+        # Copies of the gains kept in the state directory
+        "keep_archives": 14,
+    },
+    "choco": {
+        "url": None,               # unset -> nothing is sent
+        "group": None,
+        "endpoint": "updatable_config/gains",
+        "sync_delay": 5.0,         # start_time = now + sync_delay
+        "transition_interval": 0.0,
+    },
+}
+
+
+def load_config(path) -> dict:
+    raw = yaml.safe_load(Path(path).read_text()) or {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path}: not a mapping")
+    cfg = {**DEFAULTS, **raw}
+    for section in ("relay", "choco"):
+        cfg[section] = {**DEFAULTS[section], **(raw.get(section) or {})}
+        unknown = set(cfg[section]) - set(DEFAULTS[section])
+        if unknown:
+            raise ValueError(f"{path}: unknown {section} keys {sorted(unknown)}")
+    if cfg["choco"]["url"] and not cfg["choco"]["group"]:
+        raise ValueError("config needs 'choco.group' when choco.url is set")
+    return cfg
+
+
+def read_json(path: Path) -> dict | None:
+    try:
+        obj = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    except ValueError as exc:
+        raise Degraded(f"{path}: {exc}") from exc
+    return obj if isinstance(obj, dict) else None
+
+
+def running_acquisition(data_root: str) -> tuple[str, str]:
+    """The newest acquisition and its newest finished file."""
+    for acq in list_acquisitions(data_root, newest_first=True):
+        files = source_files(os.path.join(data_root, acq))
+        if files:
+            return acq, files[-1]
+    raise Degraded(f"no N² file under {data_root}")
+
+
+def check(gains: dict, acquisition: str, newest_file: str, min_good_frac: float) -> str | None:
+    """Why *gains* must not be sent to the kotekan that writes
+    *newest_file*, or None.  Raises ``ValueError`` for gains that are wrong
+    in themselves."""
+    gain = gains["gain"]
+    if not np.isfinite(gain).all():
+        raise ValueError("the gains have values that are not finite")
+    if gains["acquisition"] != acquisition:
+        return f"the gains are for {gains['acquisition']}, kotekan records {acquisition}"
+    with h5py.File(newest_file, "r") as fh:
+        centre, _ = n2file.freq_axis(fh)
+        labels = [label.decode() for label in fh["index_map/label"][()]]
+        key = gainfile.digital_gain_key(fh)
+    if gain.shape != (centre.size, len(labels)):
+        raise ValueError(f"the gains are {gain.shape}, the files {(centre.size, len(labels))} "
+                         "(channels, elements)")
+    if not np.array_equal(gains["freq"]["centre"], centre) or gains["labels"] != labels:
+        raise ValueError("the gains' channels or elements are not the files'")
+    if key != gains["digital_gain_key"]:
+        return "the digital gains changed since the transit"
+    if gains["good_frac"] < min_good_frac:
+        return (f"{100 * gains['good_frac']:.0f} % of the band has a solution, "
+                f"less than {100 * min_good_frac:.0f} %")
+    return None
+
+
+def encode_array(arr) -> dict:
+    arr = np.ascontiguousarray(arr)
+    return {"shape": list(arr.shape), "dtype": str(arr.dtype), "encoding": "base64",
+            "data": base64.b64encode(arr.tobytes()).decode("ascii")}
+
+
+def build_payload(gains: dict, choco_cfg: dict, now: float) -> dict:
+    freq = gains["freq"]
+    return {
+        "update_id": f"calibration_{gains['name']}",
+        "start_time": now + float(choco_cfg["sync_delay"]),
+        "transition_interval": float(choco_cfg["transition_interval"]),
+        # kotekan's bufferGains picks its own channels out of `gain` by these
+        "freq_id": n2file.freq_ids(freq["centre"], freq["width"]).tolist(),
+        "gain": encode_array(gains["gain"].astype(np.complex64)),
+        "weight": encode_array(gains["weight"].astype(np.float32)),
+    }
+
+
+def archive(source: Path, state_dir: Path, keep: int) -> Path:
+    """Copy the night's gains to the state directory, where choco's page
+    reads the newest; keep the last *keep*."""
+    dest = state_dir / source.name
+    if not dest.exists() or dest.stat().st_size != source.stat().st_size:
+        with atomic_output(dest, suffix=".h5") as tmp:
+            shutil.copyfile(source, tmp)
+    for old in sorted(state_dir.glob(CALIBRATION_ARCHIVE_GLOB))[:-keep]:
+        old.unlink()
+    return dest
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(prog="calibration", description=__doc__.splitlines()[0])
+    p.add_argument("-c", "--config", required=True, help="path to the YAML config")
+    p.add_argument("-n", "--dry-run", action="store_true", help="check, but send nothing")
+    p.add_argument("--state-dir", default=None,
+                   help="where the copies and state.json live (default: systemd's "
+                        "$STATE_DIRECTORY, else /var/lib/choco/calibration)")
+    p.add_argument("-v", "--verbose", action="count", default=0)
+    args = p.parse_args(argv)
+    state_dir = job_state_dir("calibration", args.state_dir)
+    setup_logging(args.verbose, log)
+
+    try:
+        cfg = load_config(args.config)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        log.error("bad config %s: %s", args.config, exc)
+        return 1
+
+    facts: dict = {"source": cfg["source"], "dry_run": bool(args.dry_run),
+                   "archive_only": not cfg["choco"]["url"]}
+
+    def done(code, status, reason):
+        write_run(state_dir, code, status=status, reason=reason, **facts)
+        return code
+
+    try:
+        product_dir = Path(cfg["product_dir"])
+        if not product_dir.is_dir():
+            raise Degraded(f"no product directory {product_dir}")
+        # The pipeline's own run record, for the page
+        facts["nightly"] = read_json(product_dir / RUN_NAME)
+        night = read_json(product_dir / STATE_NAME)
+        if night is None:
+            return done(0, "skipped", "no night calibrated yet")
+        name = night["name"]
+        facts.update(night=name, transit=night.get("transit_time"))
+
+        state = read_json(state_dir / STATE_NAME) or {}
+        if state.get("name") == name and state.get("sent"):
+            return done(0, "skipped", f"{name} already sent")
+
+        source = product_dir / name / gainfile.NAME.format(name=name)
+        state_dir.mkdir(parents=True, exist_ok=True)
+        copy = archive(source, state_dir, int(cfg["relay"]["keep_archives"]))
+        gains = gainfile.read(copy)
+        record = {"updated": time.time(), "name": name, "source": gains["source"],
+                  "transit_time": float(gains["transit_time"]),
+                  "acquisition": gains["acquisition"], "good_frac": float(gains["good_frac"]),
+                  "n_calibrated": night.get("n_calibrated"),
+                  "n_elements": night.get("n_elements"), "archive": str(copy), "sent": False}
+
+        acquisition, newest = running_acquisition(cfg["data_root"])
+        why = check(gains, acquisition, newest, float(cfg["relay"]["min_good_frac"]))
+        if why is None and args.dry_run:
+            why = "dry run"
+        if why is None and not cfg["choco"]["url"]:
+            why = "no choco url"
+        if why is not None:
+            log.info("%s not sent: %s", name, why)
+            # state.json changes with what the job publishes, not every run
+            if state.get("name") != name:
+                write_json_atomic(state_dir / STATE_NAME, record)
+            return done(0, "ok", f"not sent: {why}")
+
+        payload = build_payload(gains, cfg["choco"], time.time())
+        # choco relays the gains to every kotekan node in the group
+        push_updatable(cfg["choco"]["url"], cfg["choco"]["group"], cfg["choco"]["endpoint"],
+                       payload, timeout=60.0)
+        log.info("sent %s to choco group %s", payload["update_id"], cfg["choco"]["group"])
+        write_json_atomic(state_dir / STATE_NAME,
+                          {**record, "sent": True, "update_id": payload["update_id"]})
+        return done(0, "ok", f"sent {payload['update_id']} to group {cfg['choco']['group']}")
+
+    except (Degraded, OSError, ValueError, KeyError) as exc:
+        code, reason = failure(exc, log)
+        return done(code, None, reason)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

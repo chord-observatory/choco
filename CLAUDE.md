@@ -88,7 +88,7 @@ jobs/               # One dir per job: systemd units, code, tests; run-job.sh ru
 ├── choco.service   # Main service (Type=notify)
 ├── eop/            # EOP table broadcast (on choco start + daily); eop_utils.py is vendored
 ├── bffs/           # Bad-feed flagging (30 s timer); sources/ = one module per signal
-├── eigencal/       # Point-source gain calibration (10 min timer, self-gating)
+├── calibration/    # Nightly gain calibration: nightly.py drives chord_pipeline on the calibration host (its own venv and unit, chord-sysops); calibration.py relays the gains (10 min timer)
 ├── waterfall/      # Append-only visibility waterfall PNGs (2 min timer)
 ├── mapmaker/       # Drift-scan sky maps, frequency as hue, sky + last day (2 min timer); CLEAN of the sky map (15 min timer)
 ├── pointing/       # Dish pointing from the site's angle table into vars.yaml (10 min timer); pauses the nodes it re-renders
@@ -388,8 +388,9 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   flags it (`not in PDB table`) when the table is trusted — an operator CSV,
   or choco's table with no row kotekan does not know — and abstains
   otherwise.  Run facts go to `run.json` every run; `state.json` changes
-  only with the bad list.  eigencal follows the same split: `run.json`
-  every exit with the reason, `state.json` per solution, the archives
+  only with the bad list.  calibration follows the same split: `run.json`
+  every exit with the reason (and the pipeline's own run record, copied
+  from the product directory), `state.json` per night of gains, the copies
   `gain_*.h5` beside them; its page reads all three.
 - N² reads are priced per `vis` chunk (16 channels × every product ×
   every bin, 42 MB at 128 elements; a chunk decompresses whole, and the
@@ -445,8 +446,8 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   `p2`→Y, count and `pol` cross-checked; the X/Y spelling only when
   `index_map/pol` is present, since by text alone it is the pre-2026-08
   layout) and refuses any other file layout: no expansion of per-dish
-  tables, no `input_list` mapping, no positional guess — bffs and eigencal
-  exit degraded, the waterfall stores no labels
+  tables, no `input_list` mapping, no positional guess — bffs
+  exits degraded, the waterfall stores no labels
   ([waterfall.md](docs/design/waterfall.md)).
 - The fleet runs mixed kotekan versions: both pipeline palettes are styled
   (guarded by `tests/test_pipeline_palette.py`), and both N² subset wire

@@ -1,0 +1,53 @@
+# Example calibration config: one file for both halves of the job.
+#
+#   nightly.py      on the calibration host: runs chord_pipeline on each
+#                   night's calibrator transit and writes the products.
+#   calibration.py  on the choco host: sends the newest night's gains to
+#                   kotekan, through choco.
+#
+# Every key is optional; the values here are the defaults unless a comment
+# says otherwise.
+
+# The calibrator, a name of fluxcat's catalogue.
+source: TAU_A
+# Hours of data on each side of the transit (2560 samples of 10 s), and
+# the least on either side for a night to be calibrated.
+source_window: 3.55
+min_window: 1.0
+
+# The N² acquisitions (acq_*) the nights are read from.
+data_root: /mnt/cs00/data/kotekan_vis_files/subset
+# Where the nights' products go: <product_dir>/<acquisition>_<YYYYMMDD>/.
+product_dir: /mnt/cs00/data/kotekan_vis_files/calibration
+
+nightly:
+  # Local disk for the run in progress: about 35 GB.
+  work_dir: /var/tmp/calibration
+  # Channels in a frequency block, and blocks run at once.  A block of 64
+  # peaks at about 16 GB.
+  block_channels: 64
+  workers: 4
+  # Nights before today that are run if they have no products yet.
+  lookback_nights: 2
+  # Seconds after the end of the window before the night is run.
+  settle_s: 1800
+  # Failed runs of one night before it is left alone (remove its work
+  # directory to try again).
+  max_attempts: 3
+  # The eigendecomposition is made within this hour angle of the source,
+  # in degrees; EigenCalibration reads nothing beyond it.
+  max_hour_angle: 20.0
+
+relay:
+  # Gains that solve less of the calibrated band than this are not sent.
+  min_good_frac: 0.2
+  # Copies of the nights' gains kept in /var/lib/choco/calibration.
+  keep_archives: 14
+
+choco:
+  # Unset url: the gains are copied and checked, nothing is sent.
+  # url: https://localhost:5000
+  # group: cx
+  endpoint: updatable_config/gains
+  sync_delay: 5.0
+  transition_interval: 0.0

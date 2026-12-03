@@ -4,7 +4,7 @@
 ``/service/fpga`` page and the front page's board cards, and carries its
 start/stop controls.
 ``GainArchive`` fetches and caches the F-engine's current digital-gain
-HDF5 file; ``FileArchive`` reads a local one (eigencal's newest
+HDF5 file; ``FileArchive`` reads a local one (calibration's newest
 solution) the same way.  Both serve their datasets in the buffer-plot
 protocol, parsed by the ``choco.h5read`` subprocess so h5py never enters
 the gevent hub.
@@ -524,7 +524,7 @@ def newest_file(directory, pattern: str) -> Path | None:
 
 
 class FileArchive(_H5Archive):
-    """A local HDF5 archive -- eigencal's newest gain solution -- read the
+    """A local HDF5 archive -- calibration's newest gain solution -- read the
     way :class:`GainArchive` reads fpga_master's.  *path_fn* returns the
     file to show (the newest ``gain_*.h5`` in the job's state directory)
     or None; the cache is keyed on that path and its mtime, so a new
@@ -559,7 +559,7 @@ class FileArchive(_H5Archive):
                 manifest = json.loads(_h5read("manifest", str(path)).decode())
             except Exception as exc:
                 self.error = f"{type(exc).__name__}: {exc}"
-                logger.warning(f"eigencal archive unreadable: {self.error}")
+                logger.warning(f"calibration archive unreadable: {self.error}")
                 return self._manifest is not None
             self._path, self._mtime = path, mtime
             self._manifest, self._data = manifest, {}

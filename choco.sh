@@ -21,7 +21,12 @@ SKY_MAP_SHA256=7e59071e2dad44c011703abc35ddcf16c4c50dac784c3d9d09829b84b7d8f2d1
 # would go on running, unseen by choco; retire_jobs removes it.
 #   skymap: the current-sky strip plot, retired 2026-11 for the
 #           observatory page on the site proxy.
-RETIRED_JOBS=(skymap)
+#   eigencal: the point-source gain calibration, retired 2026-12 for the
+#           calibration job (the nightly pipeline on the calibration host).
+#           Its state is kept: the gain_*.h5 solutions in
+#           /var/lib/choco/eigencal are results, not something to make again.
+RETIRED_JOBS=(skymap eigencal)
+RETIRED_KEEP_STATE=" eigencal "
 
 retire_jobs() {
     local job unit
@@ -33,7 +38,11 @@ retire_jobs() {
                 echo "Removed the retired job's $unit"
             fi
         done
-        rm -rf "${INSTALL_DIR:?}/jobs/$job" "/var/lib/choco/$job"
+        rm -rf "${INSTALL_DIR:?}/jobs/$job"
+        case "$RETIRED_KEEP_STATE" in
+            *" $job "*) ;;
+            *) rm -rf "/var/lib/choco/$job" ;;
+        esac
         rm -f "$CONFIG_DIR/$job.yaml"
     done
 }

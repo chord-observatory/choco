@@ -335,7 +335,7 @@ class TestFpgaMonitorPollIfStale:
 
 
 class TestFileArchive:
-    """eigencal's newest archive read through the h5read subprocess and
+    """calibration's newest archive read through the h5read subprocess and
     cached on the file's identity and mtime."""
 
     @staticmethod
