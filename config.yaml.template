@@ -266,4 +266,8 @@ vis_files:
 #   max_dm_error: 500
 #   max_age_s: 120                  # the start may lie this far in the past
 #   max_ahead_s: 10                 # ... and this far ahead (clock error)
+#   min_interval_s: 600             # a trigger this soon after a forwarded one is refused (429):
+#                                   # the nodes are still sending that dump; 0 for no hold-off
+#   sweep_s_per_dm: 0.158           # ... plus this per pc cm^-3 of that trigger's DM: the time
+#                                   # from the 400 MHz reference to the bottom of the band (150 MHz)
 #   node_timeout_s: 2               # one attempt per node; a late trigger is useless

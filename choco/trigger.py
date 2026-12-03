@@ -52,6 +52,8 @@ DEFAULTS = {
     "max_dm_error": 500.0,
     "max_age_s": 120.0,         # how far in the past the start may be
     "max_ahead_s": 10.0,        # ... and in the future (clock error)
+    "min_interval_s": 600.0,    # hold-off after a forwarded trigger; 0 for none
+    "sweep_s_per_dm": 0.158,    # ... plus this per pc cm^-3 of its DM
     "node_timeout_s": 2.0,
 }
 
@@ -109,7 +111,28 @@ def parse_config(raw, proxy_secret: str | None = None) -> dict | None:
                 or not math.isfinite(value) or value <= 0:
             raise ValueError(f"baseband_trigger.{key} must be a positive number, got {value!r}")
         out[key] = float(value)
+    for key in ("min_interval_s", "sweep_s_per_dm"):
+        value = cfg[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value) or value < 0:
+            raise ValueError(f"baseband_trigger.{key} must be 0 or a positive number, "
+                             f"got {value!r}")
+        out[key] = float(value)
     return out
+
+
+def busy_s(cfg: dict, dm: float) -> float:
+    """How long the nodes are busy with a forwarded trigger of *dm*.
+
+    A node reads an event out one frequency at a time as the signal
+    arrives, so until the bottom of its band has arrived
+    (``sweep_s_per_dm`` after the 400 MHz reference, per unit of DM),
+    and then sends the dump, which is what ``min_interval_s`` covers.
+    Zero when ``min_interval_s`` is: no hold-off.
+    """
+    if not cfg["min_interval_s"]:
+        return 0.0
+    return cfg["min_interval_s"] + cfg["sweep_s_per_dm"] * dm
 
 
 def authorized(cfg: dict, remote_addr: str | None, supplied: str | None) -> bool:
@@ -204,15 +227,18 @@ def parse_request(data: bytes, cfg: dict, sender: str, now: float) -> dict:
 class TriggerLog:
     """The record of every trigger: one JSON object per line, appended.
 
-    It is also the memory of which ``(sender, event_id)`` were forwarded,
-    read back at start so a restart does not let a repeat through, and
-    the counts ``/metrics`` shows (since this process started).
+    It is also the memory of which ``event_id`` were forwarded and of
+    how long the nodes are busy with the last one, read back at start so
+    a restart does not let a repeat through, and the counts ``/metrics``
+    shows (since this process started).  The ``event_id`` alone, whoever sent it: kotekan's receiver
+    names an event's files by it and appends to a file that exists.
     """
 
     def __init__(self, path: Path):
         self.path = Path(path)
         self.counts: dict[str, int] = {}
-        self._forwarded: set[tuple[str, int]] = set()
+        self._forwarded: set[int] = set()
+        self._busy_until = -math.inf
         self._lock = threading.Lock()
         try:
             with open(self.path) as f:
@@ -222,19 +248,30 @@ class TriggerLog:
                     except ValueError:
                         continue
                     if rec.get("result") == "forwarded":
-                        self._forwarded.add((rec.get("sender"), rec.get("event_id")))
+                        self._forwarded.add(rec.get("event_id"))
+                        busy_until = rec.get("busy_until")
+                        if isinstance(busy_until, (int, float)):
+                            self._busy_until = max(self._busy_until, busy_until)
         except OSError:
             pass
 
-    def claim(self, sender: str, event_id: int) -> bool:
-        """Mark ``(sender, event_id)`` as forwarded; False when it already
-        was.  Claimed before the nodes are asked, so a repeat that arrives
+    def claim(self, event_id: int, now: float, busy: float) -> str | None:
+        """Mark *event_id* as forwarded at *now*, or say why not:
+        ``duplicate`` when it already was, ``too_soon`` while the nodes
+        are busy with the last forwarded trigger (they read out one event
+        at a time and have no room for a second dump).  The nodes are
+        then busy for *busy* seconds (:func:`busy_s`); the caller puts
+        ``busy_until`` in the ``forwarded`` record.
+        Claimed before the nodes are asked, so a trigger that arrives
         while the first is still going out is refused too."""
         with self._lock:
-            if (sender, event_id) in self._forwarded:
-                return False
-            self._forwarded.add((sender, event_id))
-            return True
+            if event_id in self._forwarded:
+                return "duplicate"
+            if now < self._busy_until:
+                return "too_soon"
+            self._forwarded.add(event_id)
+            self._busy_until = now + busy
+            return None
 
     def record(self, result: str, **fields) -> None:
         """Append one line and count *result* (``forwarded`` or a

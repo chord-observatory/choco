@@ -226,9 +226,30 @@ What choco decides (``choco.trigger``): the seven fields exactly, typed
 and bounded; a start inside a window around now; ``file_path`` replaced
 by ``<sender>/YYYY/MM/DD/event_<id>``, because kotekan's handler only
 strips trailing slashes before using it as a directory; one forward per
-``(sender, event_id)``, remembered in the record across restarts.  The
+``event_id``, remembered in the record across restarts.  The
 duration and DM-error limits are generous (10 s, 500): the node's readout
 stage applies its own.
+
+The ``event_id`` is claimed alone, whoever sent it (2026-12-03; it was
+per sender).  kotekan's receiver (``BasebandWriter``, kotekan #1954)
+names an event's files by the id only, ignores ``file_path``, and appends
+to a file that exists, so two senders with one id would write one mixed
+set of files.  If two senders ever share an id range, give each a range
+in the config; do not go back to the pair.
+
+A trigger that comes while the nodes are busy with the last forwarded
+one is refused, with a 429 (``trigger.busy_s``).  A node reads an event
+out one frequency at a time, as the signal arrives, so it is busy until
+the bottom of its band has arrived: ``sweep_s_per_dm`` (0.158 s at
+150 MHz) per unit of DM after the 400 MHz reference, 2.6 min at DM 1000.
+Then it sends the dump, about 35 GB, which leaves over its 1 GbE link in
+about 5 min: ``min_interval_s`` (600).  Its output buffer holds 1.3
+events.  A second trigger in that time would lose its low frequencies on
+every node, so it is refused whole.  ``busy_until`` is in the
+``forwarded`` record and read back from it, like the ids.  The DM is not
+capped for this (``max_dm`` stays generous): a trigger sent soon after
+the 400 MHz arrival finds the band above 400 MHz in the nodes' 68 s ring
+up to a DM of about 2500, and the band below has yet to arrive.
 
 Which nodes: those of ``groups`` that the worker last saw running, in
 normal or development mode.  ``basebandApiManager`` is registered by every

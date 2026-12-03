@@ -3802,9 +3802,14 @@ def trigger_baseband():
         logger.warning(f"baseband trigger from {sender!r} refused ({e.reason}): {e}")
         log.record(e.reason, sender=sender, error=str(e))
         return {"error": str(e)}, 400
-    if not log.claim(sender, req["event_id"]):
-        log.record("duplicate", sender=sender, event_id=req["event_id"])
-        return {"error": "this event_id was already forwarded"}, 409
+    now = time.time()
+    busy = trigger.busy_s(cfg, req["dm"])
+    refusal = log.claim(req["event_id"], now, busy)
+    if refusal:
+        log.record(refusal, sender=sender, event_id=req["event_id"])
+        if refusal == "duplicate":
+            return {"error": "this event_id was already forwarded"}, 409
+        return {"error": "the nodes are busy with the dump of the last trigger"}, 429
 
     nodes = [n for n in _registry().nodes.values() if n.group in cfg["groups"]]
     replies: dict[str, dict | None] = {}
@@ -3817,7 +3822,7 @@ def trigger_baseband():
     logger.info(f"baseband trigger from {sender}: event {req['event_id']}, "
                 f"dm {req['dm']:g}, accepted by {len(accepted)} of {len(nodes)} nodes")
     log.record("forwarded", sender=sender, event_id=req["event_id"], request=req,
-               nodes=replies)
+               nodes=replies, busy_until=round(now + busy, 3))
     return {"event_id": req["event_id"], "file_path": req["file_path"],
             "nodes": len(nodes), "accepted": len(accepted)}, 202
 

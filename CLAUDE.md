@@ -245,7 +245,11 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   request goes straight to the nodes, not through their queues (a late
   trigger is useless), and only to a node the worker last saw running
   and that is not in maintenance: `/baseband` is fatal to an idle
-  kotekan.  The reply carries counts, never node names.
+  kotekan.  The reply carries counts, never node names.  An `event_id`
+  is forwarded once, whoever sends it (kotekan's receiver names the
+  files by the id alone and appends), and not while the nodes are busy
+  with the last forward (`trigger.busy_s`: they read out one event at a
+  time and hold 1.3 dumps).
 - `/update/*`, `/oneshot/*` and `/api/*` (including the config library's
   `/api/configs`) bypass login for loopback callers
   (`localhost_or_login_required`); the jobs and the CLI use only these.  From

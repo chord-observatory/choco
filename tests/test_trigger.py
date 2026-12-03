@@ -43,6 +43,7 @@ class TestParseConfig:
         ({"senders": []}, "senders"),
         ({"senders": ["Bad Name"]}, "senders"),
         ({"max_duration_s": 0}, "max_duration_s"),
+        ({"min_interval_s": -1}, "min_interval_s"),
         ({"typo": 1}, "unknown key"),
     ])
     def test_a_bad_block_is_refused(self, change, word):
@@ -109,12 +110,31 @@ class TestParseRequest:
 class TestTriggerLog:
     def test_a_forwarded_event_is_remembered_across_a_restart(self, tmp_path):
         log = trigger.TriggerLog(tmp_path / "t" / "log.jsonl")
-        assert log.claim("chime", 7) and not log.claim("chime", 7)
+        assert log.claim(7, NOW, 0) is None and log.claim(7, NOW, 0) == "duplicate"
         log.record("forwarded", sender="chime", event_id=7)
         log.record("malformed", sender="chime")
         assert log.counts == {"forwarded": 1, "malformed": 1}
         again = trigger.TriggerLog(tmp_path / "t" / "log.jsonl")
-        assert not again.claim("chime", 7) and again.claim("other", 7)
+        # whoever sends it: kotekan's receiver names the files by the id alone
+        assert again.claim(7, NOW, 0) == "duplicate" and again.claim(8, NOW, 0) is None
+
+    def test_a_trigger_while_the_nodes_are_busy_is_refused(self, tmp_path):
+        log = trigger.TriggerLog(tmp_path / "log.jsonl")
+        assert log.claim(1, NOW, 600) is None
+        assert log.claim(2, NOW + 599, 600) == "too_soon"
+        assert log.claim(2, NOW + 600, 600) is None
+
+    def test_the_hold_off_survives_a_restart(self, tmp_path):
+        log = trigger.TriggerLog(tmp_path / "log.jsonl")
+        log.record("forwarded", sender="chime", event_id=1, busy_until=NOW + 600)
+        again = trigger.TriggerLog(tmp_path / "log.jsonl")
+        assert again.claim(2, NOW + 599, 0) == "too_soon"
+        assert again.claim(2, NOW + 600, 0) is None
+
+    def test_the_hold_off_grows_with_the_dm(self):
+        assert trigger.busy_s(CFG, 0.0) == 600.0
+        assert trigger.busy_s(CFG, 1000.0) == pytest.approx(758.0)
+        assert trigger.busy_s(trigger.parse_config({**BLOCK, "min_interval_s": 0}), 1000.0) == 0.0
 
 
 @pytest.fixture
@@ -207,6 +227,15 @@ class TestRoute:
         assert _post(client).status_code == 409
         assert len(_sent()) == 2
         assert [r["result"] for r in _records(app)] == ["forwarded", "duplicate"]
+
+    @responses.activate
+    def test_a_second_event_inside_the_hold_off_is_refused(self, app, client):
+        _kotekan(app)
+        assert _post(client).status_code == 202
+        assert _post(client, body={**BODY, "event_id": 123457}).status_code == 429
+        assert len(_sent()) == 2
+        assert [r["result"] for r in _records(app)] == ["forwarded", "too_soon"]
+        assert _records(app)[0]["busy_until"] == pytest.approx(NOW + 600 + 0.158 * BODY["dm"])
 
     @responses.activate
     def test_a_bad_request_is_refused_and_recorded(self, app, client):
