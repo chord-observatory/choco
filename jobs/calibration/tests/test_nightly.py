@@ -240,6 +240,21 @@ def test_pick_night_leaves_a_cut_window_and_a_failing_night(tmp_path, query):
     assert record["status"] == "skipped" and "0.40 h after" in record["reason"]
 
 
+def test_clean_work_removes_only_nights_behind_the_lookback(tmp_path):
+    cfg = config(tmp_path)
+    work = tmp_path / "work"
+    for name in (f"{ACQ}_20261130", f"{ACQ}_20261201", f"{ACQ}_20261129", "acq_x_notadate"):
+        (work / name).mkdir(parents=True)
+        (work / name / "eigen_0000.h5").write_text("x")
+    (work / "lock").write_text("")
+    # On 12-03 the timer still looks at 12-01, 12-02 and 12-03
+    nightly.clean_work(cfg, at("2026-12-03T13:10"), keep=f"{ACQ}_20261129")
+    assert sorted(p.name for p in work.iterdir()) == [
+        f"{ACQ}_20261129", f"{ACQ}_20261201", "acq_x_notadate", "lock"]
+    nightly.clean_work(cfg, at("2026-12-03T13:10"))
+    assert not (work / f"{ACQ}_20261129").exists()
+
+
 def test_a_night_run_late_does_not_replace_a_newer_one(tmp_path, query, monkeypatch):
     path = tmp_path / "c.yaml"
     path.write_text(yaml.safe_dump({

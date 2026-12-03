@@ -21,7 +21,9 @@ data_root: /mnt/cs00/data/kotekan_vis_files/subset
 product_dir: /mnt/cs00/data/kotekan_vis_files/calibration
 
 nightly:
-  # Local disk for the run in progress: about 35 GB.
+  # Local disk for the run in progress: about 35 GB.  Removed when the
+  # night's products are in place; a failed night's is removed when the
+  # night is older than lookback_nights.
   work_dir: /var/tmp/calibration
   # Channels in a frequency block, and blocks run at once.  A block of 64
   # peaks at about 16 GB.

@@ -170,6 +170,25 @@ def pick_night(cfg: dict, now: float, only: str | None = None):
     return None, why or "no complete night yet"
 
 
+def clean_work(cfg: dict, now: float, keep: str | None = None) -> None:
+    """Remove the work directories of nights the timer no longer runs.
+
+    A night that fails keeps its work directory, for the next run and for
+    whoever looks at it.  Once the night is behind the lookback no run takes
+    it up again, and the directory (tens of GB) would stay for good.  *keep*
+    is the night about to run, which ``--night`` can take from any date.
+    """
+    work_dir = Path(cfg["nightly"]["work_dir"])
+    oldest = utc(now).date() - datetime.timedelta(days=cfg["nightly"]["lookback_nights"])
+    for path in work_dir.glob("acq_*_*"):
+        date = path.name.rsplit("_", 1)[-1]
+        if (path.is_dir() and path.name != keep and len(date) == 8 and date.isdigit()
+                and date < f"{oldest:%Y%m%d}"):
+            log.warning("%s: removing the work directory of a night that is not run again",
+                        path.name)
+            shutil.rmtree(path)
+
+
 def band_channels(first_file: str) -> dict:
     """The files' axes and the band's place in them, from the first file."""
     import h5py
@@ -479,6 +498,7 @@ def main(argv=None) -> int:
                 raise Degraded(f"no data directory {cfg['data_root']}")
             product_dir.mkdir(parents=True, exist_ok=True)
             found, name = pick_night(cfg, time.time(), args.night)
+            clean_work(cfg, time.time(), keep=name if found else None)
             if found is None:
                 log.info("%s; nothing to do", name)
                 return done(0, "skipped", name)

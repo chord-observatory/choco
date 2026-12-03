@@ -50,9 +50,16 @@ The directory is built in `<product_dir>/.partial/` and renamed, so a reader
 sees a complete night or no night. `<product_dir>/run.json` is the record of
 the last run and `state.json` is the record of the newest night.
 
+The products stay in `<product_dir>`, on the data mount: no job removes
+them. The work directory (`nightly.work_dir`, local disk) holds only the
+night that is in progress. A run removes the work directory of its night
+when the products are in place.
+
 A run that fails keeps its work directory, and the next run continues from
 the blocks that are done. After three failed runs the night is left alone;
-remove its work directory to try again. To run one night again, remove its
+remove its work directory to try again. When the night is older than
+`lookback_nights`, the timer does not run it again, and the next run
+removes its work directory. To run one night again, remove its
 product directory, then:
 
 ```bash
