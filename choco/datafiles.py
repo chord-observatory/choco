@@ -44,7 +44,8 @@ import yaml
 from gevent.lock import BoundedSemaphore
 from markupsafe import Markup, escape
 
-from .acqtree import COARSE_CHANNEL_MHZ, MERGE_LOG_NAME, MERGED_NAME_RE
+from .acqtree import (COARSE_CHANNEL_MHZ, MERGE_LOG_NAME, MERGED_NAME_RE, NIGHT_GAINS_RE,
+                      NIGHT_NAME_RE)
 from .h5read import run as h5read
 from .monitor import PolledMonitor
 
@@ -77,8 +78,10 @@ def run_blocking(fn, *args, timeout: float):
             f"no answer from the filesystem in {timeout:.0f}s") from None
 
 
-def scan_dir(path: str, notes_name: str = NOTES_NAME) -> dict:
-    """Count the ``.h5`` files sitting directly in one directory.
+def scan_dir(path: str, notes_name: str = NOTES_NAME,
+             file_re: re.Pattern | None = None) -> dict:
+    """Count the ``.h5`` files sitting directly in one directory, or with
+    *file_re* the files it matches.
 
     Returns ``{"files", "bytes", "oldest", "newest", "notes", "h5", "error"}``.
     ``newest`` is the mtime of the most recently modified counted file
@@ -101,7 +104,8 @@ def scan_dir(path: str, notes_name: str = NOTES_NAME) -> dict:
                 if entry.name == notes_name:
                     notes = True
                     continue
-                if not entry.name.endswith(H5_SUFFIX):
+                if not (file_re.match(entry.name) if file_re is not None
+                        else entry.name.endswith(H5_SUFFIX)):
                     continue
                 try:
                     if not entry.is_file():
@@ -128,12 +132,14 @@ def scan_dir(path: str, notes_name: str = NOTES_NAME) -> dict:
 
 
 def scan_root(root: str, dir_re: re.Pattern | None = None,
-              notes_name: str = NOTES_NAME) -> dict:
+              notes_name: str = NOTES_NAME, file_re: re.Pattern | None = None) -> dict:
     """Scan one root: its immediate subdirectories, newest first.
 
     *dir_re* keeps only the subdirectories it matches (the baseband
     root holds the raw per-node dumps beside the merged ones); *notes_name*
-    is the file that gives a row its info button.
+    is the file that gives a row its info button; *file_re* names the
+    files counted in each, in place of every ``.h5`` (of a calibrated
+    night only the gains are counted, as only they go to the archive).
 
     Failures are collected, never raised, in the same spirit as
     ``Registry.reload``: an unreadable acquisition costs that row, and a
@@ -158,7 +164,7 @@ def scan_root(root: str, dir_re: re.Pattern | None = None,
 
     dirs = []
     for entry in sorted(entries, key=lambda e: e.name):
-        row = scan_dir(entry.path, notes_name)
+        row = scan_dir(entry.path, notes_name, file_re)
         row["name"] = entry.name
         row["path"] = entry.path
         dirs.append(row)
@@ -213,7 +219,9 @@ class DataFileScan(PolledMonitor):
     an empty list leaves the page saying it is unconfigured rather than
     guessing at a mount point.  ``baseband`` (``vis_files.baseband``) is
     the dumps' root, scanned for its ``*_merged`` directories the same
-    way and reported apart from the acquisition roots.
+    way and reported apart from the acquisition roots.  ``calibration``
+    (``vis_files.calibration``) is the nightly calibration's product
+    directory, scanned for the gains of its nights and reported apart too.
     """
 
     DEFAULT_TTL_S = 30.0
@@ -222,9 +230,11 @@ class DataFileScan(PolledMonitor):
     #: is picked up, not restarted, by the next scan.
     SCAN_TIMEOUT_S = 30.0
 
-    def __init__(self, roots=(), ttl_s: float = DEFAULT_TTL_S, baseband=None):
+    def __init__(self, roots=(), ttl_s: float = DEFAULT_TTL_S, baseband=None,
+                 calibration=None):
         self.roots = [Path(r) for r in (roots or ())]
         self.baseband = Path(baseband) if baseband else None
+        self.calibration = Path(calibration) if calibration else None
         self.ttl_s = float(ttl_s)
         self._result: dict | None = None
         self._lock = BoundedSemaphore(1)
@@ -253,7 +263,8 @@ class DataFileScan(PolledMonitor):
         after the lock and normally find the work already done.
         """
         if not self.configured:
-            return {"configured": False, "roots": [], "baseband": None, "scanned_at": None,
+            return {"configured": False, "roots": [], "baseband": None, "calibration": None,
+                    "scanned_at": None,
                     "duration_s": 0.0, "files": 0, "bytes": 0, "dirs": 0}
         with self._lock:
             if not force and not self._stale():
@@ -278,9 +289,14 @@ class DataFileScan(PolledMonitor):
         baseband = str(self.baseband) if self.baseband else None
         if baseband and baseband not in self._walks:
             self._walks[baseband] = pool.spawn(scan_root, baseband, MERGED_NAME_RE, MERGE_LOG_NAME)
+        # And the calibrated nights: of each, the gain files.
+        calibration = str(self.calibration) if self.calibration else None
+        if calibration and calibration not in self._walks:
+            self._walks[calibration] = pool.spawn(scan_root, calibration, NIGHT_NAME_RE,
+                                                  NOTES_NAME, NIGHT_GAINS_RE)
         deadline = started + self.SCAN_TIMEOUT_S
         roots = []
-        for p in paths + ([baseband] if baseband else []):
+        for p in paths + [p for p in (baseband, calibration) if p]:
             walk = self._walks[p]
             try:
                 roots.append(walk.get(timeout=max(0.0, deadline - time.monotonic())))
@@ -301,11 +317,13 @@ class DataFileScan(PolledMonitor):
             f"data-files: scanned {len(roots)} root(s), "
             f"{sum(r['files'] for r in roots)} files in {duration:.2f}s"
         )
+        calibration_root = roots.pop() if calibration else None
         baseband_root = roots.pop() if baseband else None
         return {
             "configured": True,
             "roots": roots,
             "baseband": baseband_root,
+            "calibration": calibration_root,
             "scanned_at": time.time(),
             "duration_s": duration,
             "dirs": sum(len(r["dirs"]) for r in roots),

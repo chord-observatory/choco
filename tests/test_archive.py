@@ -19,6 +19,10 @@ ACQ_C = "acq_20261030_211235_770745271"
 ACQ_GONE = "acq_20260417_024809_098082229"       # on the archive only
 MERGED = "20261029T170000Z_merged"
 MERGED_GONE = "20261030T105920Z_merged"
+NIGHT_A = ACQ_C + "_20261201"
+NIGHT_B = ACQ_C + "_20261202"
+NIGHT_SKIPPED = ACQ_C + "_20261203"              # too short a night: its record only
+NIGHT_GONE = ACQ_B + "_20261101"                 # on the archive only
 
 
 @pytest.fixture
@@ -51,6 +55,13 @@ class TestParseListing:
                                      (MERGED, "merge.log", 7, 2)) + "\n")
         assert dirs == {ACQ_A: {"vis_0.h5": (100, 1000), ".partial/baseband_gains.h5": (5, 1)},
                         MERGED: {"merge.log": (7, 2)}}
+
+    def test_a_calibrated_night_is_a_name_of_its_own(self):
+        dirs = parse_listing(listing((NIGHT_A, "night.json", 300, 5000),
+                                     (ACQ_A, "vis_0.h5", 100, 1000)))
+        assert dirs[NIGHT_A] == {"night.json": (300, 5000)}
+        # ... and not an acquisition's: the subset root's join leaves it out
+        assert not ACQ_NAME_RE.match(NIGHT_A)
 
     @pytest.mark.parametrize("text", ["", "\n"])
     def test_empty_answer_is_refused(self, text):
@@ -198,7 +209,29 @@ def configs_dir(tmp_path):
     return tmp_path / "configs"
 
 
-def _app(configs_dir, roots, archive=None, baseband=None):
+@pytest.fixture
+def calibration(tmp_path):
+    """The nightly calibration's product directory: two nights with their
+    gains (and the products that stay on site), a skipped night, and what
+    else the job keeps there."""
+    root = tmp_path / "calibration"
+    for night in (NIGHT_A, NIGHT_B):
+        (root / night / "logs").mkdir(parents=True)
+        for name, size in ((f"gain_final_{night}.h5", 100), (f"gain_kotekan_{night}.h5", 50),
+                           ("night.json", 10), (f"ringmap_{night}.h5", 4000),
+                           (f"rfimask_sens_mad_{night}.h5", 30), ("logs/band.log", 5)):
+            f = root / night / name
+            f.write_bytes(b"g" * size)
+            os.utime(f, (7000, 7000))
+    (root / NIGHT_SKIPPED).mkdir()
+    (root / NIGHT_SKIPPED / "night.json").write_bytes(b"s" * 10)
+    os.utime(root / NIGHT_SKIPPED / "night.json", (8000, 8000))
+    (root / ".partial").mkdir()
+    (root / "run.json").write_text("{}")
+    return root
+
+
+def _app(configs_dir, roots, archive=None, baseband=None, calibration=None):
     from choco.app import _DEFAULT_CONFIG
     config = dict(_DEFAULT_CONFIG)
     config["vis_files"] = {"roots": [str(r) for r in roots], "ttl": 30}
@@ -206,6 +239,8 @@ def _app(configs_dir, roots, archive=None, baseband=None):
         config["vis_files"]["archive"] = archive
     if baseband:
         config["vis_files"]["baseband"] = str(baseband)
+    if calibration:
+        config["vis_files"]["calibration"] = str(calibration)
     app = create_app(configs_dir=configs_dir, config=config)
     app.config["TESTING"] = True
     app.config["state_dir"] = configs_dir.parent / "state"
@@ -411,3 +446,47 @@ class TestBasebandTable:
         client.get("/partials/files")
         body = client.get(f"/files/baseband/{MERGED}").get_data(as_text=True)
         assert "No part file to read" in body and "start on corrcal" in body
+
+
+class TestGainsLine:
+    """The calibrated nights: one line for the gains of every night."""
+
+    LISTING = SUBSET_LISTING + listing(
+        (NIGHT_A, f"gain_final_{NIGHT_A}.h5", 100, 7000),
+        (NIGHT_A, f"gain_kotekan_{NIGHT_A}.h5", 50, 7000), (NIGHT_A, "night.json", 10, 7000),
+        (NIGHT_B, f"gain_final_{NIGHT_B}.h5", 100, 7000),        # the other two not there yet
+        (NIGHT_SKIPPED, "night.json", 10, 8000),
+        (NIGHT_GONE, f"gain_final_{NIGHT_GONE}.h5", 100, 6000),
+    )
+
+    def test_one_line_with_the_archive(self, configs_dir, roots, calibration, verify_socket):
+        verify_socket["reply"] = self.LISTING
+        app = _app(configs_dir, roots, _archive(verify_socket, roots), calibration=calibration)
+        _polled(app)
+        client = app.test_client()
+        login(client)
+        body = client.get("/partials/files").get_data(as_text=True)
+        tail = body[body.index(str(calibration)):]
+        # The gains and the record of each night, not its ring map, mask or logs
+        assert re.search(r"gains of 3 nights ·\s+7 files ·\s+330 B", tail)
+        assert "Fir holds 2 of 3 in full, 1 in part; 1 only there" in tail
+        # One item: no row per night, here or under the acquisitions
+        assert "<table" not in tail and NIGHT_A not in body and NIGHT_GONE not in body
+        assert "Fir holds 1 of 2 in full, 1 in part; 1 only there" in body     # subset/, unchanged
+
+    def test_one_line_without_an_archive(self, configs_dir, roots, calibration):
+        client = _app(configs_dir, roots, calibration=calibration).test_client()
+        login(client)
+        body = client.get("/partials/files").get_data(as_text=True)
+        assert "gains of 3 nights" in body and "Fir holds" not in body
+
+    def test_a_missing_directory_costs_its_line_only(self, configs_dir, roots, tmp_path):
+        client = _app(configs_dir, roots, calibration=tmp_path / "nowhere").test_client()
+        login(client)
+        body = client.get("/partials/files").get_data(as_text=True)
+        assert "FileNotFoundError" in body and ACQ_A in body and "gains of" not in body
+
+    def test_no_line_unconfigured(self, configs_dir, roots):
+        client = _app(configs_dir, roots).test_client()
+        login(client)
+        assert "gains of" not in client.get("/partials/files").get_data(as_text=True)

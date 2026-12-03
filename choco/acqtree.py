@@ -29,6 +29,13 @@ ACQ_NAME_RE = re.compile(r"^acq_\d{8}")
 #: into ``baseband_subset.<first sample>.h5`` parts plus its ``merge.log``).
 MERGED_NAME_RE = re.compile(r"^\d{8}T\d{6}Z_merged$")
 MERGE_LOG_NAME = "merge.log"
+#: A calibrated night's product directory (jobs/calibration):
+#: ``<acquisition>_<YYYYMMDD>``, the UTC date of the transit.
+NIGHT_NAME_RE = re.compile(r"^acq_\d{8}_\d{6}_\d+_\d{8}$")
+#: The files of a night that go to the archive (chord-sysops,
+#: ``roles/kotekan_vis_transfer``, ``night_filter``): the gains and the
+#: record of the run.  The ring map, the RFI mask and the logs stay on site.
+NIGHT_GAINS_RE = re.compile(r"^(gain_.*\.h5|night\.json)$")
 #: Width of one coarse channel; channel index 1536 is 300 MHz (the N²
 #: files' ``index_map/freq``: 300.0 to 1500.0 MHz in 0.1953125 MHz steps).
 COARSE_CHANNEL_MHZ = 0.1953125

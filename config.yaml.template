@@ -226,8 +226,13 @@ vis_files:
   # The merged baseband dumps (<trigger>_merged directories), listed at the
   # end of the page with their part files; leave empty for none.
   baseband: /mnt/cs00/data/baseband
-  # What the remote archive holds of the root below and of the baseband
-  # dumps: the transfer host's kotekan-vis-verify socket (chord-sysops,
+  # The nightly calibration's product directory (jobs/calibration).  The
+  # page has one line for the gains of every night there (each night's
+  # gain_*.h5 and night.json, which is what the transfer sends to the
+  # archive); leave empty for none.
+  calibration: /mnt/cs00/data/kotekan_vis_files/calibration
+  # What the remote archive holds of the root below, of the baseband
+  # dumps and of the gains: the transfer host's kotekan-vis-verify socket (chord-sysops,
   # roles/kotekan_vis_transfer) is asked for its per-file listing (`list -l`,
   # one ls on the archive) every `interval` seconds, and the page shows the
   # latest listing joined to the scan: the files here that the archive holds

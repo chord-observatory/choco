@@ -170,3 +170,25 @@ what was scanned, the merged shape; the progress lines are dropped).  The
 directory read is a threadpool call with a timeout like the notes; the
 subprocess is cooperative under the monkey-patching and its manifest is
 cached by the part's path, mtime and size, so a dump is read once.
+
+### Calibration gains (2026-12-03)
+
+The nightly calibration (``jobs/calibration``) writes a directory a night,
+``<acquisition>_<YYYYMMDD>``, under
+``/mnt/cs00/data/kotekan_vis_files/calibration``, and nothing prunes it.
+The transfer sends the gains to Fir as well, but not the whole night: of
+4 GB a night nearly all is the ring map, which can be made again from the
+visibilities, so only ``gain_*.h5`` and ``night.json`` go
+(``acqtree.NIGHT_GAINS_RE`` here, ``night_filter`` in the transfer script;
+change the two together).  ``vis_files.calibration`` names the directory.
+It is one more ``scan_root`` walk, filtered to the nights' names
+(``NIGHT_NAME_RE``) and counting only those files, so the archive's
+listing joins by the same rule as everywhere else.  The page shows it as
+one line, not a table (user, 2026-12-03: "one item for all the gains"): a
+night is a few small files that either all arrived or did not, a row a
+night would be a table of hundreds within a year, and the Gain calibration
+page already shows the newest night.  The line counts the nights and says
+how many Fir holds in full, in part and only there.  The listing names
+nights only since the transfer host sends them; a choco from before this
+refuses a listing with a night in it (``parse_listing`` allows only the
+names it knows), so choco is deployed first.

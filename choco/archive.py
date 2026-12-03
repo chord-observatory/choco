@@ -24,14 +24,15 @@ import re
 import socket
 import time
 
-from .acqtree import MERGED_NAME_RE
+from .acqtree import MERGED_NAME_RE, NIGHT_NAME_RE
 from .datafiles import H5_SUFFIX
 from .monitor import PolledMonitor
 
 logger = logging.getLogger(__name__)
 
 #: The names the transfer host lists: an acquisition directory (its own
-#: strict spelling) and a merged baseband dump (``acqtree.MERGED_NAME_RE``).
+#: strict spelling), a merged baseband dump (``acqtree.MERGED_NAME_RE``)
+#: and a calibrated night (``acqtree.NIGHT_NAME_RE``).
 #: Any other first path component fails the answer, which a listing from
 #: anything but that script would.
 ACQ_NAME_RE = re.compile(r"^acq_[0-9]{8}_[0-9]{6}_[0-9]+$")
@@ -145,7 +146,8 @@ def parse_listing(text: str) -> dict[str, dict[str, tuple[int, int]]]:
             raise ValueError(f"the transfer host says: {line[6:]}")
         parts = line.rsplit(None, 2)
         name, _, path = parts[0].partition("/") if len(parts) == 3 else ("", "", "")
-        if not path or not (ACQ_NAME_RE.match(name) or MERGED_NAME_RE.match(name)):
+        if not path or not (ACQ_NAME_RE.match(name) or MERGED_NAME_RE.match(name)
+                            or NIGHT_NAME_RE.match(name)):
             raise ValueError(f"unexpected answer line: {line[:80]!r}")
         try:
             size, mtime = int(parts[1]), int(parts[2])
@@ -227,3 +229,25 @@ def join_root(root: dict, dirs: dict, name_re: re.Pattern) -> tuple[list[dict], 
     rows.sort(key=lambda d: (d["newest"] is not None, d["newest"] or 0, d["name"]),
               reverse=True)
     return rows, summary
+
+
+def gains_item(root: dict, dirs: dict | None) -> dict:
+    """The calibrated nights as one item: the page's line for every gain.
+
+    *root* is the scan of the calibration product directory (a night's
+    row counts its gain files and ``night.json``, what the transfer
+    sends); *dirs* the archive's listing, or None without an archive.
+    Returns the nights that have files here, their files, bytes and
+    newest mtime, and ``summary`` (``join_root``'s, counted in nights;
+    None without an archive).
+    """
+    rows, summary = (join_root(root, dirs, NIGHT_NAME_RE) if dirs is not None
+                     else (root.get("dirs") or [], None))
+    here = [d for d in rows if d.get("on_site", True) and d["files"]]
+    return {
+        "nights": len(here),
+        "files": sum(d["files"] for d in here),
+        "bytes": sum(d["bytes"] for d in here),
+        "newest": max((d["newest"] for d in here), default=None),
+        "summary": summary,
+    }

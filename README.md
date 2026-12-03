@@ -98,7 +98,7 @@ The install script seeds `/etc/choco/config.yaml` from [`config.yaml.template`](
 | `state_dir` | where the jobs keep state (`/var/lib/choco`, systemd's `StateDirectory`); choco reads each job's files there by name |
 | `eop`, `bffs`, `calibration`, `waterfall` | optional: each job's `service_unit` for its badge; `bffs.control` (clickable element grid); `waterfall.ttl` and `timezone`.  Every default is the shipped value, so the blocks can be left out |
 | `mapmaker` | the drift-scan map job's `service_unit`; its state and PNGs are read from `<state_dir>/mapmaker/` |
-| `vis_files` | the data roots `/files` scans, `baseband`, the merged baseband dumps' root, and `archive`, the transfer host's verify socket whose listing (polled every `interval`) says what the remote archive holds of one root and of the dumps |
+| `vis_files` | the data roots `/files` scans, `baseband`, the merged baseband dumps' root, `calibration`, the nightly calibration's product directory (one line on the page for the gains of every night), and `archive`, the transfer host's verify socket whose listing (polled every `interval`) says what the remote archive holds of one root and of the dumps |
 
 `config.yaml` contains secrets and is chmod 600. Only `config.yaml.template` is checked into the repo.
 
@@ -342,7 +342,7 @@ Read-only status endpoints:
 - `GET /api/nodes` — the node registry (groups/hosts/ports) as JSON
 - `GET /api/config/<group>` — a sample node's desired kotekan config for the group (jobs use this to learn the `dish_inputs` element layout)
 - `GET /api/pdb/map` — the master dish-input ↔ power-channel table plus its cross-check against kotekan's `dish_inputs` (bffs's `power` source reads it from here)
-- `GET /api/files` — the `/files` scan as JSON (`?refresh=1` bypasses the cache): per root, each directory's count, size, span and `h5`, every counted file's `[bytes, mtime]` by name; the baseband dumps under `baseband`
+- `GET /api/files` — the `/files` scan as JSON (`?refresh=1` bypasses the cache): per root, each directory's count, size, span and `h5`, every counted file's `[bytes, mtime]` by name; the baseband dumps under `baseband`, the calibrated nights' gain files under `calibration`
 - `GET /api/transits` — the transit forecast as fetched (`forecast`, schema `chord-gnss-transit-windows/0`), what choco reads from it now (`summary`: whether the sky is quiet, the next transit, the quiet windows of at least `gnss.min_quiet_s` still ahead, every pass with its times) and the monitor's health; for anything that times a gain measurement
 - `GET /metrics` — the same overall health in Prometheus exposition format (see below)
 - `POST /trigger/baseband` — a baseband dump trigger from an outside telescope, relayed by the site proxy. The body is kotekan's `/baseband` request. choco checks it against the limits in `baseband_trigger`, sets `file_path`, and sends it to the running nodes. Only the proxy can call it (see `config.yaml.template`).

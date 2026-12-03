@@ -197,6 +197,21 @@ class TestDataFileScan:
         assert [s["path"] for s in scan.root_status] == [str(r) for r in roots] + [str(baseband)]
         assert scan.health == "ok" and scan.to_dict()["n_roots"] == 3
 
+    def test_calibration_counts_the_gains_of_its_nights(self, roots, tmp_path):
+        night = tmp_path / "calibration" / "acq_20261201_185850_379246440_20261202"
+        night.mkdir(parents=True)
+        for name in ("gain_final_n.h5", "gain_kotekan_n.h5", "night.json", "ringmap_n.h5"):
+            (night / name).write_bytes(b"g" * 10)
+        (tmp_path / "calibration" / ".partial").mkdir()
+        (tmp_path / "calibration" / "acq_20261201_185850_379246440").mkdir()   # not a night
+        result = DataFileScan(roots, calibration=tmp_path / "calibration").get()
+        assert result["dirs"] == 3 and result["files"] == 4      # the acquisitions only
+        cal = result["calibration"]
+        assert [d["name"] for d in cal["dirs"]] == [night.name]
+        assert set(cal["dirs"][0]["h5"]) == {"gain_final_n.h5", "gain_kotekan_n.h5", "night.json"}
+        assert cal["files"] == 3 and cal["bytes"] == 30
+        assert DataFileScan(roots).get()["calibration"] is None
+
     def test_cached_until_stale(self, roots):
         scan = DataFileScan(roots, ttl_s=1000)
         first = scan.get()

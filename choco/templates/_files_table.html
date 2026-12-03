@@ -203,4 +203,25 @@
 {{ root_tables(baseband.rows, 'dump', none, root_path, none, baseband.archived) }}
 {% endif %}
 {% endif %}
+
+{# The nightly calibration's gains: one line for all of them. #}
+{% if gains %}
+{% set root = gains.root %}
+<div class="root-header section-head">
+    <h3>{{ root.path }}</h3>
+    {% if not root.error %}
+    <small title="The gain files and the run record (night.json) of each calibrated night: what goes to Fir.  The ring maps and the RFI masks stay on site.">
+        gains of {{ gains.nights }} night{{ '' if gains.nights == 1 else 's' }} ·
+        {{ gains.files }} file{{ '' if gains.files == 1 else 's' }} ·
+        {{ gains.bytes | filesize }}
+        {%- if gains.newest %} · newest {{ since(gains.newest, now_ts) }}{% endif %}</small>
+    {% endif %}
+    {% if gains.archived %}
+    <span class="archive-summary">{{ archive_summary(gains.summary) }}</span>
+    {% endif %}
+</div>
+{% if root.error %}
+<div class="notice notice-bad">{{ root.error }}</div>
+{% endif %}
+{% endif %}
 {% endif %}

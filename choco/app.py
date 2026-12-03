@@ -337,6 +337,7 @@ def create_app(
         vis_cfg.get("roots") or (),
         ttl_s=float(vis_cfg.get("ttl") or DataFileScan.DEFAULT_TTL_S),
         baseband=vis_cfg.get("baseband") or None,
+        calibration=vis_cfg.get("calibration") or None,
     )
     # What the remote archive holds of one of those roots and of the
     # baseband dumps: the transfer host's listing, polled on its own
