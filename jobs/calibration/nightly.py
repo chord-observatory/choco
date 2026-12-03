@@ -74,8 +74,14 @@ DEFAULTS = {
         # The decomposition is made within this hour angle of the source
         # (EigenCalibration reads nothing beyond its own, the same)
         "max_hour_angle": 20.0,
+        # `recompute` decomposes the visibilities again; `file` takes
+        # kotekan's real-time decomposition from the files when they have one
+        # made with the pipeline's baseline mask, and recomputes when not
+        "decomposition": "recompute",
     },
 }
+
+DECOMPOSITIONS = ("recompute", "file")
 
 PRODUCTS = ("rfimask_sens_mad_{name}.h5", "gain_flagged_{name}.h5", "gain_final_{name}.h5",
             "gain_interp_{name}.h5", "ringmap_{name}.h5")
@@ -91,6 +97,8 @@ def load_config(path) -> dict:
     unknown = set(cfg["nightly"]) - set(DEFAULTS["nightly"])
     if unknown:
         raise ValueError(f"{path}: unknown nightly keys {sorted(unknown)}")
+    if cfg["nightly"]["decomposition"] not in DECOMPOSITIONS:
+        raise ValueError(f"{path}: nightly.decomposition is not one of {DECOMPOSITIONS}")
     return cfg
 
 
@@ -184,6 +192,56 @@ def band_channels(first_file: str) -> dict:
     ring = sorted({int(np.argmin(np.abs(centre[band] - f))) for f in stage_configs.RINGMAP_FREQS})
     return {"freq": freq, "band": band, "ring": ring, "labels": labels,
             "input_list": input_list, "num_elements": num_elements, "digital_gain_key": key}
+
+
+def _eigen_stages(node):
+    """Every EigenN2Iter stage in a kotekan config."""
+    if isinstance(node, dict):
+        if node.get("kotekan_stage") == "EigenN2Iter":
+            yield node
+        for value in node.values():
+            yield from _eigen_stages(value)
+
+
+def file_decomposition(files: list[str]):
+    """Whether the night can take the decomposition its files carry.
+
+    Returns the baseline mask it was made with (EigenN2Iter's
+    ``min_baseline_m``) and ``""``, or None and why not.  Every sender must
+    have masked the same baselines, at least the pipeline's; the files must
+    keep the two eigenpairs EigenCalibration reads; and the digital gains must
+    not change in the night, because the eigenvectors have them in.
+    """
+    import h5py
+
+    masks, keys = set(), set()
+    for ii, path in enumerate(files):
+        with h5py.File(path, "r") as fh:
+            keys.add(gainfile.digital_gain_key(fh))
+            if ii > 0:
+                continue
+            if not all(name in fh for name in ("eval", "evec", "erms")):
+                return None, "the files have no decomposition"
+            if fh["eval"].shape[1] < 2:
+                return None, "the files keep fewer than two eigenpairs"
+            if "config_json" not in fh:
+                return None, "the files do not say how the decomposition was made"
+            for text in fh["config_json"][()].ravel():
+                try:
+                    sender = json.loads(text)
+                except ValueError:
+                    continue
+                masks.update(float(stage.get("min_baseline_m", 0.0))
+                             for stage in _eigen_stages(sender))
+    if len(masks) != 1:
+        return None, f"EigenN2Iter's min_baseline_m is {sorted(masks) or 'not in the files'}"
+    mask = masks.pop()
+    if mask < stage_configs.MIN_BASELINE:
+        return None, (f"EigenN2Iter masked the baselines under {mask:g} m, the pipeline masks "
+                      f"those under {stage_configs.MIN_BASELINE:g} m")
+    if len(keys) != 1:
+        return None, "the digital gains change in the night"
+    return mask, ""
 
 
 def pipeline_env(threads: int) -> dict:
@@ -345,12 +403,28 @@ def run_night(cfg: dict, found: dict, name: str) -> dict:
     night = {"acquisition": found["acquisition"], "night": f"{utc(found['transit']):%Y-%m-%d}",
              "source": cfg["source"], "source_window": cfg["source_window"],
              "data_root": cfg["data_root"]}
+
+    decomposition, file_mask = "recompute", None
+    if ncfg["decomposition"] == "file":
+        file_mask, why_not = file_decomposition(found["files"])
+        if file_mask is None:
+            log.warning("%s: decomposing the visibilities again: %s", name, why_not)
+        else:
+            decomposition = "file"
+    # Blocks of an earlier attempt that decomposed the other way are run again
+    marker = work / "decomposition"
+    if marker.exists() and marker.read_text() != decomposition:
+        for path in work.glob("block_*.done"):
+            path.unlink()
+    marker.write_text(decomposition)
+
     blocks = []
     for block, start in enumerate(range(0, nband, size)):
         stop = min(start + size, nband)
         ring = [c - start for c in axes["ring"] if start <= c < stop]
         (work / f"block_{block:04d}.yaml").write_text(stage_configs.block_config(
-            night, block, start, stop, ring, max_hour_angle=ncfg["max_hour_angle"]))
+            night, block, start, stop, ring, max_hour_angle=ncfg["max_hour_angle"],
+            file_min_baseline=file_mask))
         blocks.append(block)
     (work / "band.yaml").write_text(stage_configs.band_config(
         night, name, max_hour_angle=ncfg["max_hour_angle"]))
@@ -368,7 +442,7 @@ def run_night(cfg: dict, found: dict, name: str) -> dict:
               "transit_time": float(found["transit"]),
               "hours_before": found["before"], "hours_after": found["after"],
               "files": len(found["files"]), "channels": nband, "blocks": len(blocks),
-              "seconds": time.time() - t0, "finished": time.time(), **facts}
+              "decomposition": decomposition, "seconds": time.time() - t0, "finished": time.time(), **facts}
     publish(work, Path(cfg["product_dir"]), name, record)
     shutil.rmtree(work)
     return record

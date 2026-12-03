@@ -67,6 +67,34 @@ within 20 degrees of hour angle, because EigenCalibration reads nothing
 beyond that. On a test of 64 channels the RFI mask, the gains and the ring
 map are bit-identical to those of the unchanged pipeline (2026-12-03).
 
+### The decomposition in the files
+
+kotekan's EigenN2Iter decomposes each sample in real time, and the N² files
+keep the two largest eigenpairs. With `nightly.decomposition: file` the
+blocks use these eigenpairs and do not decompose the visibilities again.
+This removes about three quarters of the time of a block. The default is
+`recompute`.
+
+A night uses the decomposition in its files only if all of these are true.
+If one is not, the night is decomposed again and the log gives the reason.
+
+- The files have `eval`, `evec` and `erms`, with two or more eigenpairs.
+- Each node's EigenN2Iter had the same `min_baseline_m`, and it is not less
+  than the 15 m that the pipeline masks.
+- The digital gains do not change in the night. The stored eigenvectors
+  have the digital gains in them.
+
+`night.json` records the decomposition that the night used. `eigenframe.py`
+divides the digital gains out of the stored eigenpairs and calculates the
+`erms` that EigenCalibration reads. This `erms` is the spread of the
+eigenvalues after the first two; the pipeline's own is the spread after the
+first four. On a test of 64 channels with a decomposition made as kotekan
+makes it (15 m mask, rank 2), the same channels and inputs have gains. The
+gains agree with those of `recompute` to 0.2 % in amplitude and 0.03 degrees
+in phase, and the weights are 0.6 times as large (2026-12-03). Compare the
+two on a night that kotekan recorded with the mask before you change the
+default.
+
 ## calibration.py
 
 The relay. A run does these steps:

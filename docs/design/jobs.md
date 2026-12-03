@@ -207,6 +207,27 @@ and one for the ring map.  ``pipeline_tasks.py`` has the joints; the science
 tasks and their parameters are the pipeline's.  On 64 channels the products
 are bit-identical to the unchanged pipeline's (2026-12-03).  The
 decomposition is made only within the hour angle EigenCalibration reads.
+
+The decomposition is three quarters of a block's time, and kotekan has
+already made one: EigenN2Iter's top two eigenpairs are in the files.
+``nightly.decomposition: file`` uses them (``EigenFromFile``,
+``eigenframe.py``).  Three things stand between the stored pairs and
+EigenCalibration.  kotekan must mask the same short baselines as the
+pipeline (``min_baseline_m``, kotekan #1984); without the mask the
+autocorrelations set the off-source eigenvalue and nothing passes the
+dynamic-range cut.  The stored vectors have the digital gains in them and
+the pipeline divides those out of the visibilities; divided vectors are not
+orthonormal, which EigenCalibration assumes, so the rank-2 matrix is
+decomposed again (a 2 × 2 problem).  And kotekan's ``erms`` is a residual
+RMS whose sign says whether the solve converged, where the pipeline's is
+the spread of the eigenvalues past the signal; the task computes the
+latter from the residual on the unmasked baselines, by trace and Frobenius
+norm, and keeps kotekan's sign as the convergence flag.  The driver checks
+the files before it trusts them and falls back to its own decomposition,
+so the option is safe to set before every node runs the mask.  ``recompute``
+stays the default until the two are compared on a night kotekan recorded
+with the mask.
+
 The products go to ``<product_dir>/<acquisition>_<YYYYMMDD>/`` by a rename
 from ``.partial/``, with ``night.json`` as the record that the night is
 done; ``run.json`` and ``state.json`` in ``product_dir`` say how the last

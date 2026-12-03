@@ -3,7 +3,8 @@
 chord_pipeline's own tasks do the science, unchanged.  A night does not fit in
 memory in one piece, so the job runs it in three kinds of caput run:
 
-1. one per frequency block: load, system sensitivity, eigendecomposition;
+1. one per frequency block: load, system sensitivity, eigendecomposition
+   (made here, or kotekan's from the files: :class:`EigenFromFile`);
 2. one for the band: RFI mask from the sensitivity, then gains from the
    decompositions;
 3. one for the ring map's channels.
@@ -28,9 +29,13 @@ from caput import config
 from caput.containers import ContainerPrototype, copy_datasets_filter, empty_like
 from caput.pipeline import tasklib
 from caput.pipeline.exceptions import PipelineStopIteration
+from chord_pipeline.core import container as ccontainers
 from chord_pipeline.core.telescope import CHORDPathfinder
 from chord_util import rfi as crfi
 from draco.core import io
+from draco.util import tools
+
+import eigenframe
 
 
 def _array(dset):
@@ -98,6 +103,113 @@ class SelectNearTransit(tasklib.base.ContainerTask):
             static = crfi.frequency_mask(data.freq, timestamp=data.time[0])
             _array(out.weight)[static] = 0.0
             self.log.info(f"{int(static.sum())} of {static.size} channels are in the static mask.")
+        return out
+
+
+class EigenFromFile(tasklib.base.ContainerTask):
+    """Make PerformEigenDecomp's output from the decomposition in the files.
+
+    kotekan's EigenN2Iter decomposes each sample in real time and the files
+    keep its top eigenpairs, of the visibilities with the F-engine's digital
+    gains in them.  This task moves them to the pipeline's frame, where the
+    gains are divided out (see eigenframe.py).
+
+    ``erms`` is PerformEigenDecomp's, the standard deviation of the
+    eigenvalues that are not signal, from the residual of the visibilities
+    on the baselines EigenN2Iter did not mask.  It is 0 for a sample whose
+    solve did not converge (kotekan's ``erms`` is not positive), so that
+    EigenCalibration leaves the sample out of the fit; the eigenpairs of the
+    last iteration are kept, for its off-source eigenvalue.
+
+    Attributes
+    ----------
+    min_baseline : float
+        EigenN2Iter's `min_baseline_m` when the files were written: it masked
+        the baselines shorter than this, in metres (0: none, not even the
+        autocorrelations).
+    """
+
+    min_baseline = config.Property(proptype=float)
+
+    def setup(self, telescope):
+        self.telescope = io.get_telescope(telescope)
+
+    def process(self, data):
+        ninput = data.input.size
+        if data.prod.size != ninput * (ninput + 1) // 2:
+            raise RuntimeError("Must provide visibilities in upper triangle format.")
+        for name in ("eval", "evec", "erms"):
+            if name not in data.datasets:
+                raise RuntimeError(f"The files have no real-time decomposition ({name}).")
+
+        data.redistribute("freq")
+        vis, weight = _array(data.vis), _array(data.weight)
+        f_evec, f_eval = _array(data.datasets["evec"]), _array(data.datasets["eval"])
+        f_erms = _array(data.datasets["erms"])
+        nfreq, nev = f_evec.shape[:2]
+
+        tindex = np.array(
+            tools.find_inputs(self.telescope.input_index, data.input, require_match=True)
+        )
+        good = self.telescope.feedmask[(tindex, tindex)]
+        gain = np.ones((nfreq, ninput), dtype=np.complex64)
+        if data.attrs.get("digital_gains_applied", False):
+            gain = _array(data.datasets["digital_gain"])
+
+        prod = data.prod
+        input_a, input_b = np.array(prod["input_a"]), np.array(prod["input_b"])
+        index_auto = np.flatnonzero(input_a == input_b)
+        stack = np.zeros(ninput, dtype=[("prod", "<u4"), ("conjugate", "u1")])
+        stack["prod"][:] = np.arange(ninput)
+        out = ccontainers.TimeEigenDecomp(
+            prod=prod[index_auto],
+            stack=stack,
+            ev=np.arange(nev, dtype=int),
+            axes_from=data,
+            attrs_from=data,
+            distributed=data.distributed,
+            comm=data.comm,
+        )
+        out.redistribute("freq")
+        for dset in out.datasets.values():
+            dset[:] = 0
+        _array(out.vis)[:] = vis[:, index_auto]
+        _array(out.weight)[:] = weight[:, index_auto]
+        evec, evalue, erms = (_array(out.datasets[n]) for n in ("evec", "eval", "erms"))
+
+        position = self.telescope.feedpositions[tindex]
+        dist = np.sqrt(np.sum((position[input_a] - position[input_b]) ** 2, axis=-1))
+        unmasked = dist >= self.min_baseline
+
+        # A sample kotekan could not decompose has erms -FLT_MAX
+        solve = (f_erms > -1e30) & np.any(f_eval > 0, axis=1) & np.any(weight > 0, axis=1)
+        nconv = 0
+        for ff in range(nfreq):
+            tt = np.flatnonzero(solve[ff])
+            if tt.size == 0:
+                continue
+            # Inputs of the stored decomposition that the pipeline also takes
+            use = (
+                np.any(f_evec[ff][:, :, tt] != 0, axis=0)
+                & (good & (gain[ff] != 0))[:, np.newaxis]
+            )
+            vec, lam, U = eigenframe.to_pipeline_frame(
+                f_evec[ff][:, :, tt], f_eval[ff][:, tt], gain[ff], use
+            )
+            evec[ff][:, :, tt] = vec
+            evalue[ff][:, tt] = lam
+            converged = f_erms[ff][tt] > 0
+            erms[ff][tt] = np.where(
+                converged,
+                eigenframe.residual_erms(vis[ff][:, tt], U, use, input_a, input_b, unmasked),
+                0.0,
+            )
+            nconv += int(converged.sum())
+
+        self.log.info(
+            f"{int(solve.sum())} of {solve.size} samples have a decomposition in the files; "
+            f"{nconv} of them converged."
+        )
         return out
 
 

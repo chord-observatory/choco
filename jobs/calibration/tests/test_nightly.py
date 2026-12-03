@@ -51,6 +51,14 @@ def test_stage_configs_are_caput_configs():
     assert tasks["PerformEigenDecomp"]["params"]["output_name"] == "eigen_0003.h5"
     assert tasks["SelectFreq"]["params"] == {"channel_index": [5, 60], "save": True,
                                              "output_name": "rm_0003.h5"}
+    # With the files' decomposition: the same block, eval, evec and erms loaded
+    block = yaml.safe_load(stage_configs.block_config(night, 3, 192, 256, [], file_min_baseline=15))
+    tasks = {t["type"].rsplit(".", 1)[-1]: t for t in block["pipeline"]["tasks"]}
+    assert tasks["LoadCorrDataFiles"]["params"]["exclude_datasets"] == []
+    assert "PerformEigenDecomp" not in tasks
+    assert tasks["EigenFromFile"]["params"] == {"min_baseline": 15.0, "save": True,
+                                                "output_name": "eigen_0003.h5"}
+
     first = yaml.safe_load(stage_configs.block_config(night, 0, 0, 64, []))
     types_ = [t["type"].rsplit(".", 1)[-1] for t in first["pipeline"]["tasks"]]
     assert "SelectFreq" not in types_
@@ -73,6 +81,90 @@ def test_load_config(tmp_path):
     path.write_text("nightly:\n  worker: 2\n")
     with pytest.raises(ValueError, match="unknown nightly keys"):
         nightly.load_config(path)
+    assert cfg["nightly"]["decomposition"] == "recompute"
+    path.write_text("nightly:\n  decomposition: kotekan\n")
+    with pytest.raises(ValueError, match="nightly.decomposition"):
+        nightly.load_config(path)
+
+
+def n2_file(path, masks=(15.0, 15.0), pairs=2, gains_at=100.0, decomposition=True):
+    """An N² file as far as file_decomposition reads it: one sender's config
+    for each of *masks* (None: an EigenN2Iter without the key)."""
+    import h5py
+
+    with h5py.File(path, "w") as fh:
+        if decomposition:
+            fh["eval"] = np.zeros((4, pairs, 3), dtype=np.float32)
+            fh["evec"] = np.zeros((4, pairs, 6, 3), dtype=np.complex64)
+            fh["erms"] = np.zeros((4, 3), dtype=np.float32)
+        senders = []
+        for mask in masks:
+            stage = {"kotekan_stage": "EigenN2Iter", "num_ev": 2}
+            if mask is not None:
+                stage["min_baseline_m"] = mask
+            senders.append(json.dumps({"n2": {"eigencalc": stage, "other": {"kotekan_stage": "x"}}}))
+        fh.create_dataset("config_json", data=senders + [""], dtype=h5py.string_dtype())
+        dg = fh.create_group("digital_gains")
+        dg["update_id"] = [b"gains_a"]
+        dg["index_map/update_time"] = [gains_at]
+    return str(path)
+
+
+def test_file_decomposition(tmp_path):
+    first, last = n2_file(tmp_path / "a.h5"), n2_file(tmp_path / "b.h5")
+    assert nightly.file_decomposition([first, last]) == (15.0, "")
+    assert nightly.file_decomposition([n2_file(tmp_path / "c.h5", masks=(20, 20.0))]) == (20.0, "")
+
+    def why_not(*files, **kwargs):
+        mask, reason = nightly.file_decomposition(
+            [n2_file(tmp_path / "x.h5", **kwargs), *files])
+        assert mask is None
+        return reason
+
+    assert why_not(decomposition=False) == "the files have no decomposition"
+    assert why_not(pairs=1) == "the files keep fewer than two eigenpairs"
+    # A sender on a build without the mask, or with a shorter one
+    assert why_not(masks=(15.0, None)) == "EigenN2Iter's min_baseline_m is [0.0, 15.0]"
+    assert "under 10 m" in why_not(masks=(10.0,))
+    assert "not in the files" in why_not(masks=())
+    assert why_not(n2_file(tmp_path / "y.h5", gains_at=200.0)) == \
+        "the digital gains change in the night"
+
+
+def test_run_night_decomposes_as_configured(tmp_path, monkeypatch):
+    cfg = config(tmp_path)
+    found = {"acquisition": ACQ, "transit": at("2026-12-02T09:00"), "files": ["f"],
+             "before": 3.55, "after": 3.55}
+    monkeypatch.setattr(nightly, "band_channels",
+                        lambda path: {"band": np.arange(128), "ring": [1, 100]})
+    answer = {"file": (None, "the files have no decomposition")}
+    monkeypatch.setattr(nightly, "file_decomposition", lambda files: answer["file"])
+    ran = []
+
+    def run_blocks(work, blocks, workers):
+        ran.append(sorted(p.name for p in work.glob("block_*.done")))
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(nightly, "run_blocks", run_blocks)
+    work = tmp_path / "work" / "n"
+
+    def eigen_task():
+        with pytest.raises(RuntimeError, match="stop here"):
+            nightly.run_night(cfg, found, "n")
+        tasks = yaml.safe_load((work / "block_0001.yaml").read_text())["pipeline"]["tasks"]
+        return [t for t in tasks if "Eigen" in t["type"]][0]
+
+    assert eigen_task()["type"].endswith("PerformEigenDecomp")
+    (work / "block_0000.done").touch()
+    # `file` without a usable decomposition in the files is the same run
+    cfg["nightly"]["decomposition"] = "file"
+    assert eigen_task()["type"].endswith("PerformEigenDecomp")
+    assert ran[-1] == ["block_0000.done"]
+    # With one, the blocks of the earlier attempt are not kept
+    answer["file"] = (15.0, "")
+    task = eigen_task()
+    assert task["type"].endswith("EigenFromFile") and task["params"]["min_baseline"] == 15.0
+    assert ran[-1] == [] and (work / "decomposition").read_text() == "file"
 
 
 @pytest.fixture

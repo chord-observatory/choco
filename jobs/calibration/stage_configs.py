@@ -84,9 +84,11 @@ _BLOCK = """\
         output_name: sens_{block:04d}.h5
 """
 
-# Baselines shorter than 15 m (cross-talk, diffuse emission) are masked and
-# filled by the low-rank model.
-_EIGEN_RECOMPUTE = """\
+#: Baselines shorter than this, in metres (cross-talk, diffuse emission), are
+#: masked in the decomposition and filled by its low-rank model.
+MIN_BASELINE = 15.0
+
+_NEAR = """\
     - type: pipeline_tasks.SelectNearTransit
       requires: tel
       in: tstream
@@ -94,18 +96,32 @@ _EIGEN_RECOMPUTE = """\
       params:
         source: {source}
         max_hour_angle: {max_hour_angle}
+"""
 
+_EIGEN_RECOMPUTE = """\
     - type: chord_pipeline.analysis.calibration.PerformEigenDecomp
       requires: tel
       in: tstream_near
       out: eigen
       params:
         mask_type: baseline
-        mask_threshold: 15.0
+        mask_threshold: {min_baseline}
         nev: 8
         rank: 4
         niter: 10
         max_ev_rms: 4
+        save: true
+        output_name: eigen_{block:04d}.h5
+"""
+
+# kotekan's decomposition, from the files
+_EIGEN_FILE = """\
+    - type: pipeline_tasks.EigenFromFile
+      requires: tel
+      in: tstream_near
+      out: eigen
+      params:
+        min_baseline: {min_baseline}
         save: true
         output_name: eigen_{block:04d}.h5
 """
@@ -312,19 +328,25 @@ _RINGMAP = """\
 
 
 def block_config(night: dict, block: int, start: int, stop: int, ringmap_channels: list[int],
-                 *, max_hour_angle: float = 20.0) -> str:
+                 *, max_hour_angle: float = 20.0, file_min_baseline: float | None = None) -> str:
     """Config of the run of channels [start, stop) of the band.
 
     *night* holds `acquisition`, `night`, `source`, `source_window` and
     `data_root`; *ringmap_channels* are the ring map's channels in this
-    block, counted from *start*.
+    block, counted from *start*.  With *file_min_baseline* the
+    decomposition is kotekan's, from the files, which masked the baselines
+    shorter than that; without it the block makes its own.
     """
+    from_file = file_min_baseline is not None
     text = _HEAD + _QUERY.format(**night) + _BLOCK.format(
-        load_datasets="exclude_datasets: [eval, evec, erms]",
+        load_datasets="exclude_datasets: " + ("[]" if from_file else "[eval, evec, erms]"),
         freq_lo=FREQ_RANGE[0], freq_hi=FREQ_RANGE[1], start=start, stop=stop,
         block=block, save_inputmap="true" if block == 0 else "false",
-    ) + _EIGEN_RECOMPUTE.format(source=night["source"], max_hour_angle=max_hour_angle,
-                                block=block)
+    ) + _NEAR.format(source=night["source"], max_hour_angle=max_hour_angle)
+    if from_file:
+        text += _EIGEN_FILE.format(min_baseline=float(file_min_baseline), block=block)
+    else:
+        text += _EIGEN_RECOMPUTE.format(min_baseline=MIN_BASELINE, block=block)
     if ringmap_channels:
         text += _RINGMAP_SELECT.format(channels=list(ringmap_channels), block=block)
     return text

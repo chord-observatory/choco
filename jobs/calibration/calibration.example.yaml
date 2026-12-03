@@ -37,6 +37,11 @@ nightly:
   # The eigendecomposition is made within this hour angle of the source,
   # in degrees; EigenCalibration reads nothing beyond it.
   max_hour_angle: 20.0
+  # recompute: decompose the visibilities again.  file: use kotekan's
+  # real-time decomposition from the files when it was made with the
+  # pipeline's baseline mask (min_baseline_m of 15 m or more), and
+  # decompose again when it was not.
+  decomposition: recompute
 
 relay:
   # Gains that solve less of the calibrated band than this are not sent.
