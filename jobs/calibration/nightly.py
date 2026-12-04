@@ -333,8 +333,9 @@ def run_blocks(work: Path, blocks: list[int], workers: int) -> None:
 
 
 def write_kotekan_gains(work: Path, name: str, found: dict, axes: dict, source: str) -> dict:
-    """The night's gains in kotekan's frame, from ``gain_final``; returns
-    facts about them."""
+    """The night's gains in kotekan's frame: ``gain_final`` where it has a
+    gain, ``gain_interp`` in the channels it does not; returns facts about
+    them.  ``good_frac`` counts the measured gains only."""
     import h5py
     import numpy as np
 
@@ -353,9 +354,14 @@ def write_kotekan_gains(work: Path, name: str, found: dict, axes: dict, source: 
         gain, weight = fh["gain"][:], fh["weight"][:]
         if not np.array_equal(fh["index_map/freq"]["centre"][:], freq):
             raise RuntimeError("the gains' channels are not the band's")
-    k_gain, k_weight = gainfile.to_kotekan_frame(
-        gain, weight, digital, axes["band"], axes["freq"].size, axes["input_list"],
-        axes["num_elements"])
+    with h5py.File(work / f"gain_interp_{name}.h5", "r") as fh:
+        interp_gain, interp_weight = fh["gain"][:], fh["weight"][:]
+        if not np.array_equal(fh["index_map/freq"]["centre"][:], freq):
+            raise RuntimeError("the interpolated gains' channels are not the band's")
+    frame = (digital, axes["band"], axes["freq"].size, axes["input_list"], axes["num_elements"])
+    _, measured_weight = gainfile.to_kotekan_frame(gain, weight, *frame)
+    filled_gain, filled_weight = gainfile.fill(gain, weight, interp_gain, interp_weight)
+    k_gain, k_weight = gainfile.to_kotekan_frame(filled_gain, filled_weight, *frame)
     labels = [""] * axes["num_elements"]
     for index, label in zip(axes["input_list"], axes["labels"]):
         labels[int(index)] = label
@@ -366,15 +372,17 @@ def write_kotekan_gains(work: Path, name: str, found: dict, axes: dict, source: 
     if changed:
         log.warning("%s: the digital gains changed within the window; the gains in kotekan's "
                     "frame are for the first set", name)
-    solved = k_weight[axes["band"]] > 0
+    solved = measured_weight[axes["band"]] > 0
+    filled = k_weight[axes["band"]] > 0
     gainfile.write(work / gainfile.NAME.format(name=name), gain=k_gain, weight=k_weight,
                    freq=axes["freq"], labels=labels, attrs={
                        "name": name, "acquisition": found["acquisition"],
                        "transit_time": float(found["transit"]), "source": source,
                        "digital_gain_key": axes["digital_gain_key"],
                        "digital_gain_changed_in_window": bool(changed),
-                       "good_frac": float(solved.mean()), "created": time.time()})
-    return {"good_frac": float(solved.mean()),
+                       "good_frac": float(solved.mean()),
+                       "filled_frac": float(filled.mean()), "created": time.time()})
+    return {"good_frac": float(solved.mean()), "filled_frac": float(filled.mean()),
             "n_calibrated": int(np.any(solved, axis=0).sum()),
             "n_elements": int(axes["num_elements"]),
             "n_channels": int(np.any(solved, axis=1).sum()),

@@ -253,10 +253,26 @@ reasons leave the run ``ok`` with the reason; the next night heals it.
 The gains are in kotekan's frame: the pipeline's gains are for visibilities
 with the normalised digital gains divided out, kotekan's visibilities carry
 them, so the file holds ``gain / digital gain`` on the files' 7424 channels
-and their element order.  A channel or input without a solution has gain 0
-and weight 0: bufferGains takes any finite value and reads no weight, so 0
-is the one value that says "no gain".  The measured gains are sent
-(``gain_final``), not the ones interpolated across masked channels.
+and their element order.  An input without a solution has gain 0 and
+weight 0: bufferGains takes any finite value and reads no weight, so 0 is
+the one value that says "no gain".
+
+The file has the measured gains (``gain_final``) and, in the band's
+channels the night did not solve, the pipeline's interpolated ones
+(``gain_interp``, which equals ``gain_final`` where that has a gain).
+Until 2026-12-04 only the measured gains were sent.  kotekan's tracking
+beams weight each channel by its gain, so a beam had power in the 43 % of
+the band the 12-03 night solved and none in cx47's two streams, which had
+no solution.  The interpolated set, sent by hand that day, gave the beam
+6144 channels and its first pulsars (B0823+26, B0611+22, J0302+2252, Crab
+giant pulses); on Tau A transits the filled channels reach the same
+east-west coherence as measured ones (0.994–0.998), except in standing RFI
+(619 MHz, 1181 MHz).  The cost is that the RFI channels the calibration
+masks now carry power in a beam, so a search masks them itself.  A filled
+gain's weight is the interpolation's, capped at the median measured weight
+(the interpolation's own weights reach 1000 times that).  ``good_frac``
+and ``relay.min_good_frac`` still count measured gains only: a night that
+solved little is not sent, however much the interpolation fills.
 
 ## A job on another host (2026-11-30)
 

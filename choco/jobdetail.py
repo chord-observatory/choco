@@ -249,6 +249,7 @@ def calibration_detail(state: dict | None, run: dict | None, svc: dict) -> dict 
             "transit_time": fmt_utc(state.get("transit_time")),
             "source": state.get("source"),
             "good_frac": float_or_none(state.get("good_frac")),
+            "filled_frac": float_or_none(state.get("filled_frac")),
             "n_calibrated": state.get("n_calibrated"),
             "n_elements": state.get("n_elements"),
             "sent": state.get("sent"),

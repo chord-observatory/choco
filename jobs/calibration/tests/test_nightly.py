@@ -39,6 +39,25 @@ def test_to_kotekan_frame():
     assert np.allclose(plain, [[2, 4j, 0], [8, 10, 12]])
 
 
+def test_fill_keeps_measured_gains_and_caps_the_weight_of_the_rest():
+    gain = np.array([[2 + 1j, 0, np.nan], [3, 5, 7]])
+    weight = np.array([[1.0, 0.0, 2.0], [3.0, 0.0, 5.0]])
+    interp = np.array([[9, 4j, 6], [9, 8, 9]], dtype=complex)
+    interp_weight = np.array([[9.0, 0.5, 1000.0], [9.0, 0.0, 9.0]])
+    filled, filled_weight = gainfile.fill(gain, weight, interp, interp_weight)
+    # measured: (0,0), (1,0), (1,2); the median measured weight is 3
+    assert np.allclose(filled, [[2 + 1j, 4j, 6], [3, 8, 7]])
+    assert np.array_equal(filled_weight, [[1.0, 0.5, 3.0], [3.0, 0.0, 5.0]])
+    # a filled pair without an interpolated weight gets no gain in kotekan's frame
+    k_gain, k_weight = gainfile.to_kotekan_frame(filled, filled_weight, None, [0, 1], 2,
+                                                 [0, 1, 2], 3)
+    assert np.allclose(k_gain, [[2 + 1j, 4j, 6], [3, 0, 7]]) and k_weight[1, 1] == 0
+
+    nothing, no_weight = gainfile.fill(np.zeros((1, 2)), np.zeros((1, 2)), interp[:1, :2],
+                                       interp_weight[:1, :2])
+    assert not no_weight.any()
+
+
 def test_stage_configs_are_caput_configs():
     night = {"acquisition": ACQ, "night": "2026-12-02", "source": "TAU_A",
              "source_window": 3.55, "data_root": "/data"}

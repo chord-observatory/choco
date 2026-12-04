@@ -41,7 +41,7 @@ The products of a night are these files. `<name>` is
 | `gain_final_<name>.h5` | the same, with the HI absorption channels interpolated |
 | `gain_interp_<name>.h5` | gains in every channel (interpolated across masked channels) |
 | `ringmap_<name>.h5` | ring map of 54 channels |
-| `gain_kotekan_<name>.h5` | `gain_final` in kotekan's frame, for the relay |
+| `gain_kotekan_<name>.h5` | the gains for the relay, in kotekan's frame: `gain_final`, and `gain_interp` in the channels where it has no gain |
 | `inputmap_<name>.h5` | the inputs and their flags |
 | `night.json` | the record of the run; its presence means the night is done |
 | `logs/` | the caput configurations and logs of the stages |
@@ -126,7 +126,8 @@ gives the reason.
   `frame0_unix_ns`, the gains are sent only to the acquisition of the
   transit.
 - The digital gains of the F-engine changed after the transit.
-- Less than `relay.min_good_frac` of the calibrated band has a solution.
+- Less than `relay.min_good_frac` of the calibrated band has a measured
+  gain. The interpolated gains do not count.
 - `choco.url` is not set, or the run is a dry run (`-n`).
 
 The run fails (exit code 1) if a gain is not finite or if the channels and

@@ -606,6 +606,11 @@ class TestCalibrationPage:
         assert "Last night" in body and "41.5% of the band solved, 107 of 128 inputs" in body
         assert "not sent" in body
         assert "Copies" in body and body.count("gain_kotekan_acq_2026100") >= 2
+        # a night whose file has the interpolated gains says how far they reach
+        body = self._page(client, app, run=dict(self.RUN, status="ok"),
+                          state=dict(self.STATE, filled_frac=0.8276))
+        assert ("41.5% of the band solved (82.8% with the interpolated gains), "
+                "107 of 128 inputs") in body
 
     def test_degraded_run_shows_the_reason(self, client, app):
         body = self._page(client, app, run=dict(self.RUN, status="degraded", exit_code=2,

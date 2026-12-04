@@ -247,6 +247,9 @@ def main(argv=None) -> int:
         record = {"updated": time.time(), "name": name, "source": gains["source"],
                   "transit_time": float(gains["transit_time"]),
                   "acquisition": gains["acquisition"], "good_frac": float(gains["good_frac"]),
+                  # None for a file from before 2026-12-04, which has measured gains only
+                  "filled_frac": (float(gains["filled_frac"]) if "filled_frac" in gains
+                                  else None),
                   "n_calibrated": night.get("n_calibrated"),
                   "n_elements": night.get("n_elements"), "archive": str(copy), "sent": False}
 

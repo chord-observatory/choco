@@ -4,8 +4,12 @@ and the relay sends.
 kotekan's visibilities carry the F-engine's digital gains; the pipeline's
 gains are for visibilities with those divided out.  The file holds
 ``pipeline gain / normalised digital gain``, for every channel and element of
-the N² files, in the files' order.  A channel or input without a solution has
-gain 0 and weight 0: no gain, a mask.
+the N² files, in the files' order.  It has the measured gain where the night
+solved one and the pipeline's interpolated gain in the band's other channels
+(``fill``), so a beam formed with it has the whole band.  An input without a
+solution, and a channel outside the band, has gain 0 and weight 0: no gain,
+a mask.  ``good_frac`` is the measured fraction of the band, ``filled_frac``
+the fraction with a gain.
 
 The gains hold until the F-engine is started again (a start moves the
 delays) and for one set of digital gains; the file names the acquisition
@@ -39,10 +43,30 @@ def digital_gain_key(fh: h5py.File) -> str:
                      repr(float(dg["index_map/update_time"][upd]))))
 
 
+def fill(gain, weight, interp_gain, interp_weight):
+    """The gains the relay sends: the measured gain where there is one, the
+    pipeline's interpolated gain elsewhere.  Returns the gains and their
+    weights, (band channel, input).
+
+    A filled gain takes the interpolation's weight, but no more than the
+    median measured weight: it is not better known than a measured gain
+    (the interpolation's weights reach 1000 times that).
+    """
+    gain = np.asarray(gain, dtype=np.complex128)
+    weight = np.asarray(weight, dtype=np.float64)
+    interp_gain = np.asarray(interp_gain, dtype=np.complex128)
+    interp_weight = np.asarray(interp_weight, dtype=np.float64)
+    measured = (weight > 0) & np.isfinite(gain) & (gain != 0)
+    cap = float(np.median(weight[measured])) if measured.any() else 0.0
+    return (np.where(measured, gain, interp_gain),
+            np.where(measured, weight, np.minimum(interp_weight, cap)))
+
+
 def to_kotekan_frame(gain, weight, digital_gain, band, num_freq, input_list, num_elements):
     """Gains and weights on the files' axes from the pipeline's.
 
-    *gain* and *weight* are (band channel, input); *digital_gain* is the
+    *gain* and *weight* are (band channel, input), and a pair is kept where
+    its weight is above 0 and its gain is finite and not 0; *digital_gain* is the
     normalised set the loader divided out, or None; *band* is the file
     channel of each band channel; *input_list* is the file element of each
     input.  Everything else is 0.
