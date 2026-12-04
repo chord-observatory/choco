@@ -21,9 +21,11 @@ LABELS = ["A01X", "A02X", "A01Y", "A02Y"]
 KEY = "20261030T153323Z_gain|digitalgain_1|1793374403.5"
 
 
-def n2_file(path, update_id=b"digitalgain_1"):
+def n2_file(path, update_id=b"digitalgain_1", frame0=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     with h5py.File(path, "w") as fh:
+        if frame0 is not None:
+            fh.attrs["frame0_unix_ns"] = np.int64(frame0)
         fh.create_dataset("index_map/freq", data=FREQ)
         fh.create_dataset("index_map/label", data=np.array(LABELS, dtype="S8"))
         dg = fh.create_group("digital_gains")
@@ -110,6 +112,44 @@ def test_another_acquisition_is_not_sent(site, pushed):
     updated = state["updated"]
     assert calibration.main(["-c", site["cfg"]]) == 0
     assert records(site)[1]["updated"] == updated
+
+
+TRANSIT_FILE = "vis_0001009501_20261202T_050852_770174770.h5"
+LATER_ACQ = "acq_20261202_221041_770116603"
+LATER_FILE = "vis_0001009700_20261202T_221041_770116603.h5"
+FRAME0 = 1796334003000003890
+
+
+def test_a_kotekan_restart_does_not_stop_the_gains(site, pushed):
+    # a new acquisition from the same start of the F-engine
+    n2_file(site["data"] / ACQ / TRANSIT_FILE, frame0=FRAME0)
+    n2_file(site["data"] / LATER_ACQ / LATER_FILE, frame0=FRAME0)
+    assert calibration.main(["-c", site["cfg"]]) == 0
+    assert len(pushed) == 1 and records(site)[1]["sent"] is True
+
+
+def test_an_fengine_start_stops_the_gains(site, pushed):
+    n2_file(site["data"] / ACQ / TRANSIT_FILE, frame0=FRAME0)
+    n2_file(site["data"] / LATER_ACQ / LATER_FILE, frame0=FRAME0 + 3600 * 10**9)
+    assert calibration.main(["-c", site["cfg"]]) == 0
+    assert not pushed and "F-engine was started again" in records(site)[0]["reason"]
+
+
+def test_an_fengine_start_inside_the_acquisition_stops_the_gains(site, pushed):
+    n2_file(site["data"] / ACQ / TRANSIT_FILE, frame0=FRAME0)
+    n2_file(site["data"] / ACQ / "vis_0001009502_20261202T_100000_000000000.h5",
+            frame0=FRAME0 + 3600 * 10**9)
+    assert calibration.main(["-c", site["cfg"]]) == 0
+    assert not pushed and "F-engine was started again" in records(site)[0]["reason"]
+
+
+def test_the_transit_file_is_the_last_that_starts_before_it(site):
+    acq = site["data"] / ACQ
+    n2_file(acq / "vis_0001009400_20261201T_190000_000000000.h5", frame0=1)
+    n2_file(acq / TRANSIT_FILE, frame0=2)
+    n2_file(acq / "vis_0001009502_20261202T_100000_000000000.h5", frame0=3)
+    found = calibration.transit_file(str(site["data"]), ACQ, 1796201386.5)
+    assert found.endswith(TRANSIT_FILE) and calibration.fengine_start(found) == 2
 
 
 def test_changed_digital_gains_are_not_sent(site, pushed):

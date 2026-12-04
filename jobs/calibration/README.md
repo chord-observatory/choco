@@ -118,9 +118,13 @@ The relay. A run does these steps:
 The gains are not sent in these conditions. The run is `ok` and the page
 gives the reason.
 
-- The gains are for a different acquisition from the one kotekan records
-  now. A restart changes the delays, and the gains of the acquisition before
-  it are then incorrect.
+- The F-engine was started again after the transit. A start changes the
+  delays, and the gains from before it are then incorrect. The job compares
+  `frame0_unix_ns` of the N² file at the transit with that of the newest
+  file. A restart of kotekan starts a new acquisition but does not change
+  the delays, so it does not stop the gains. If a file does not have
+  `frame0_unix_ns`, the gains are sent only to the acquisition of the
+  transit.
 - The digital gains of the F-engine changed after the transit.
 - Less than `relay.min_good_frac` of the calibrated band has a solution.
 - `choco.url` is not set, or the run is a dry run (`-n`).

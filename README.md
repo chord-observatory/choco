@@ -211,7 +211,7 @@ Every page (for logged-in users) carries the menu at its left: the CHOCO mark, t
 - **GNSS transits** — the GNSS transit forecast (`gnss` block: kvand's gnss-fengine service on the gnss VM, port 12070). Green when a forecast under 15 minutes old is held and its boresight agrees with the array's pointing; yellow `stale` when the service's forecast has not been refreshed (it refreshes every 5 minutes), yellow `degraded` when the answer is not the schema choco reads or the forecast's boresight differs from the pointing job's array value (the forecast is computed for a fixed boresight, so this is the one way it is silently wrong); red when the service is unreachable (the last forecast is kept and shown with the error). While the forecast is `ok`, the tooltip says whether the sky is quiet now, the next transit, the next quiet window long enough for a gain measurement and how many passes the latest refresh predicts that the one before did not, inside its own horizon (a refreshed TLE, not the far end every refresh adds). A forecast in any other state offers no advice: the F-engine page's gains card then says why instead of naming a window. Links to `/transits`.
 - **Earth orientation** — health of the EOP broadcast job. Green (`ok`) when the last run succeeded and the EOP state file is fresh; yellow `degraded` when the run couldn't do its job for external reasons (fpga_master unreachable for `frame0`, IERS download down, choco not accepting); yellow `stale` when the state file is older than ~25 hours (the job rewrites it on every successful daily run); red `failed` for config errors or bugs; grey when the unit has never run.
 - **Bad feeds** — health of the bffs feed-flagging job (`choco-bffs-flag.service`). Green `ok`, yellow `degraded` when flagging ran with reduced coverage or couldn't run for external reasons (no/stale kotekan data, nodes or choco unreachable), red `failed` for config errors. The state-file mtime is "last change" in the tooltip but doesn't age the badge, since bffs only rewrites its state when the bad-feed list changes.
-- **Gain calibration** — health of the calibration job (`choco-calibration.service`), which sends the nightly pipeline's gains to kotekan. Yellow `degraded` means the product directory or choco was unavailable; red `failed` means a real error (bad gains included). Gains that are checked and not sent (another acquisition, changed digital gains) leave the job `ok`, with the reason on its page. The state-file mtime is "last calibration" in the tooltip but doesn't age the badge, since a night without gains (a restart in the window, no data) is normal.
+- **Gain calibration** — health of the calibration job (`choco-calibration.service`), which sends the nightly pipeline's gains to kotekan. Yellow `degraded` means the product directory or choco was unavailable; red `failed` means a real error (bad gains included). Gains that are checked and not sent (an F-engine start after the transit, changed digital gains) leave the job `ok`, with the reason on its page. The state-file mtime is "last calibration" in the tooltip but doesn't age the badge, since a night without gains (a restart in the window, no data) is normal.
 - **Sky maps** — health of the drift-scan map job (`choco-mapmaker.service`). Yellow `degraded` while no calibrator transit has been seen yet (nothing can be imaged without gains) or a root is unavailable; red `failed` for config errors.
 - **Stellarium** — a plain link to the public sky page on GitHub Pages (`https://chord-observatory.github.io/chord-stellarium/`, repo `chord-observatory/chord-stellarium`; not part of choco; the site proxy's `/observatory/` redirects there too): the sky above the dishes at any time, with the beam, the sources and the pulsars. It replaced the skymap job's strip plot in 2026-11.
 - **Acquisitions** — the data roots (`vis_files.roots` and `vis_files.baseband`, NFS mounts) and the waterfall renderer that reads them (`choco-waterfall.service`), one tag showing whichever half is worse: the mounts' word (`degraded` when only some roots answer a one-entry `readdir`, `down` when none do) or the renderer's, prefixed so it cannot be misread (`waterfall degraded` when an input was unavailable, `waterfall failed` for a renderer bug). The tooltip carries both halves. Links to `/files`, where the renderer's status, state file and journal sit below the scan.
@@ -516,13 +516,14 @@ host: an RFI mask, gains from the calibrator transit (Tau A) and a ring map.
   frequency blocks and writes the night's products to the data disk. Its venv
   and its unit are not choco's: chord-sysops installs them.
 - `calibration.py` is the choco job. `choco-calibration.timer` runs it every
-  10 minutes. It takes the newest night's gains, makes sure they are for the
-  acquisition that kotekan records now, and POSTs them to
+  10 minutes. It takes the newest night's gains, makes sure the F-engine was
+  not started again after the transit, and POSTs them to
   `POST /update/<group>` for relay to kotekan (`updatable_config/gains`).
 
-The job sends a night's gains one time. It does not send gains from a
-different acquisition, or gains made with other digital gains than the
-F-engine has now; the page gives the reason. Exit code 0 is success or
+The job sends a night's gains one time. It does not send gains from before
+a start of the F-engine, or gains made with other digital gains than the
+F-engine has now; the page gives the reason. A restart of kotekan starts a
+new acquisition but does not stop the gains. Exit code 0 is success or
 nothing to do, 2 is a dependency that was not available, 1 is an error.
 The config is `/etc/choco/calibration.yaml` for both halves. See
 [jobs/calibration/README.md](jobs/calibration/README.md).

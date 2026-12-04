@@ -238,10 +238,16 @@ nor kotekan: only this host scripts choco.
 night's gains into its state directory (choco reads local files, never the
 mount: a wedged mount must stop this unit and not choco's requests), copies
 the pipeline's run record into its own ``run.json`` (``nightly``) for the
-page, and POSTs the gains to choco once.  It checks first that the gains
-are for the acquisition kotekan records now (a restart moves the delays by
-whole ADC samples), that the digital gains are those of the transit, and
-that the axes are the files'.  Gains that are not sent for one of those
+page, and POSTs the gains to choco once.  It checks first that the F-engine
+was not started again after the transit, that the digital gains are those
+of the transit, and that the axes are the files'.  A start of the F-engine
+moves the delays by whole ADC samples; a restart of kotekan does not
+(measured 2026-12-04 on the same sidereal time of two nights), though recv
+starts a new acquisition for it.  So the check compares the files'
+``frame0_unix_ns`` (the F-engine's sample 0) at the transit and now, not
+the acquisition names; until 2026-12-04 it compared the names, and one
+node's restart held back a night's gains.  Files without the attribute
+are held to the acquisition of the transit.  Gains that are not sent for one of those
 reasons leave the run ``ok`` with the reason; the next night heals it.
 
 The gains are in kotekan's frame: the pipeline's gains are for visibilities

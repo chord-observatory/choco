@@ -3,7 +3,7 @@
 
 The calibration host runs the pipeline (nightly.py) and leaves each night's
 products in ``product_dir``.  This job, on the choco host, takes the newest
-night's gains in kotekan's frame, checks that they are for the acquisition
+night's gains in kotekan's frame, checks that they still hold for what
 kotekan is recording now, and POSTs them to choco, which relays them to
 every node of the group (``updatable_config/gains``; kotekan records them,
 it does not apply them).  It keeps a copy of the gains and the pipeline's
@@ -11,8 +11,10 @@ run record in its state directory, where choco's page reads them.
 
 Gains are sent once.  They are not sent when:
 
-- they are for another acquisition (a restart moves the delays, so the gains
-  of the acquisition before it are wrong);
+- the F-engine was started again after the transit (a start moves the
+  delays; a restart of kotekan does not, so gains from the acquisition
+  before one are sent).  Files that do not record the F-engine's start
+  (``frame0_unix_ns``) are held to the acquisition of the transit;
 - the F-engine's digital gains changed since the transit (the gains are
   relative to them);
 - their axes are not those of the files kotekan writes now, a value is not
@@ -38,7 +40,7 @@ import numpy as np
 import yaml
 
 from choco import n2file
-from choco.acqtree import list_acquisitions, source_files
+from choco.acqtree import file_time, list_acquisitions, source_files
 from choco.jobclient import (CALIBRATION_ARCHIVE_GLOB, RUN_NAME, STATE_NAME, Degraded,
                              atomic_output, failure, job_state_dir, push_updatable,
                              setup_logging, write_json_atomic, write_run)
@@ -103,15 +105,52 @@ def running_acquisition(data_root: str) -> tuple[str, str]:
     raise Degraded(f"no N² file under {data_root}")
 
 
-def check(gains: dict, acquisition: str, newest_file: str, min_good_frac: float) -> str | None:
+def fengine_start(path: str) -> int | None:
+    """The time of the F-engine's sample 0 (``frame0_unix_ns``) in an N²
+    file, which every start of the F-engine sets anew; None if the file
+    does not record it."""
+    with h5py.File(path, "r") as fh:
+        value = fh.attrs.get("frame0_unix_ns")
+    return None if value is None else int(value)
+
+
+def transit_file(data_root: str, acquisition: str, transit_time: float) -> str | None:
+    """The file of *acquisition* that holds the transit: its last one that
+    starts before it."""
+    files = source_files(os.path.join(data_root, acquisition))
+    before = [f for f in files if (file_time(f) or 0.0) <= transit_time]
+    return before[-1] if before else (files[0] if files else None)
+
+
+def delays_moved(gains: dict, data_root: str, acquisition: str, newest_file: str) -> str | None:
+    """Why the delays may have moved since the gains' transit, or None.  A
+    start of the F-engine moves them.  A restart of kotekan does not, though
+    it starts a new acquisition (measured 2026-12-04)."""
+    then_file = transit_file(data_root, gains["acquisition"], float(gains["transit_time"]))
+    then = fengine_start(then_file) if then_file else None
+    now = fengine_start(newest_file)
+    if then is None or now is None:
+        # The files do not say when the F-engine started: only the acquisition
+        # of the transit is known to have its delays
+        if gains["acquisition"] != acquisition:
+            return f"the gains are for {gains['acquisition']}, kotekan records {acquisition}"
+        return None
+    if then != now:
+        return "the F-engine was started again after the transit"
+    return None
+
+
+def check(gains: dict, data_root: str, acquisition: str, newest_file: str,
+          min_good_frac: float) -> str | None:
     """Why *gains* must not be sent to the kotekan that writes
     *newest_file*, or None.  Raises ``ValueError`` for gains that are wrong
     in themselves."""
     gain = gains["gain"]
     if not np.isfinite(gain).all():
         raise ValueError("the gains have values that are not finite")
-    if gains["acquisition"] != acquisition:
-        return f"the gains are for {gains['acquisition']}, kotekan records {acquisition}"
+    why = delays_moved(gains, data_root, acquisition, newest_file)
+    if why is not None:
+        return why
     with h5py.File(newest_file, "r") as fh:
         centre, _ = n2file.freq_axis(fh)
         labels = [label.decode() for label in fh["index_map/label"][()]]
@@ -212,7 +251,8 @@ def main(argv=None) -> int:
                   "n_elements": night.get("n_elements"), "archive": str(copy), "sent": False}
 
         acquisition, newest = running_acquisition(cfg["data_root"])
-        why = check(gains, acquisition, newest, float(cfg["relay"]["min_good_frac"]))
+        why = check(gains, cfg["data_root"], acquisition, newest,
+                    float(cfg["relay"]["min_good_frac"]))
         if why is None and args.dry_run:
             why = "dry run"
         if why is None and not cfg["choco"]["url"]:

@@ -7,8 +7,10 @@ gains are for visibilities with those divided out.  The file holds
 the N² files, in the files' order.  A channel or input without a solution has
 gain 0 and weight 0: no gain, a mask.
 
-The gains hold for one acquisition (a restart moves the delays) and for one
-set of digital gains; the file names both.
+The gains hold until the F-engine is started again (a start moves the
+delays) and for one set of digital gains; the file names the acquisition
+and the transit, from which the relay finds the F-engine's start, and the
+digital gains.
 
 numpy and h5py only: this module runs in the pipeline's venv and in choco's.
 """
