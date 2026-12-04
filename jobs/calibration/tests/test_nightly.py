@@ -84,11 +84,46 @@ def test_stage_configs_are_caput_configs():
     assert first["pipeline"]["tasks"][3]["params"]["save"] is True      # the input map
 
     band = yaml.safe_load(stage_configs.band_config(night, "n"))
-    assert band["pipeline"]["tasks"][2]["params"]["channels"] is None
+    assert band["pipeline"]["tasks"][2]["params"] == {"headers": "header_*.pkl", "channels": None}
     assert band["pipeline"]["tasks"][-1]["params"]["output_name"] == "gain_interp_n.h5"
+    tasks = {t["type"].rsplit(".", 1)[-1]: t.get("params") for t in band["pipeline"]["tasks"]}
+    assert tasks["EigenCalibration"]["phase_ref"] == [64, 0]
+    assert tasks["EigenCalibration"]["dyn_rng_threshold"] == 3.0
+    assert tasks["FlagAmplitude"]["threshold_good_freq"] == 0.7
     ring = yaml.safe_load(stage_configs.ringmap_config("n", [1, 135]))
     assert ring["pipeline"]["tasks"][2]["params"]["channels"] == [1, 135]
     assert ring["pipeline"]["tasks"][-1]["params"]["output_name"] == "ringmap_n.h5"
+
+
+def test_low_band_configs():
+    night = {"acquisition": ACQ, "night": "2026-12-02", "source": "TAU_A",
+             "source_window": 3.55, "data_root": "/data"}
+    labels = [f"{row}0{col}{pol}" for pol in "XY" for row in "AGH" for col in (1, 2)]
+    good = [label != "G01X" for label in labels]
+    low = stage_configs.low_band(labels, good)
+    # Rows G and H less the bad input; the first good input of Y and of X
+    assert low["bad_inputs"] == ["A01X", "A02X", "G01X", "A01Y", "A02Y"]
+    assert low["phase_ref"].startswith("[8, 3] ") and low["phase_ref"].endswith("# G01Y, G02X")
+    assert low["threshold_good_freq"] == pytest.approx(0.70 * 7 / 12, abs=1e-4)
+
+    block = yaml.safe_load(stage_configs.block_config(night, 1, 64, 128, [], low=low))
+    tasks = {t["type"].rsplit(".", 1)[-1]: t.get("params") for t in block["pipeline"]["tasks"]}
+    assert tasks["LoadCorrDataFiles"]["freq_range"] == list(stage_configs.LOW_FREQ_RANGE)
+    assert tasks["LoadCorrDataFiles"]["channel_range"] == [64, 128]
+    assert tasks["TelescopeFromData"] == {"telescope_config": {"bad_inputs": low["bad_inputs"]}}
+    assert "PerformEigenDecomp" in tasks
+
+    band = yaml.safe_load(stage_configs.band_config(night, "n", low=low))
+    tasks = {t["type"].rsplit(".", 1)[-1]: t.get("params") for t in band["pipeline"]["tasks"]}
+    assert tasks["TelescopeFromHeaders"]["telescope_config"] == {"bad_inputs": low["bad_inputs"]}
+    assert tasks["EigenCalibration"]["phase_ref"] == [8, 3]
+    assert tasks["EigenCalibration"]["dyn_rng_threshold"] == 2.0
+    assert tasks["FlagAmplitude"]["threshold_good_freq"] == low["threshold_good_freq"]
+
+    # The two bands share no channel of the files
+    assert stage_configs.LOW_FREQ_RANGE[1] < stage_configs.FREQ_RANGE[0]
+    with pytest.raises(ValueError, match="no good input"):
+        stage_configs.low_band(labels, [not label.endswith("Y") for label in labels])
 
 
 def test_load_config(tmp_path):
@@ -96,6 +131,7 @@ def test_load_config(tmp_path):
     path.write_text("source: CYG_A\nnightly:\n  workers: 2\nrelay:\n  min_good_frac: 0.3\n")
     cfg = nightly.load_config(path)
     assert cfg["source"] == "CYG_A" and cfg["nightly"]["workers"] == 2
+    assert cfg["nightly"]["low_band"] is True
     assert cfg["nightly"]["block_channels"] == 64 and cfg["source_window"] == 3.55
     path.write_text("nightly:\n  worker: 2\n")
     with pytest.raises(ValueError, match="unknown nightly keys"):
@@ -155,7 +191,7 @@ def test_run_night_decomposes_as_configured(tmp_path, monkeypatch):
     found = {"acquisition": ACQ, "transit": at("2026-12-02T09:00"), "files": ["f"],
              "before": 3.55, "after": 3.55}
     monkeypatch.setattr(nightly, "band_channels",
-                        lambda path: {"band": np.arange(128), "ring": [1, 100]})
+                        lambda path, freq_range=None: {"band": np.arange(128), "ring": [1, 100]})
     answer = {"file": (None, "the files have no decomposition")}
     monkeypatch.setattr(nightly, "file_decomposition", lambda files: answer["file"])
     ran = []
@@ -331,3 +367,106 @@ def test_publish_is_all_or_nothing(tmp_path):
         names + ["inputmap_n.h5", "logs", "night.json"])
     assert sorted(p.name for p in (products / "n" / "logs").iterdir()) == ["band.log", "band.yaml"]
     assert not (products / ".partial" / "n").exists()
+
+    # The low band: its products when it has them, its logs also when it failed
+    low = work / "low"
+    low.mkdir()
+    low_names = [p.format(name="n") for p in nightly.LOW_PRODUCTS]
+    for name in low_names + ["band.log"]:
+        (low / name).write_text(name)
+    nightly.publish(work, products, "n", {"name": "n", "low_band": {"status": "failed"}})
+    assert not (products / "n" / "low").exists()
+    assert [p.name for p in (products / "n" / "logs" / "low").iterdir()] == ["band.log"]
+    nightly.publish(work, products, "n", {"name": "n", "low_band": {"status": "ok"}})
+    assert sorted(p.name for p in (products / "n" / "low").iterdir()) == sorted(low_names)
+
+
+def gain_part(work, name, freq, channels, gain, weight, interp, interp_weight):
+    """The files frame_gains reads of one band: *channels* of *freq*."""
+    import pickle
+
+    import h5py
+
+    work.mkdir(parents=True, exist_ok=True)
+    with open(work / "header_0000.pkl", "wb") as fh:
+        pickle.dump({"freq": freq[channels]}, fh)
+    for kind, g, w in (("final", gain, weight), ("interp", interp, interp_weight)):
+        with h5py.File(work / f"gain_{kind}_{name}.h5", "w") as fh:
+            fh["index_map/freq"] = freq[channels]
+            fh["gain"] = np.asarray(g, dtype=np.complex128)
+            fh["weight"] = np.asarray(w, dtype=np.float64)
+
+
+def test_the_low_band_joins_the_gains_in_kotekans_frame(tmp_path):
+    import h5py
+
+    freq = np.zeros(6, dtype=[("centre", "f8"), ("width", "f8")])
+    freq["centre"] = 150.0 + np.arange(6)
+    work = tmp_path / "work"
+    axes = {"freq": freq, "band": np.array([3, 4, 5]), "labels": ["A01X", "G01X"],
+            "input_list": np.array([0, 1]), "num_elements": 2, "digital_gain_key": ""}
+    low_axes = {**axes, "band": np.array([0, 1, 2])}
+    # The band: both inputs, one channel filled.  The low band: G01X alone
+    gain_part(work, "n", freq, axes["band"], [[2, 3], [0, 0], [4, 5]], [[1, 1], [0, 0], [1, 1]],
+              [[2, 3], [7, 8], [4, 5]], [[9, 9], [9, 9], [9, 9]])
+    gain_part(work / "low", "n", freq, low_axes["band"], [[0, 6j], [0, 0], [0, 0]],
+              [[0, 2], [0, 0], [0, 0]], [[0, 6j], [0, 5j], [0, 0]], [[0, 2], [0, 1], [0, 0]])
+    last = tmp_path / "last.h5"
+    h5py.File(last, "w").close()
+    found = {"acquisition": ACQ, "transit": 1.0, "files": [str(last)]}
+
+    facts = nightly.write_kotekan_gains(work, "n", found, axes, "TAU_A")
+    alone = gainfile.read(work / gainfile.NAME.format(name="n"))
+    assert not alone["gain"][:3].any() and "low_channels" not in facts
+
+    facts = nightly.write_kotekan_gains(work, "n", found, axes, "TAU_A", low_axes)
+    both = gainfile.read(work / gainfile.NAME.format(name="n"))
+    assert np.array_equal(both["gain"][3:], alone["gain"][3:])
+    assert np.allclose(both["gain"][:3], [[0, 6j], [0, 5j], [0, 0]])
+    assert np.array_equal(both["weight"][:3], [[0, 2], [0, 1], [0, 0]])
+    # The fractions are the band's, as without the low band
+    assert facts["good_frac"] == pytest.approx(4 / 6) and facts["filled_frac"] == 1.0
+    assert facts["low_channels"] == 1 and facts["low_inputs"] == 1
+
+    with pytest.raises(RuntimeError, match="share a channel"):
+        nightly.write_kotekan_gains(work, "n", found, axes, "TAU_A",
+                                    {**low_axes, "band": np.array([2, 3, 4])})
+
+
+def test_a_night_keeps_its_gains_when_the_low_band_fails(tmp_path, monkeypatch):
+    cfg = config(tmp_path)
+    found = {"acquisition": ACQ, "transit": at("2026-12-02T09:00"), "files": ["f"],
+             "before": 3.55, "after": 3.55}
+    monkeypatch.setattr(nightly, "band_channels",
+                        lambda path, freq_range=None: {"band": np.arange(128), "ring": [1]})
+    monkeypatch.setattr(nightly, "run_blocks", lambda work, blocks, workers: None)
+    monkeypatch.setattr(nightly, "run_stage", lambda work, stage, threads: None)
+    seen = {}
+
+    def write_kotekan_gains(work, name, found, axes, source, low_axes=None):
+        seen["low_axes"] = low_axes
+        return {"good_frac": 0.5}
+
+    monkeypatch.setattr(nightly, "write_kotekan_gains", write_kotekan_gains)
+    monkeypatch.setattr(nightly, "publish",
+                        lambda work, product_dir, name, record: seen.update(record=record))
+    low = {"answer": RuntimeError("block 3 failed (1): no sample")}
+
+    def run_low_band(work, name, night, first_file, ncfg):
+        if isinstance(low["answer"], Exception):
+            raise low["answer"]
+        return low["answer"]
+
+    monkeypatch.setattr(nightly, "run_low_band", run_low_band)
+    record = nightly.run_night(cfg, found, "n")
+    assert record["status"] == "ok" and seen["low_axes"] is None
+    assert record["low_band"] == {"status": "failed", "reason": "block 3 failed (1): no sample"}
+
+    low["answer"] = {"band": np.arange(768)}
+    record = nightly.run_night(cfg, found, "n")
+    assert seen["low_axes"] is low["answer"]
+    assert record["low_band"]["status"] == "ok" and record["low_band"]["channels"] == 768
+
+    cfg["nightly"]["low_band"] = False
+    low["answer"] = AssertionError("not run")
+    assert nightly.run_night(cfg, found, "n")["low_band"] is None

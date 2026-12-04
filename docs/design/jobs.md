@@ -200,7 +200,7 @@ hosts.
 
 ``nightly.py`` runs on the calibration host (corrcal) in the pipeline's
 venv, from a unit chord-sysops installs.  A night does not fit in memory in
-one piece (about 0.26 GB a channel, 6145 channels), so it runs chord_pipeline's
+one piece (about 0.26 GB a channel, 6278 channels), so it runs chord_pipeline's
 tasks in frequency blocks, then one caput run for the band (the RFI mask and
 everything after the decomposition work across frequency on small arrays)
 and one for the ring map.  ``pipeline_tasks.py`` has the joints; the science
@@ -227,6 +227,30 @@ the files before it trusts them and falls back to its own decomposition,
 so the option is safe to set before every node runs the mask.  ``recompute``
 stays the default until the two are compared on a night kotekan recorded
 with the mask.
+
+The files span 150 to 1600 MHz since 2026-11-12; the calibration stopped at
+300 to 1500 until 2026-12-04.  At the top the sky ends at 1526 MHz: up to
+there the first eigenvalue on Tau A is 20 to 100 times the off-source one,
+and from 1526 to 1600 the two are equal (satellite downlinks; a block at
+1550 MHz gives no gain with either decomposition).  The band stops there,
+and those channels get gain 0, not an extrapolated gain: the interpolation
+would hold the last channel's phase across 74 MHz and put the satellites in
+the beams.  The
+bottom is a different array: below 300 MHz only rows G and H see the sky
+(kotekan's first eigenvector has all its power on them below 250 MHz), and
+kotekan's decomposition, which has every row, converges on no sample there.
+The pipeline's own does, with the other rows left out.  So the low band is
+the same stages run a second time (``run_low_band``, in ``low/``) on 150 to
+300 MHz with four settings changed (``stage_configs.low_band``; the README
+lists them), rather than a wider band with per-channel exceptions: one
+EigenCalibration cannot have two phase references or two thresholds, and
+FlagAmplitude's medians across the band would cut the low gains, which are
+ten times larger.  Its products stay apart (``low/``) because their phase
+reference is another input; only the file for kotekan joins the two, where
+a phase per channel does not matter.  It runs after the ring map and its
+failure is recorded, not raised: the low band is marginal (the calibrator's
+eigenvalue is 2.5 times the off-source one at 200 MHz, hence the threshold
+of 2 there) and must not cost the night its gains.
 
 The products go to ``<product_dir>/<acquisition>_<YYYYMMDD>/`` by a rename
 from ``.partial/``, with ``night.json`` as the record that the night is

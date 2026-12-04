@@ -6,6 +6,8 @@ The science parameters are those of chord_pipeline's nightly config
 
 from __future__ import annotations
 
+import json
+
 # Channels of the ring map: 50 clean ones across the band and 4 at the HI line
 RINGMAP_FREQS = [
     300.1953, 326.3672, 342.9688, 355.4688, 390.2344, 408.9844, 428.7109, 449.2188,
@@ -18,8 +20,26 @@ RINGMAP_FREQS = [
     1435.5469, 1457.0312, 1478.3203, 1499.8047,
 ]  # fmt: skip
 
-#: The calibrated band, MHz.  The files span more since 2026-11-12.
-FREQ_RANGE = (300.0, 1500.0)
+#: The band every row of dishes has, MHz.  The files go on to 1600 MHz, but
+#: the calibrator is not seen above 1526: the first eigenvalue is the same on
+#: and off the source there (satellite downlinks).  Those channels get no gain.
+FREQ_RANGE = (300.0, 1526.0)
+
+#: Below it the files have sky only from the rows of LOW_ROWS.  A second,
+#: smaller run of the same stages calibrates those rows there (`low_band`).
+LOW_FREQ_RANGE = (150.0, 299.9)
+LOW_ROWS = "GH"
+#: The calibrator is weak against the sky there: at 200 MHz its eigenvalue is
+#: about 2.5 times the off-source one, under the band's threshold of 3.
+LOW_DYN_RNG_THRESHOLD = 2.0
+
+#: EigenCalibration's phase reference of each polarisation (Y, X), and its
+#: threshold on the on-source to off-source eigenvalue
+PHASE_REF = "[64, 0]       # A01Y, A01X"
+DYN_RNG_THRESHOLD = 3.0
+#: FlagAmplitude keeps a channel with more than this fraction of the file's
+#: inputs good
+THRESHOLD_GOOD_FREQ = 0.70
 
 _HEAD = """\
 pipeline:
@@ -62,7 +82,7 @@ _BLOCK = """\
     - type: chord_pipeline.core.telescope.TelescopeFromData
       in: [tstream, inputmap]
       out: tel
-
+{telescope_params}
     - type: pipeline_tasks.SaveHeader
       in: tstream
       params:
@@ -149,7 +169,7 @@ _TELESCOPE = """\
       params:
         headers: 'header_*.pkl'
         channels: {channels}
-"""
+{telescope_config}"""
 
 _BAND = """\
     - type: pipeline_tasks.ConcatFreq
@@ -199,11 +219,11 @@ _BAND = """\
       params:
         source: {source}
         eigen_ref: 0
-        phase_ref: [64, 0]       # A01Y, A01X
+        phase_ref: {phase_ref}
         med_phase_ref: false
         neigen: 2
         window: 0.75
-        dyn_rng_threshold: 3.0
+        dyn_rng_threshold: {dyn_rng_threshold}
         max_hour_angle: {max_hour_angle}
 
     - type: chord_pipeline.analysis.calibration.TransitFit
@@ -239,7 +259,7 @@ _BAND = """\
         nsigma_outlier: 10.0
         nsigma_med_outlier: 10.0
         window_med_outlier: 24
-        threshold_good_freq: 0.70
+        threshold_good_freq: {threshold_good_freq}
         threshold_good_input: 0.80
         save: true
         output_name: gain_flagged_{name}.h5
@@ -327,21 +347,56 @@ _RINGMAP = """\
 """
 
 
+def low_band(labels: list[str], good: list[bool]) -> dict:
+    """What the runs of the low band take in place of the band's settings.
+
+    *labels* and *good* are the night's inputs and which of them are good
+    (the band's input map).  The inputs of the other rows are bad inputs of
+    the telescope, so the decomposition leaves them out; the phase reference
+    is the first good input of each polarisation; and FlagAmplitude's
+    threshold, a fraction of all the inputs, is scaled to those in use.
+    """
+    use = [i for i, (label, ok) in enumerate(zip(labels, good)) if ok and label[0] in LOW_ROWS]
+    ref = [next((i for i in use if labels[i].endswith(pol)), None) for pol in "YX"]
+    if None in ref:
+        raise ValueError(f"rows {LOW_ROWS} have no good input in a polarisation")
+    return {
+        "freq_range": LOW_FREQ_RANGE,
+        "bad_inputs": [label for i, label in enumerate(labels) if i not in use],
+        "phase_ref": f"[{ref[0]}, {ref[1]}]       # {labels[ref[0]]}, {labels[ref[1]]}",
+        "dyn_rng_threshold": LOW_DYN_RNG_THRESHOLD,
+        "threshold_good_freq": round(THRESHOLD_GOOD_FREQ * len(use) / len(labels), 4),
+    }
+
+
+def _bad_inputs(low: dict | None, indent: str) -> str:
+    """The telescope's `telescope_config` of the low band, as YAML lines."""
+    if low is None:
+        return ""
+    return (f"{indent}telescope_config:\n"
+            f"{indent}  bad_inputs: {json.dumps(list(low['bad_inputs']))}\n")
+
+
 def block_config(night: dict, block: int, start: int, stop: int, ringmap_channels: list[int],
-                 *, max_hour_angle: float = 20.0, file_min_baseline: float | None = None) -> str:
+                 *, max_hour_angle: float = 20.0, file_min_baseline: float | None = None,
+                 low: dict | None = None) -> str:
     """Config of the run of channels [start, stop) of the band.
 
     *night* holds `acquisition`, `night`, `source`, `source_window` and
     `data_root`; *ringmap_channels* are the ring map's channels in this
     block, counted from *start*.  With *file_min_baseline* the
     decomposition is kotekan's, from the files, which masked the baselines
-    shorter than that; without it the block makes its own.
+    shorter than that; without it the block makes its own.  With *low*
+    (`low_band`) the channels are those of the low band.
     """
     from_file = file_min_baseline is not None
+    freq_range = FREQ_RANGE if low is None else low["freq_range"]
+    params = _bad_inputs(low, "        ")
     text = _HEAD + _QUERY.format(**night) + _BLOCK.format(
         load_datasets="exclude_datasets: " + ("[]" if from_file else "[eval, evec, erms]"),
-        freq_lo=FREQ_RANGE[0], freq_hi=FREQ_RANGE[1], start=start, stop=stop,
+        freq_lo=freq_range[0], freq_hi=freq_range[1], start=start, stop=stop,
         block=block, save_inputmap="true" if block == 0 else "false",
+        telescope_params="      params:\n" + params if params else "",
     ) + _NEAR.format(source=night["source"], max_hour_angle=max_hour_angle)
     if from_file:
         text += _EIGEN_FILE.format(min_baseline=float(file_min_baseline), block=block)
@@ -352,14 +407,22 @@ def block_config(night: dict, block: int, start: int, stop: int, ringmap_channel
     return text
 
 
-def band_config(night: dict, name: str, *, max_hour_angle: float = 20.0) -> str:
-    """Config of the run that makes the RFI mask and the gains of the band."""
-    return _HEAD + _TELESCOPE.format(channels="null") + _BAND.format(
-        name=name, source=night["source"], max_hour_angle=max_hour_angle)
+def band_config(night: dict, name: str, *, max_hour_angle: float = 20.0,
+                low: dict | None = None) -> str:
+    """Config of the run that makes the RFI mask and the gains of the band,
+    or of the low band with *low* (`low_band`)."""
+    settings = low or {"phase_ref": PHASE_REF, "dyn_rng_threshold": DYN_RNG_THRESHOLD,
+                       "threshold_good_freq": THRESHOLD_GOOD_FREQ}
+    return _HEAD + _TELESCOPE.format(
+        channels="null", telescope_config=_bad_inputs(low, "        "),
+    ) + _BAND.format(
+        name=name, source=night["source"], max_hour_angle=max_hour_angle,
+        phase_ref=settings["phase_ref"], dyn_rng_threshold=settings["dyn_rng_threshold"],
+        threshold_good_freq=settings["threshold_good_freq"])
 
 
 def ringmap_config(name: str, channels: list[int]) -> str:
     """Config of the ring map run; *channels* are the ring map's in the band."""
     channels = list(channels)
-    return (_HEAD + _TELESCOPE.format(channels=channels)
+    return (_HEAD + _TELESCOPE.format(channels=channels, telescope_config="")
             + _RINGMAP.format(name=name, channels=channels))

@@ -6,7 +6,9 @@ Runs on the calibration host, in the pipeline's venv, from a timer.  A run
 takes the newest complete night that has no products yet, and does nothing
 when there is none, so the timer can tick often.  The night is run in
 frequency blocks (it does not fit in memory in one piece), then one run for
-the band and one for the ring map: see pipeline_tasks.py.  The products go
+the band and one for the ring map: see pipeline_tasks.py.  The low band,
+which only some rows of dishes have, is the blocks and the band's run a
+second time (run_low_band).  The products go
 to ``<product_dir>/<acquisition>_<YYYYMMDD>/``, complete or not at all, and
 ``night.json`` in there is the record that the night is done.
 
@@ -78,13 +80,21 @@ DEFAULTS = {
         # kotekan's real-time decomposition from the files when they have one
         # made with the pipeline's baseline mask, and recomputes when not
         "decomposition": "recompute",
+        # Also calibrate the rows that have sky below the band, there
+        # (stage_configs.LOW_FREQ_RANGE, LOW_ROWS).  A night whose low band
+        # fails still has the band's gains
+        "low_band": True,
     },
 }
 
 DECOMPOSITIONS = ("recompute", "file")
 
-PRODUCTS = ("rfimask_sens_mad_{name}.h5", "gain_flagged_{name}.h5", "gain_final_{name}.h5",
-            "gain_interp_{name}.h5", "ringmap_{name}.h5")
+#: The low band's runs and products, in the work and the product directory.
+LOW_DIR = "low"
+
+LOW_PRODUCTS = ("rfimask_sens_mad_{name}.h5", "gain_flagged_{name}.h5", "gain_final_{name}.h5",
+                "gain_interp_{name}.h5")
+PRODUCTS = LOW_PRODUCTS + ("ringmap_{name}.h5",)
 
 
 def load_config(path) -> dict:
@@ -189,8 +199,9 @@ def clean_work(cfg: dict, now: float, keep: str | None = None) -> None:
             shutil.rmtree(path)
 
 
-def band_channels(first_file: str) -> dict:
-    """The files' axes and the band's place in them, from the first file."""
+def band_channels(first_file: str, freq_range=None) -> dict:
+    """The files' axes and the band's place in them, from the first file.
+    *freq_range* names another band than `stage_configs.FREQ_RANGE`."""
     import h5py
     import numpy as np
 
@@ -202,7 +213,7 @@ def band_channels(first_file: str) -> dict:
         num_elements = int(fh.attrs.get("num_elements", len(labels)))
         key = gainfile.digital_gain_key(fh)
     centre = freq["centre"]
-    lo, hi = stage_configs.FREQ_RANGE
+    lo, hi = freq_range or stage_configs.FREQ_RANGE
     # As LoadCorrDataFiles selects its freq_range
     band = np.flatnonzero((centre >= lo) & (centre <= hi))
     if band.size == 0:
@@ -332,10 +343,11 @@ def run_blocks(work: Path, blocks: list[int], workers: int) -> None:
     log.info("blocks: %.0f s", time.time() - t0)
 
 
-def write_kotekan_gains(work: Path, name: str, found: dict, axes: dict, source: str) -> dict:
-    """The night's gains in kotekan's frame: ``gain_final`` where it has a
-    gain, ``gain_interp`` in the channels it does not; returns facts about
-    them.  ``good_frac`` counts the measured gains only."""
+def frame_gains(work: Path, name: str, axes: dict):
+    """The gains of the runs in *work* on the files' axes: ``gain_final``
+    where it has a gain, ``gain_interp`` in the channels it does not.
+    Returns the gains, their weights and the weights of the measured gains
+    alone; all are 0 outside the band of *axes*."""
     import h5py
     import numpy as np
 
@@ -362,6 +374,27 @@ def write_kotekan_gains(work: Path, name: str, found: dict, axes: dict, source: 
     _, measured_weight = gainfile.to_kotekan_frame(gain, weight, *frame)
     filled_gain, filled_weight = gainfile.fill(gain, weight, interp_gain, interp_weight)
     k_gain, k_weight = gainfile.to_kotekan_frame(filled_gain, filled_weight, *frame)
+    return k_gain, k_weight, measured_weight
+
+
+def write_kotekan_gains(work: Path, name: str, found: dict, axes: dict, source: str,
+                        low_axes: dict | None = None) -> dict:
+    """The night's gains in kotekan's frame (`frame_gains`), with the low
+    band's when *low_axes* names its place in the files; returns facts about
+    them.  ``good_frac`` counts the measured gains of the band only."""
+    import h5py
+    import numpy as np
+
+    k_gain, k_weight, measured_weight = frame_gains(work, name, axes)
+    low_facts = {}
+    if low_axes is not None:
+        if np.intersect1d(axes["band"], low_axes["band"]).size:
+            raise RuntimeError("the low band and the band share a channel")
+        low_gain, low_weight, low_measured = frame_gains(work / LOW_DIR, name, low_axes)
+        k_gain, k_weight = k_gain + low_gain, k_weight + low_weight
+        low_solved = low_measured[low_axes["band"]] > 0
+        low_facts = {"low_channels": int(np.any(low_solved, axis=1).sum()),
+                     "low_inputs": int(np.any(low_solved, axis=0).sum())}
     labels = [""] * axes["num_elements"]
     for index, label in zip(axes["input_list"], axes["labels"]):
         labels[int(index)] = label
@@ -387,7 +420,7 @@ def write_kotekan_gains(work: Path, name: str, found: dict, axes: dict, source: 
             "n_elements": int(axes["num_elements"]),
             "n_channels": int(np.any(solved, axis=1).sum()),
             "digital_gain_key": axes["digital_gain_key"],
-            "digital_gain_changed_in_window": bool(changed)}
+            "digital_gain_changed_in_window": bool(changed), **low_facts}
 
 
 def publish(work: Path, product_dir: Path, name: str, record: dict) -> None:
@@ -402,6 +435,16 @@ def publish(work: Path, product_dir: Path, name: str, record: dict) -> None:
     shutil.copy2(work / "inputmap.h5", partial / f"inputmap_{name}.h5")
     for path in sorted(work.glob("*.log")) + sorted(work.glob("*.yaml")):
         shutil.copy2(path, partial / "logs")
+    low = work / LOW_DIR
+    if (record.get("low_band") or {}).get("status") == "ok":
+        (partial / LOW_DIR).mkdir()
+        for pattern in LOW_PRODUCTS:
+            shutil.copy2(low / pattern.format(name=name), partial / LOW_DIR)
+    if low.is_dir():
+        # Also of a low band that failed
+        (partial / "logs" / LOW_DIR).mkdir()
+        for path in sorted(low.glob("*.log")) + sorted(low.glob("*.yaml")):
+            shutil.copy2(path, partial / "logs" / LOW_DIR)
     write_json_atomic(partial / NIGHT_NAME, record)
     final = product_dir / name
     if final.exists():
@@ -415,6 +458,46 @@ def newest_transit(product_dir: Path) -> float:
         return float(json.loads((product_dir / STATE_NAME).read_text())["transit_time"])
     except (OSError, ValueError, KeyError, TypeError):
         return 0.0
+
+
+def run_low_band(work: Path, name: str, night: dict, first_file: str, ncfg: dict) -> dict:
+    """Calibrate the low band (`stage_configs.low_band`): the blocks and the
+    band run again for its channels, in ``low/`` of the work directory.
+    Returns its axes.
+
+    The decomposition is always the pipeline's: kotekan's has every row in
+    it and does not converge there.  Runs after the band, whose input map
+    names the night's good inputs.
+    """
+    import h5py
+
+    with h5py.File(work / "inputmap.h5", "r") as fh:
+        labels = [label.decode() for label in fh["index_map/input"]["correlator_input"]]
+        good = [bool(flag) for flag in fh["good"][:]]
+    low = stage_configs.low_band(labels, good)
+    axes = band_channels(first_file, low["freq_range"])
+    low_work = work / LOW_DIR
+    low_work.mkdir(exist_ok=True)
+    nband, size = int(axes["band"].size), int(ncfg["block_channels"])
+    blocks = []
+    for block, start in enumerate(range(0, nband, size)):
+        (low_work / f"block_{block:04d}.yaml").write_text(stage_configs.block_config(
+            night, block, start, min(start + size, nband), [],
+            max_hour_angle=ncfg["max_hour_angle"], low=low))
+        blocks.append(block)
+    (low_work / "band.yaml").write_text(stage_configs.band_config(
+        night, name, max_hour_angle=ncfg["max_hour_angle"], low=low))
+    log.info("%s: low band, %d channels in %d blocks, %d inputs", name, nband, len(blocks),
+             len(labels) - len(low["bad_inputs"]))
+
+    run_blocks(low_work, blocks, int(ncfg["workers"]))
+    run_stage(low_work, "band", int(ncfg["workers"]))
+    # FlagAmplitude ends the run without gains when too few channels are good
+    missing = [p.format(name=name) for p in LOW_PRODUCTS
+               if not (low_work / p.format(name=name)).exists()]
+    if missing:
+        raise RuntimeError(f"the low band's run did not make {missing[0]}")
+    return axes
 
 
 def run_night(cfg: dict, found: dict, name: str) -> dict:
@@ -462,14 +545,27 @@ def run_night(cfg: dict, found: dict, name: str) -> dict:
     run_blocks(work, blocks, int(ncfg["workers"]))
     run_stage(work, "band", int(ncfg["workers"]))
     run_stage(work, "ringmap", int(ncfg["workers"]))
-    facts = write_kotekan_gains(work, name, found, axes, cfg["source"])
+
+    low_axes, low_record = None, None
+    if ncfg["low_band"]:
+        t_low = time.time()
+        try:
+            low_axes = run_low_band(work, name, night, found["files"][0], ncfg)
+            low_record = {"status": "ok", "channels": int(low_axes["band"].size),
+                          "seconds": time.time() - t_low}
+        except (RuntimeError, ValueError) as exc:
+            # The band's gains do not wait for the low band's
+            log.warning("%s: no gains for the low band: %s", name, exc)
+            low_record = {"status": "failed", "reason": str(exc)[:300]}
+    facts = write_kotekan_gains(work, name, found, axes, cfg["source"], low_axes)
 
     record = {"name": name, "status": "ok", "acquisition": found["acquisition"],
               "night": night["night"], "source": cfg["source"],
               "transit_time": float(found["transit"]),
               "hours_before": found["before"], "hours_after": found["after"],
               "files": len(found["files"]), "channels": nband, "blocks": len(blocks),
-              "decomposition": decomposition, "seconds": time.time() - t0, "finished": time.time(), **facts}
+              "decomposition": decomposition, "low_band": low_record,
+              "seconds": time.time() - t0, "finished": time.time(), **facts}
     publish(work, Path(cfg["product_dir"]), name, record)
     shutil.rmtree(work)
     return record

@@ -28,8 +28,15 @@ of it, from one acquisition. A run does these steps:
    memory in one piece.
 3. Run the band stage: RFI mask, gains, flagging, interpolation.
 4. Run the ring map stage on the 54 ring-map channels.
-5. Write the gains in kotekan's frame (`gain_kotekan_<name>.h5`).
-6. Copy the products to `<product_dir>/<acquisition>_<YYYYMMDD>/`.
+5. Run steps 2 and 3 again for the low band (see below).
+6. Write the gains of the two bands in kotekan's frame
+   (`gain_kotekan_<name>.h5`).
+7. Copy the products to `<product_dir>/<acquisition>_<YYYYMMDD>/`.
+
+Steps 2 to 4 are for the band that every row of dishes has, 300 to 1526 MHz.
+From 1526 to 1600 MHz the files have no sky: the largest eigenvalue is the
+same on the calibrator and off it (satellite downlinks, 2026-12-04). These
+channels have no gain.
 
 The products of a night are these files. `<name>` is
 `<acquisition>_<YYYYMMDD>`.
@@ -41,10 +48,11 @@ The products of a night are these files. `<name>` is
 | `gain_final_<name>.h5` | the same, with the HI absorption channels interpolated |
 | `gain_interp_<name>.h5` | gains in every channel (interpolated across masked channels) |
 | `ringmap_<name>.h5` | ring map of 54 channels |
-| `gain_kotekan_<name>.h5` | the gains for the relay, in kotekan's frame: `gain_final`, and `gain_interp` in the channels where it has no gain |
+| `gain_kotekan_<name>.h5` | the gains for the relay, in kotekan's frame: `gain_final`, and `gain_interp` in the channels where it has no gain; the two bands |
 | `inputmap_<name>.h5` | the inputs and their flags |
+| `low/` | the RFI mask and the three gain files of the low band, with the same names |
 | `night.json` | the record of the run; its presence means the night is done |
-| `logs/` | the caput configurations and logs of the stages |
+| `logs/` | the caput configurations and logs of the stages (`logs/low/`: of the low band) |
 
 The directory is built in `<product_dir>/.partial/` and renamed, so a reader
 sees a complete night or no night. `<product_dir>/run.json` is the record of
@@ -73,6 +81,35 @@ configuration: change them there first). The eigendecomposition is made only
 within 20 degrees of hour angle, because EigenCalibration reads nothing
 beyond that. On a test of 64 channels the RFI mask, the gains and the ring
 map are bit-identical to those of the unchanged pipeline (2026-12-03).
+
+### The low band
+
+The files have 150 to 1600 MHz. Below 300 MHz only rows G and H of the array
+have sky. The low band, 150 to 300 MHz, is thus calibrated in a second,
+smaller run of the same stages, in `low/` of the work directory. These
+settings are different from those of the band (`stage_configs.low_band`):
+
+- The inputs of the other rows are bad inputs of the telescope. The
+  decomposition and the gains have only the good inputs of rows G and H.
+- The pipeline makes the decomposition, also with `decomposition: file`.
+  kotekan's decomposition has all the rows and does not converge below
+  300 MHz.
+- The phase reference is the first good input of rows G and H in each
+  polarisation, not A01. The low band's gains are thus not continuous in
+  phase with the band's gains. A beam needs only the phases between the
+  inputs of one channel, which are correct.
+- EigenCalibration's `dyn_rng_threshold` is 2, not 3. The calibrator is weak
+  against the sky at these frequencies: at 200 MHz its eigenvalue is 2.5
+  times the off-source eigenvalue. With 3, 5 of 64 channels at 200 MHz have
+  gains; with 2, 38 of 64, and the phase noise between channels is 1.4
+  degrees (2026-12-04).
+- FlagAmplitude's `threshold_good_freq` is a fraction of all the inputs of
+  the file. It is made smaller in proportion to the inputs in use.
+
+If the low band fails, the night is not stopped: the band's gains are
+published without it, and `night.json` gives the reason in `low_band`.
+`nightly.low_band: false` stops the low band's run. `good_frac` and
+`filled_frac` are fractions of the band only, as before.
 
 ### The decomposition in the files
 
@@ -143,7 +180,8 @@ order of the files. The gains multiply the visibilities:
 `V_cal[i, j] = g[i] * conj(g[j]) * V[i, j]`.
 
 A gain of 0 with weight 0 means "no solution": a masked channel, a bad input,
-or a channel outside the calibrated band (300 to 1500 MHz).
+a channel above 1526 MHz, or, below 300 MHz, an input that is not in rows G
+and H.
 
 ## Tests
 
