@@ -31,6 +31,13 @@ LIVE_MAX_AGE_S = 3 * LIVE_READ_MAINTENANCE_S
 #: A list longer than this is summarised by its length.
 _SHORT_LIST = 4
 
+#: A field whose text is longer than this is summarised by what it is.
+_SHORT_FIELD = 80
+
+#: A block whose JSON is longer than this is shown only as its summary:
+#: not in a tooltip, and not in an edit box (the gains block is 15 MB).
+FULL_MAX = 2000
+
 # A cell's state -> its tag's tone: the panel's cells (live, differs,
 # absent, unread, extra) and a node's config and updatable states.
 TONES = {"live": "ok", "differs": "warn", "absent": "warn", "unread": "off", "extra": "info",
@@ -66,7 +73,8 @@ class Row:
     endpoint: str
     switch: bool
     owner: str | None              # the job that pushes it, if any
-    values: list[tuple[str, str, list[str]]]  # (summary, full JSON, nodes), most nodes first
+    # (summary, full JSON or None when over FULL_MAX, nodes), most nodes first
+    values: list[tuple[str, str | None, list[str]]]
     overrides: list[str]           # nodes whose stored value stands over the library's
     rendered_on: int               # how many nodes render it
     cells: list[Cell]
@@ -89,21 +97,28 @@ def switch_values(block: dict, on: bool) -> dict:
 
 def summarize(values: dict) -> str:
     """One short line for a block: a switch as on/off, any other field as
-    ``key: value`` with a long list as its length."""
+    ``key: value``, with a long value as what it is (a list's length, an
+    encoded array's type and shape, a dict's field count)."""
     if is_switch(values):
         word = "on" if values["enabled"] else "off"
         at = values.get("valid_at_time_ns", 0)
         return word if not at else f"{word}, valid_at_time_ns {at}"
-    parts = []
-    for key, value in values.items():
-        if isinstance(value, list) and len(value) > _SHORT_LIST:
-            text = f"[{len(value)} items]"
-        elif isinstance(value, str):
-            text = value
-        else:
-            text = json.dumps(value)
-        parts.append(f"{key}: {text}")
-    return ", ".join(parts)
+    return ", ".join(f"{key}: {_field(value)}" for key, value in values.items())
+
+
+def _field(value) -> str:
+    if isinstance(value, list) and len(value) > _SHORT_LIST:
+        return f"[{len(value)} items]"
+    text = value if isinstance(value, str) else json.dumps(value)
+    if len(text) <= _SHORT_FIELD:
+        return text
+    if isinstance(value, list):
+        return f"[{len(value)} items]"
+    if isinstance(value, dict):
+        if isinstance(value.get("shape"), list) and "dtype" in value:
+            return f"{value['dtype']} {' × '.join(str(n) for n in value['shape'])}"
+        return f"{{{len(value)} fields}}"
+    return text[:_SHORT_FIELD] + "…"
 
 
 def desired_blocks(node) -> dict[str, dict]:
@@ -144,7 +159,9 @@ def _unread_why(node, now: float) -> str:
 
 
 def _compact(values) -> str:
-    return json.dumps(values, separators=(",", ": "))
+    """A block as JSON, or as its summary when that is too long to show."""
+    text = json.dumps(values, separators=(",", ": "))
+    return text if len(text) <= FULL_MAX else summarize(values)
 
 
 def _cell(node, endpoint: str, desired: dict | None,
@@ -212,7 +229,8 @@ def fleet_rows(nodes, owners: dict[str, str], now: float | None = None) -> list[
             cell = _cell(node, endpoint, value, live[node.key], now)
             if cell is not None:
                 cells.append(cell)
-        values = [(summarize(texts[key]), _compact(texts[key]), names)
+        values = [(summarize(texts[key]),
+                   _compact(texts[key]) if len(key) <= FULL_MAX else None, names)
                   for key, names in sorted(groups.items(), key=lambda kv: -len(kv[1]))]
         rows.append(Row(
             endpoint=endpoint,

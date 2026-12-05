@@ -97,6 +97,13 @@ class TestBlocks:
         assert summarize(BAD) == "bad_inputs: [5 items], update_id: bffs-1"
         assert summarize({"bad_inputs": [1, 2], "start_time": 1.5}) == "bad_inputs: [1, 2], start_time: 1.5"
 
+    def test_long_values_are_summarised_by_what_they_are(self):
+        array = {"data": "A" * 5000, "dtype": "complex64", "encoding": "base64", "shape": [7424, 128]}
+        assert summarize({"gain": array, "update_id": "cal-1"}) == "gain: complex64 7424 × 128, update_id: cal-1"
+        assert summarize({"table": [{"name": "x" * 100}]}) == "table: [1 items]"
+        assert summarize({"blob": {"a": "x" * 100, "b": 1}}) == "blob: {2 fields}"
+        assert summarize({"note": "x" * 100}) == "note: " + "x" * 80 + "…"
+
     def test_desired_merges_the_override_over_the_rendered_block(self, registry):
         cx2 = registry.get_node("cx/cx2")
         blocks = desired_blocks(cx2)
@@ -127,6 +134,18 @@ class TestRows:
         bad = _row(fleet_rows(list(registry.nodes.values()), OWNERS), "updatable_config/bad_inputs")
         assert len(bad.values) == 1 and bad.values[0][2] == ["cx1", "cx2"]
         assert bad.overrides == ["cx1", "cx2"]
+
+    def test_long_value_is_shown_only_as_its_summary(self, registry):
+        cx1 = registry.get_node("cx/cx1")
+        cx1.updatable_config = {"updatable_config/bad_inputs": {"bad_inputs": list(range(2000))}}
+        cx1.status, cx1.live_read_at = NodeStatus.STARTED, time.time()
+        cx1.live_updatable = {"extra": {"data": "A" * 5000}}
+        rows = fleet_rows([cx1], OWNERS)
+        summary, full, _ = _row(rows, "updatable_config/bad_inputs").values[0]
+        assert summary == "bad_inputs: [2000 items], update_id: initial" and full is None
+        assert _row(rows, "fringestop_enabled").values[0][1] == '{"enabled": false,"valid_at_time_ns": 0}'
+        note = _row(rows, "extra").cells[0].note
+        assert note.startswith("cx1 runs data: AAAA") and len(note) < 200
 
     def test_live_states(self, registry):
         now = time.time()
@@ -425,6 +444,18 @@ class TestPanel:
         page = client.get("/nodes").data.decode()
         assert 'id="updatable-table"' in page and "/partials/updatable" in page
         assert 'id="updatable-flash"' in page
+
+    def test_a_long_block_is_never_sent_whole(self, client, app):
+        login(client)
+        node = app.config["registry"].get_node("cx/cx1")
+        node.updatable_config = {"rfi_second_stage_thresholds": {"thresholds": [{"data": "QUJD" * 2000}]}}
+        panel = client.get("/partials/updatable").get_data(as_text=True)
+        page = client.get("/nodes/edit/cx/cx1").get_data(as_text=True)
+        for body in (panel, page):
+            assert "QUJDQUJD" not in body and "thresholds: [1 items]" in body
+        # no text field for it on the node page; the short blocks keep theirs
+        assert 'value="rfi_second_stage_thresholds"' not in page
+        assert 'value="fringestop_enabled"' in page
 
     def test_the_set_controls(self, client, app):
         login(client)

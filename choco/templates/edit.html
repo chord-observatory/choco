@@ -84,7 +84,7 @@
             onclick="return confirm('Start the selected file on {{ node_key }} as a one-off?\n\nNothing is saved. The node must be in maintenance and idle, and lifting maintenance later reverts it to its desired config.')">Start</button>
 </form>
 
-{% if updatable_json %}
+{% if updatable_json or updatable_long %}
 <h3>Updatable config</h3>
 {% for endpoint, json_str in updatable_json.items() %}
 <form method="post" class="action-row">
@@ -96,6 +96,12 @@
     <button type="submit" class="secondary outline btn-inline"
             title="Push these values to /{{ endpoint }} on {{ node_key }} without a restart">Update</button>
 </form>
+{% endfor %}
+{% for endpoint, summary in updatable_long.items() %}
+<div class="action-row">
+    <strong class="action-label">/{{ endpoint }}</strong>
+    <span class="mono muted" title="Too long to edit here">{{ summary }}</span>
+</div>
 {% endfor %}
 {% endif %}
 

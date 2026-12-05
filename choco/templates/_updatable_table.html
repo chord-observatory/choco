@@ -25,7 +25,7 @@
             <td class="stack-full" data-label="desired">
                 {%- for summary, full, names in row.values %}
                 {%- if not loop.first %}<br>{% endif %}
-                <span class="mono" title="{{ full }}">{{ summary }}</span>
+                <span class="mono" title="{{ full or summary }}">{{ summary }}</span>
                 {%- if row.values | length > 1 %} <small class="muted">{% if loop.first and names | length > 3 %}{{ names | length }} nodes{% else %}{{ names | join(' ') }}{% endif %}</small>{% endif %}
                 {%- else %}<span class="muted">—</span>
                 {%- endfor -%}
@@ -62,7 +62,7 @@
                     <form hx-post="{{ url }}" hx-target="#updatable-table" hx-swap="morph:innerHTML">
                         <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                         <label><code>/{{ row.endpoint }}</code>
-                            <textarea name="values" rows="4" spellcheck="false">{{ row.values[0][1] if row.values else '{}' }}</textarea>
+                            <textarea name="values" rows="4" spellcheck="false">{{ (row.values[0][1] if row.values) or '{}' }}</textarea>
                         </label>
                         <small class="muted">A JSON object. Queued as the override of every node that has the endpoint and whose block takes these fields; the sync loop pushes it (not in maintenance).</small>
                         <button type="submit" class="write-control btn-inline">Queue</button>

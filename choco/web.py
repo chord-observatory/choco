@@ -50,7 +50,7 @@ from .pipeline_svg import PIPELINE_LAYOUTS, render_dot_svg, sanitize_pipeline_sv
 from .state import Mode, NodeStatus, find_updatable_blocks, fits_block, validate_nodes_payload
 from .sync import ChangeItem, ChangeType
 from . import beam, tracking, trigger
-from .updatable import endpoint_block, fleet_rows, node_states, switch_values
+from .updatable import FULL_MAX, endpoint_block, fleet_rows, node_states, summarize as summarize_block, switch_values
 
 logger = logging.getLogger(__name__)
 
@@ -395,13 +395,17 @@ def node_edit(node_key):
     # kotekan config means the UI still shows fields when a node is down
     # or when a newly added updatable block hasn't been pushed yet.
     # Pre-serialize to compact JSON strings so Jinja2 auto-escaping
-    # safely handles quotes inside HTML attributes.
+    # safely handles quotes inside HTML attributes.  A block too long for
+    # a text field (the gains) shows as its summary, without the form.
     desired = node.desired_config
     updatable_blocks = find_updatable_blocks(desired) if desired else {}
-    updatable_json = {
-        endpoint: json.dumps(values, separators=(",", ": "))
-        for endpoint, values in updatable_blocks.items()
-    }
+    updatable_json, updatable_long = {}, {}
+    for endpoint, values in updatable_blocks.items():
+        text = json.dumps(values, separators=(",", ": "))
+        if len(text) <= FULL_MAX:
+            updatable_json[endpoint] = text
+        else:
+            updatable_long[endpoint] = summarize_block(values)
 
     # Other nodes rendering the same file: a save here is a save for
     # them too, which the page says beside the file name.
@@ -413,6 +417,7 @@ def node_edit(node_key):
         node=node,
         node_key=node_key,
         updatable_json=updatable_json,
+        updatable_long=updatable_long,
         shared_with=shared_with,
         config_files=registry.config_files(),
         nlines=_journal_lines_arg(),
