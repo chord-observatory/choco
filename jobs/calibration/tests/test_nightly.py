@@ -380,6 +380,12 @@ def test_publish_is_all_or_nothing(tmp_path):
     nightly.publish(work, products, "n", {"name": "n", "low_band": {"status": "ok"}})
     assert sorted(p.name for p in (products / "n" / "low").iterdir()) == sorted(low_names)
 
+    # A night without a ring map
+    (work / "ringmap_n.h5").unlink()
+    nightly.publish(work, products, "n", {"name": "n", "ringmap": {"status": "failed"}})
+    assert (products / "n" / "gain_kotekan_n.h5").exists()
+    assert not (products / "n" / "ringmap_n.h5").exists()
+
 
 def gain_part(work, name, freq, channels, gain, weight, interp, interp_weight):
     """The files frame_gains reads of one band: *channels* of *freq*."""
@@ -469,4 +475,35 @@ def test_a_night_keeps_its_gains_when_the_low_band_fails(tmp_path, monkeypatch):
 
     cfg["nightly"]["low_band"] = False
     low["answer"] = AssertionError("not run")
-    assert nightly.run_night(cfg, found, "n")["low_band"] is None
+    record = nightly.run_night(cfg, found, "n")
+    assert record["low_band"] is None and record["ringmap"] == {"status": "ok"}
+
+
+def test_a_night_keeps_its_gains_when_the_ring_map_fails(tmp_path, monkeypatch):
+    cfg = config(tmp_path)
+    cfg["nightly"]["low_band"] = False
+    found = {"acquisition": ACQ, "transit": at("2026-12-02T09:00"), "files": ["f"],
+             "before": 3.55, "after": 3.55}
+    monkeypatch.setattr(nightly, "band_channels",
+                        lambda path, freq_range=None: {"band": np.arange(128), "ring": [1]})
+    monkeypatch.setattr(nightly, "run_blocks", lambda work, blocks, workers: None)
+    fail = {"ringmap": RuntimeError("ringmap failed (1): MemoryError")}
+
+    def run_stage(work, stage, threads):
+        if stage in fail:
+            raise fail[stage]
+
+    monkeypatch.setattr(nightly, "run_stage", run_stage)
+    monkeypatch.setattr(nightly, "write_kotekan_gains",
+                        lambda work, name, found, axes, source, low_axes=None: {})
+    seen = {}
+    monkeypatch.setattr(nightly, "publish",
+                        lambda work, product_dir, name, record: seen.update(record=record))
+    record = nightly.run_night(cfg, found, "n")
+    assert record["status"] == "ok" and seen["record"] is record
+    assert record["ringmap"] == {"status": "failed", "reason": "ringmap failed (1): MemoryError"}
+
+    # The band stage is not optional
+    fail["band"] = RuntimeError("band failed (1)")
+    with pytest.raises(RuntimeError, match="band failed"):
+        nightly.run_night(cfg, found, "n")

@@ -27,7 +27,9 @@ of it, from one acquisition. A run does these steps:
    load, system sensitivity, eigendecomposition. A full night does not fit in
    memory in one piece.
 3. Run the band stage: RFI mask, gains, flagging, interpolation.
-4. Run the ring map stage on the 54 ring-map channels.
+4. Run the ring map stage on the 54 ring-map channels. If it fails, the
+   night is not stopped: the gains are published without the ring map, and
+   `night.json` gives the reason in `ringmap`.
 5. Run steps 2 and 3 again for the low band (see below).
 6. Write the gains of the two bands in kotekan's frame
    (`gain_kotekan_<name>.h5`).

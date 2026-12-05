@@ -94,7 +94,8 @@ LOW_DIR = "low"
 
 LOW_PRODUCTS = ("rfimask_sens_mad_{name}.h5", "gain_flagged_{name}.h5", "gain_final_{name}.h5",
                 "gain_interp_{name}.h5")
-PRODUCTS = LOW_PRODUCTS + ("ringmap_{name}.h5",)
+RINGMAP = "ringmap_{name}.h5"
+PRODUCTS = LOW_PRODUCTS + (RINGMAP,)
 
 
 def load_config(path) -> dict:
@@ -431,6 +432,8 @@ def publish(work: Path, product_dir: Path, name: str, record: dict) -> None:
         shutil.rmtree(partial)
     (partial / "logs").mkdir(parents=True)
     for pattern in PRODUCTS + (gainfile.NAME,):
+        if pattern == RINGMAP and (record.get("ringmap") or {}).get("status") == "failed":
+            continue
         shutil.copy2(work / pattern.format(name=name), partial)
     shutil.copy2(work / "inputmap.h5", partial / f"inputmap_{name}.h5")
     for path in sorted(work.glob("*.log")) + sorted(work.glob("*.yaml")):
@@ -544,7 +547,13 @@ def run_night(cfg: dict, found: dict, name: str) -> dict:
 
     run_blocks(work, blocks, int(ncfg["workers"]))
     run_stage(work, "band", int(ncfg["workers"]))
-    run_stage(work, "ringmap", int(ncfg["workers"]))
+    try:
+        run_stage(work, "ringmap", int(ncfg["workers"]))
+        ringmap = {"status": "ok"}
+    except RuntimeError as exc:
+        # The gains do not wait for the ring map
+        log.warning("%s: no ring map: %s", name, exc)
+        ringmap = {"status": "failed", "reason": str(exc)[:300]}
 
     low_axes, low_record = None, None
     if ncfg["low_band"]:
@@ -564,7 +573,7 @@ def run_night(cfg: dict, found: dict, name: str) -> dict:
               "transit_time": float(found["transit"]),
               "hours_before": found["before"], "hours_after": found["after"],
               "files": len(found["files"]), "channels": nband, "blocks": len(blocks),
-              "decomposition": decomposition, "low_band": low_record,
+              "decomposition": decomposition, "ringmap": ringmap, "low_band": low_record,
               "seconds": time.time() - t0, "finished": time.time(), **facts}
     publish(work, Path(cfg["product_dir"]), name, record)
     shutil.rmtree(work)
