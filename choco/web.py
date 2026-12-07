@@ -3606,7 +3606,7 @@ def _beam_candidates(stage: dict | None) -> dict:
 def _beam_events_context() -> dict:
     _node, stage = beam.find_search(_registry().nodes.values())
     return {"candidates": _beam_candidates(stage),
-            "triggers": beam.read_triggers(_trigger_log().path, BEAM_EVENTS),
+            "triggers": list(reversed(_trigger_log().recent))[:BEAM_EVENTS],
             "hms": lambda ts: time.strftime("%H:%M:%S", time.gmtime(ts)) if ts else "?",
             "now_ts": time.time()}
 

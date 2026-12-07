@@ -10,8 +10,9 @@ first row.  A reader that asks more often than the image is long
 therefore sees every row once: rows are numbered by their sequence
 number and the browser asks for the rows after the last one it drew.
 
-The events are two files: the search's candidate file and choco's own
-record of the baseband dump triggers it relayed.
+The events are the search's candidate file, read here, and choco's own
+record of the baseband dump triggers it relayed, which ``trigger.TriggerLog``
+keeps in brief in memory.
 """
 
 from __future__ import annotations
@@ -21,7 +22,6 @@ import json
 import os
 import threading
 import time
-from datetime import datetime
 
 from .acqtree import COARSE_CHANNEL_MHZ
 
@@ -42,7 +42,6 @@ MAX_FRAME_BYTES = 1 << 22
 #: its end: about half an hour of lines at the 2026-11 rate.
 EVENTS_TTL_S = 4.0
 CANDIDATE_TAIL_BYTES = 1 << 20
-TRIGGER_TAIL_BYTES = 1 << 18
 
 #: The waterfall value of a bin with nothing in use.
 NO_DATA = 0x80
@@ -223,35 +222,6 @@ def read_candidates(path, limit: int) -> dict:
             "dump": dump if isinstance(dump, int) and not isinstance(dump, bool) else None,
         })
     return {"events": events, "clock": clock}
-
-
-def read_triggers(path, limit: int) -> list[dict]:
-    """The newest lines of choco's baseband trigger record
-    (``trigger.TriggerLog``), newest first.  ``dumps`` counts the nodes
-    that answered with files, of the ``asked`` it went to."""
-    try:
-        records = _tail_records(path, TRIGGER_TAIL_BYTES)
-    except OSError:
-        return []
-    out = []
-    for rec in reversed(records[-limit:]):
-        try:
-            unix = datetime.fromisoformat(rec.get("time")).timestamp()
-        except (TypeError, ValueError):
-            unix = None
-        request, nodes = rec.get("request"), rec.get("nodes")
-        event_id = rec.get("event_id")
-        out.append({
-            "unix": unix,
-            "sender": rec.get("sender") if isinstance(rec.get("sender"), str) else None,
-            "event_id": event_id if isinstance(event_id, int) else None,
-            "result": rec.get("result") if isinstance(rec.get("result"), str) else "?",
-            "dm": _number(request.get("dm")) if isinstance(request, dict) else None,
-            "dumps": (sum(1 for reply in nodes.values() if reply)
-                      if isinstance(nodes, dict) else None),
-            "asked": len(nodes) if isinstance(nodes, dict) else None,
-        })
-    return out
 
 
 class EventsCache:

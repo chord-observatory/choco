@@ -540,7 +540,7 @@ DUMP_ARRIVING_S = 180.0
 def join_triggers(root: dict, forwards: dict, now: float) -> list[dict]:
     """The triggered dumps' rows: each ``baseband_raw_<event_id>``
     directory the scan listed, with the forwarded trigger of that event
-    (``trigger.forward_summary``) when choco sent it, and a row for each
+    (``trigger.summarize``) when choco sent it, and a row for each
     forwarded trigger whose nodes named files that have no directory.
     ``state`` compares the files here with the ``expected`` the nodes
     named: ``complete``, ``arriving`` (the newest file is younger than

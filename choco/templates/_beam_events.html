@@ -44,7 +44,7 @@
                 <td class="num">{{ t.event_id if t.event_id is not none else "" }}</td>
                 <td class="num">{{ "%.1f" | format(t.dm) if t.dm is not none else "" }}</td>
                 <td{% if t.result != "forwarded" %} class="beam-refused"{% endif %}>{{ t.result }}</td>
-                <td class="num">{% if t.asked is not none %}{{ t.dumps }} / {{ t.asked }}{% endif %}</td>
+                <td class="num">{% if t.asked is not none %}{{ t.answered }} / {{ t.asked }}{% endif %}</td>
             </tr>
             {% endfor %}
             </tbody>

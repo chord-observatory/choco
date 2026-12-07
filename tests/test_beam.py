@@ -159,26 +159,6 @@ def test_events_cache_keeps_the_clock_through_an_unreadable_file(monkeypatch):
     assert got["events"] == [] and "stale" in got["error"] and got["clock"] == (1.0, 1000)
 
 
-def test_read_triggers_newest_first(tmp_path):
-    path = tmp_path / "baseband_triggers.jsonl"
-    records = [
-        {"time": "2026-11-27T17:07:40.094+00:00", "result": "forwarded", "sender": "chime",
-         "event_id": 10103, "request": {"dm": 242.4},
-         "nodes": {"cx/cx19": {}, "cx/cx47": {"1003": {"file_name": "x.h5"}}, "cx/cx51": None}},
-        {"time": "2026-11-27T17:09:00.000+00:00", "result": "duplicate", "sender": "chime",
-         "event_id": 10103},
-        {"time": "bad", "result": "malformed", "sender": "chime", "error": "body too large"},
-    ]
-    path.write_text("".join(json.dumps(r) + "\n" for r in records))
-    got = beam.read_triggers(path, 10)
-    assert [t["result"] for t in got] == ["malformed", "duplicate", "forwarded"]
-    assert got[0]["unix"] is None and got[0]["event_id"] is None
-    assert got[2]["dm"] == 242.4 and got[2]["dumps"] == 1 and got[2]["asked"] == 3
-    assert got[2]["unix"] == 1795799260.094
-    assert len(beam.read_triggers(path, 2)) == 2
-    assert beam.read_triggers(tmp_path / "none.jsonl", 5) == []
-
-
 def test_row_unix_dates_a_row_from_a_candidate():
     image = beam.decode_waterfall(frame())
     # 8192 sequence numbers of 5.12 us are 41.94 ms.

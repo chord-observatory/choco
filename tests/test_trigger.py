@@ -130,6 +130,30 @@ class TestTriggerLog:
             assert (fwd["asked"], fwd["answered"], fwd["files"]) == (3, 1, 2)
             assert fwd["unix"] is not None and list(again.forwards) == [7]
 
+    def test_recent_records_newest_last_across_a_restart(self, tmp_path):
+        path = tmp_path / "log.jsonl"
+        # A forward every node answered: kotekan names 928 files each, and the
+        # line is far longer than any tail a page would read.
+        reply = {str(1000 + i): {"file_name": f"baseband_10106_{1000 + i}.data",
+                                 "length_fpga": 35456, "start_fpga": 64091732844}
+                 for i in range(928)}
+        path.write_text(json.dumps({
+            "time": "2026-12-07T16:48:56.499+00:00", "result": "forwarded", "sender": "chime",
+            "event_id": 10106, "request": {"dm": 242.4},
+            "nodes": {f"cx/cx{i}": reply for i in range(8)} | {"cx/cx9": None}}) + "\n"
+            + "not json\n")
+        assert path.stat().st_size > 512 * 1024
+        log = trigger.TriggerLog(path)
+        log.record("malformed", sender="chime", error="body too large")
+        for again in (log, trigger.TriggerLog(path)):
+            got = list(again.recent)
+            assert [t["result"] for t in got] == ["forwarded", "malformed"]
+            fwd = got[0]
+            assert fwd["event_id"] == 10106 and fwd["dm"] == 242.4 and fwd["unix"] == 1796662136.499
+            assert (fwd["answered"], fwd["asked"], fwd["files"]) == (8, 9, 8 * 928)
+            assert got[1]["event_id"] is None and got[1]["asked"] is None
+            assert again.forwards[10106] is fwd
+
     def test_a_trigger_while_the_nodes_are_busy_is_refused(self, tmp_path):
         log = trigger.TriggerLog(tmp_path / "log.jsonl")
         assert log.claim(1, NOW, 600) is None

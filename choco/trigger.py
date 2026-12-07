@@ -24,6 +24,7 @@ import logging
 import math
 import re
 import threading
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -232,16 +233,17 @@ class TriggerLog:
     a restart does not let a repeat through, and the counts ``/metrics``
     shows (since this process started).  The ``event_id`` alone, whoever sent it: kotekan's receiver
     names an event's files by it and appends to a file that exists.
-    ``forwards`` is every forwarded event's summary by ``event_id``
-    (:func:`forward_summary`), what ``/files`` matches the dumps to: a
-    line with every node's reply runs to 0.7 MB, so the page never reads
-    the file.
+    ``recent`` is the newest records in brief (:func:`summarize`), for
+    the Triggering page, and ``forwards`` every forwarded event's by
+    ``event_id``, what ``/files`` matches the dumps to: a line with every
+    node's reply runs to 0.7 MB, so no page reads the file.
     """
 
     def __init__(self, path: Path):
         self.path = Path(path)
         self.counts: dict[str, int] = {}
         self._forwarded: set[int] = set()
+        self.recent: deque[dict] = deque(maxlen=RECENT_RECORDS)
         self.forwards: dict[int, dict] = {}
         self._busy_until = -math.inf
         self._lock = threading.Lock()
@@ -252,9 +254,11 @@ class TriggerLog:
                         rec = json.loads(line)
                     except ValueError:
                         continue
-                    if isinstance(rec, dict) and rec.get("result") == "forwarded":
+                    if not isinstance(rec, dict):
+                        continue
+                    self._remember(rec)
+                    if rec.get("result") == "forwarded":
                         self._forwarded.add(rec.get("event_id"))
-                        self._summarize(rec)
                         busy_until = rec.get("busy_until")
                         if isinstance(busy_until, (int, float)):
                             self._busy_until = max(self._busy_until, busy_until)
@@ -279,9 +283,10 @@ class TriggerLog:
             self._busy_until = now + busy
             return None
 
-    def _summarize(self, rec: dict) -> None:
-        summary = forward_summary(rec)
-        if summary is not None:
+    def _remember(self, rec: dict) -> None:
+        summary = summarize(rec)
+        self.recent.append(summary)
+        if summary["result"] == "forwarded" and summary["event_id"] is not None:
             self.forwards[summary["event_id"]] = summary
 
     def record(self, result: str, **fields) -> None:
@@ -292,8 +297,7 @@ class TriggerLog:
                "result": result, **fields}
         with self._lock:
             self.counts[result] = self.counts.get(result, 0) + 1
-            if result == "forwarded":
-                self._summarize(rec)
+            self._remember(rec)
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 with open(self.path, "a") as f:
@@ -302,31 +306,35 @@ class TriggerLog:
                 logger.error(f"baseband trigger record not written to {self.path}: {e}")
 
 
-def forward_summary(rec: dict) -> dict | None:
-    """One ``forwarded`` record in brief, or None without an integer
-    ``event_id``: when it was sent (``unix``), by whom, its DM and
-    length, the nodes ``asked`` and the ``answered`` that named files,
-    and the ``files`` they named (each reply is kotekan's, one entry per
-    frequency it will send)."""
-    event_id = rec.get("event_id")
-    if not isinstance(event_id, int) or isinstance(event_id, bool):
-        return None
+#: Records kept in memory for the Triggering page's list, newest last.
+RECENT_RECORDS = 100
+
+
+def summarize(rec: dict) -> dict:
+    """One record in brief, for the pages: when (``unix``), by whom, the
+    ``event_id`` and ``result``, the request's DM and length, the nodes
+    ``asked`` (None when none were) and the ``answered`` that named
+    files, and the ``files`` they named (each reply is kotekan's, an
+    entry per frequency it will send).  A field the record lacks or has
+    in an odd form is None."""
     try:
         unix = datetime.fromisoformat(rec.get("time")).timestamp()
     except (TypeError, ValueError):
         unix = None
+    event_id = rec.get("event_id")
     request = rec.get("request") if isinstance(rec.get("request"), dict) else {}
-    nodes = rec.get("nodes") if isinstance(rec.get("nodes"), dict) else {}
-    replies = [r for r in nodes.values() if isinstance(r, dict)]
+    nodes = rec.get("nodes") if isinstance(rec.get("nodes"), dict) else None
+    replies = [r for r in (nodes or {}).values() if isinstance(r, dict)]
     dm, duration = request.get("dm"), request.get("duration_nano")
     return {
-        "event_id": event_id,
         "unix": unix,
         "sender": rec.get("sender") if isinstance(rec.get("sender"), str) else None,
+        "event_id": event_id if isinstance(event_id, int) and not isinstance(event_id, bool) else None,
+        "result": rec.get("result") if isinstance(rec.get("result"), str) else "?",
         "dm": float(dm) if isinstance(dm, (int, float)) and not isinstance(dm, bool) else None,
         "duration_s": (duration / 1e9 if isinstance(duration, int) and not isinstance(duration, bool)
                        else None),
-        "asked": len(nodes),
+        "asked": len(nodes) if nodes is not None else None,
         "answered": sum(1 for r in replies if r),
         "files": sum(len(r) for r in replies),
     }
