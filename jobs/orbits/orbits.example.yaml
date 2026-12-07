@@ -5,8 +5,15 @@
 # directory (/var/lib/choco/orbits), not here.
 
 # The archive: <orbits_dir>/<source>/<YYYY>/<source>_<fetch time>.csv.gz.
-# The job creates it.  Size: about 6 MB a day with the sources below.
+# The job creates it.  With the sources below: 7 files and about 6 MB a day.
 orbits_dir: /mnt/cs00/data/orbits
+
+# Files fetched more than this many days ago are removed at each run; a
+# source's newest file always stays.  Remove the key to keep everything.
+# Keep it longer than the raw data the elements are matched with (the
+# beam power files): a reduced product records the element set it used,
+# and the SatChecker service keeps history if an older day is needed.
+keep_days: 90
 
 # One fetch per source and run, with no retry.
 timeout_s: 120

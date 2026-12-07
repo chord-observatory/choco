@@ -18,6 +18,9 @@ A reply is untrusted input.  It is bounded in size, must parse as a table
 of element sets with at least ``min_objects`` rows, and only then is it
 written; a zip must hold exactly one member.  A reply identical to the
 source's last file is not written again.
+
+With ``keep_days`` set, each run also removes the files fetched longer
+ago than that (``expire``).
 """
 import argparse
 import gzip
@@ -125,6 +128,10 @@ def load_config(path) -> dict:
     for key in ("timeout_s", "max_bytes", "min_interval_h", "min_objects"):
         if not isinstance(cfg[key], (int, float)) or cfg[key] <= 0:
             raise ValueError(f"{key} must be a positive number")
+    keep = cfg.get("keep_days")
+    if keep is not None and (isinstance(keep, bool) or not isinstance(keep, (int, float))
+                             or keep < 1):
+        raise ValueError("keep_days must be a number of days, 1 or more (absent: keep everything)")
     if not isinstance(cfg["sources"], dict):
         raise ValueError("sources must be a mapping of name to source")
     sources = {}
@@ -189,6 +196,39 @@ def fetch_source(name: str, src: dict, cfg: dict, held: dict, now: float) -> dic
     return entry
 
 
+def expire(cfg: dict, now: float, dry_run: bool = False) -> tuple[int, list[str]]:
+    """Remove the configured sources' files fetched more than ``keep_days``
+    ago.  ``(files removed, failures)``; a dry run counts and removes nothing.
+
+    Only what ``orbit_archive.fetches`` lists is touched: files with a
+    fetch's name, in a source's year directories.  A source's newest file
+    stays whatever its age, so a source that stopped answering keeps its
+    last word.  A year directory left empty is removed.
+    """
+    if cfg.get("keep_days") is None:
+        return 0, []
+    before = now - cfg["keep_days"] * 86400
+    removed, failures = 0, []
+    for name in cfg["sources"]:
+        for when, path in orbit_archive.fetches(cfg["orbits_dir"], name)[:-1]:
+            if when >= before:
+                break
+            if dry_run:
+                removed += 1
+                continue
+            try:
+                path.unlink()
+                removed += 1
+            except OSError as e:
+                failures.append(f"{name}: {path.name} not removed: {e}")
+                break
+            try:
+                path.parent.rmdir()
+            except OSError:
+                pass  # not empty
+    return removed, failures
+
+
 def run(cfg: dict, state_dir, dry_run: bool = False, now: float | None = None) -> tuple[int, dict]:
     """One run: ``(exit code, facts for run.json)``.  A dry run asks no
     source (a fetch that is not recorded would let the next run ask too
@@ -230,9 +270,14 @@ def run(cfg: dict, state_dir, dry_run: bool = False, now: float | None = None) -
             log.info("%s: %d objects%s", name, entry["objects"],
                      " (unchanged, not written)" if entry.get("unchanged") else "")
             fetched.append(name)
+    expired, not_removed = expire(cfg, now, dry_run=dry_run)
+    if expired:
+        log.info("%d file(s) older than %g days %s", expired, cfg["keep_days"],
+                 "would be removed" if dry_run else "removed")
     if dry_run:
-        return 0, {"due": due, "skipped": skipped}
-    facts = {"fetched": fetched, "skipped": skipped,
+        return 0, {"due": due, "skipped": skipped, "would_expire": expired}
+    failed += not_removed
+    facts = {"fetched": fetched, "skipped": skipped, "expired": expired,
              "objects": {n: state[n]["objects"] for n in fetched}}
     if failed:
         facts["degraded"] = failed

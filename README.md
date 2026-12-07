@@ -586,7 +586,7 @@ The [orbits job](jobs/orbits/) (`choco-orbits.timer`, three times a day) fetches
 - `starlink-supgp`: the Starlink satellites again, from CelesTrak's supplemental data. These sets are fitted to SpaceX's own ephemerides. They are more accurate and they follow planned manoeuvres.
 - `all-satchecker`: every object in orbit, with dead satellites, rocket bodies and debris, from the IAU CPS SatChecker service. This source updates once a day, so the job asks it once a day.
 
-**The archive** is `orbits_dir` (`/mnt/cs00/data/orbits`). Each fetch is one file, `<source>/<year>/<source>_<fetch time>.csv.gz`: the CCSDS OMM columns as CSV, as the source sent them. The archive grows by about 6 MB a day. `jobs/orbits/orbit_archive.py` reads it: `elements_at(root, source, t)` gives, for each object, the element set with the epoch nearest the unix time `t`. The module needs only the standard library.
+**The archive** is `orbits_dir` (`/mnt/cs00/data/orbits`). Each fetch is one file, `<source>/<year>/<source>_<fetch time>.csv.gz`: the CCSDS OMM columns as CSV, as the source sent them. The archive grows by 7 files and about 6 MB a day. With `keep_days` set (90), each run removes the files that were fetched more than that many days ago; the newest file of a source always stays. Remove the key to keep everything. `jobs/orbits/orbit_archive.py` reads the archive: `elements_at(root, source, t)` gives, for each object, the element set with the epoch nearest the unix time `t`. The module needs only the standard library.
 
 **The sources limit their clients.** CelesTrak refreshes its data every 2 hours. It answers 403 to a second download of data that has not changed, and it blocks an address that collects errors. Thus the job obeys these rules:
 

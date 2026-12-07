@@ -440,7 +440,10 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   blocks an address that repeats a download or collects errors, and the
   address may be the whole site's.  The archive has no index: a file's name
   is its source and fetch time, and `orbit_archive.elements_at` reads the
-  files around a time ([jobs.md](docs/design/jobs.md)).
+  files around a time.  Expiry (`keep_days`) removes only what
+  `orbit_archive.fetches` lists for a configured source, by the time in
+  the name, and never a source's newest file
+  ([jobs.md](docs/design/jobs.md)).
 - `jobs/eop/eop_utils.py` is vendored from kotekan: do not modify, update
   from upstream.  EOP merging is append-only and never overwrites a stored
   entry ([jobs.md](docs/design/jobs.md)).

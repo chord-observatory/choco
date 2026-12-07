@@ -170,7 +170,7 @@ class TestRun:
     def test_a_dry_run_asks_nothing(self, cfg, replies, scratch_state_dir):
         scratch_state_dir.mkdir()
         rc, facts = orbits.run(cfg, scratch_state_dir, dry_run=True, now=T0)
-        assert rc == 0 and facts == {"due": ["active", "all"], "skipped": []}
+        assert rc == 0 and facts == {"due": ["active", "all"], "skipped": [], "would_expire": 0}
         assert replies["asked"] == [] and not (scratch_state_dir / "state.json").exists()
 
     def test_an_unreadable_state_asks_nothing(self, cfg, replies, scratch_state_dir):
@@ -179,6 +179,75 @@ class TestRun:
         with pytest.raises(orbits.Degraded):
             orbits.run(cfg, scratch_state_dir, now=T0)
         assert replies["asked"] == []
+
+
+class TestExpire:
+    DAY = 86400.0
+
+    def put(self, cfg, source, t):
+        path = orbit_archive.fetch_path(cfg["orbits_dir"], source, t)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(gzip.compress(table((1, "2026-12-06T00:00:00"))))
+        return path
+
+    def names(self, cfg, source):
+        return [p.name for _, p in orbit_archive.fetches(cfg["orbits_dir"], source)]
+
+    def test_nothing_expires_unless_keep_days_is_set(self, cfg):
+        self.put(cfg, "active", T0 - 400 * self.DAY)
+        self.put(cfg, "active", T0)
+        assert orbits.expire(cfg, T0) == (0, [])
+        assert len(self.names(cfg, "active")) == 2
+
+    def test_files_older_than_keep_days_go_and_the_rest_stay(self, cfg, replies, scratch_state_dir):
+        scratch_state_dir.mkdir()
+        cfg["keep_days"] = 30
+        old = self.put(cfg, "active", T0 - 400 * self.DAY)       # the only file of 2025
+        self.put(cfg, "active", T0 - 31 * self.DAY)
+        kept = self.put(cfg, "active", T0 - 29 * self.DAY)
+        stray = kept.parent / "notes.txt"
+        stray.write_text("not a fetch")
+        other = self.put(cfg, "starlink", T0 - 400 * self.DAY)   # not a configured source
+        replies["https://example.org/active"] = table((1, "2026-12-06T00:00:00"), (2, "2026-12-06T00:00:00"))
+        replies["https://example.org/all"] = OSError("unreachable")
+        rc, facts = orbits.run(cfg, scratch_state_dir, now=T0)
+        assert facts["expired"] == 2 and facts["fetched"] == ["active"]
+        assert self.names(cfg, "active") == [kept.name, "active_20261207T010000Z.csv.gz"]
+        assert not old.parent.exists() and stray.exists() and other.exists()
+
+    def test_the_newest_file_of_a_source_stays_whatever_its_age(self, cfg):
+        cfg["keep_days"] = 30
+        self.put(cfg, "all", T0 - 200 * self.DAY)
+        last = self.put(cfg, "all", T0 - 100 * self.DAY)
+        assert orbits.expire(cfg, T0) == (1, [])
+        assert self.names(cfg, "all") == [last.name]
+
+    def test_a_dry_run_removes_nothing(self, cfg, replies, scratch_state_dir):
+        scratch_state_dir.mkdir()
+        cfg["keep_days"] = 30
+        self.put(cfg, "active", T0 - 60 * self.DAY)
+        self.put(cfg, "active", T0 - 50 * self.DAY)
+        rc, facts = orbits.run(cfg, scratch_state_dir, dry_run=True, now=T0)
+        assert facts["would_expire"] == 1 and len(self.names(cfg, "active")) == 2
+
+    def test_a_file_that_cannot_be_removed_degrades_the_run(self, cfg, monkeypatch):
+        cfg["keep_days"] = 30
+        self.put(cfg, "active", T0 - 60 * self.DAY)
+        self.put(cfg, "active", T0)
+
+        def refuse(self):
+            raise PermissionError("read-only")
+
+        monkeypatch.setattr(orbits.Path, "unlink", refuse)
+        removed, failures = orbits.expire(cfg, T0)
+        assert removed == 0 and "not removed" in failures[0] and len(self.names(cfg, "active")) == 2
+
+    @pytest.mark.parametrize("value", ["0", "0.5", "-3", "true", "'30'"])
+    def test_a_bad_keep_days_is_refused(self, tmp_path, value):
+        path = tmp_path / "orbits.yaml"
+        path.write_text(f"orbits_dir: /x\nkeep_days: {value}\nsources: {{a: {{url: 'https://x/'}}}}")
+        with pytest.raises(ValueError, match="keep_days"):
+            orbits.load_config(path)
 
 
 class TestFetch:

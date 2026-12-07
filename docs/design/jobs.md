@@ -470,6 +470,15 @@ A failed source is a degraded run and the next tick is the retry: a
 missed fetch costs one snapshot, a block costs every download from the
 site.
 
+**Expiry (``keep_days``, 90 as deployed).**  The archive is small (2 GB a
+year) but it is 7 files a day, and the raw beam power the elements are
+matched with is not kept for long: only reduced products are, and each
+records the element set it used (user, 2026-12-07).  So old files go:
+those ``orbit_archive.fetches`` lists for a configured source, by the time
+in the name, never a source's newest file (a source that stopped
+answering keeps its last word), never anything else in the tree.  An
+older day can be refilled from SatChecker.  Absent, nothing is removed.
+
 The unit is not tied to ``choco.service`` (the other jobs are): it does
 not talk to choco and must go on while choco is down.  A reply is
 untrusted (bounded, a zip of exactly one member, the two key columns, a
