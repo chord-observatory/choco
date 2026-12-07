@@ -1,0 +1,47 @@
+# orbits job config: /etc/choco/orbits.yaml, seeded from this file by
+# ./choco.sh install.  The job fetches satellite orbit elements and keeps
+# every fetch in the orbit archive.  Its state.json (when each source was
+# last asked, and what it sent) and run.json live in the job's state
+# directory (/var/lib/choco/orbits), not here.
+
+# The archive: <orbits_dir>/<source>/<YYYY>/<source>_<fetch time>.csv.gz.
+# The job creates it.  Size: about 6 MB a day with the sources below.
+orbits_dir: /mnt/cs00/data/orbits
+
+# One fetch per source and run, with no retry.
+timeout_s: 120
+# A longer reply (after decompression) is refused.
+max_bytes: 67108864
+
+# Defaults for the sources; a source may set its own.
+#   min_interval_h: a source is asked at most once in this many hours,
+#     whether the last attempt worked or not.  Keep it under the timer's
+#     period (8 h) and well over 2 h: CelesTrak refreshes its data every
+#     2 h, answers 403 to a repeat download of unchanged data, and blocks
+#     an address that collects errors.  If the site's hosts leave through
+#     one address, a block also stops the GNSS service's downloads.
+#   min_objects: a reply with fewer element sets is refused (an error
+#     page, a truncated file).
+min_interval_h: 7
+min_objects: 1000
+
+# The sources.  A name is its directory in the archive: lower-case
+# letters, digits and '-'.  A url must return CCSDS OMM as CSV (with
+# NORAD_CAT_ID and EPOCH columns), or a zip that holds one such file.
+# Do not list a CelesTrak group that another service on site downloads
+# (the gnss VM fetches gps-ops, galileo, beidou, glo-ops and hulianwang).
+sources:
+  # Every operating satellite, all operators.
+  active:
+    url: https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=csv
+  # Starlink again, fitted to SpaceX's own ephemerides: more accurate, and
+  # it follows planned manoeuvres.
+  starlink-supgp:
+    url: https://celestrak.org/NORAD/elements/supplemental/sup-gp.php?FILE=starlink&FORMAT=csv
+  # Every object in orbit, dead satellites, rocket bodies and debris
+  # included, from the IAU CPS SatChecker service (its data comes from
+  # Space-Track and CelesTrak, and it updates once a day).
+  all-satchecker:
+    url: https://satchecker.cps.iau.org/tools/omms-at-epoch/?format=zip
+    min_interval_h: 23
+    min_objects: 10000

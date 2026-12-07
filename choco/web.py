@@ -1763,6 +1763,17 @@ _JOBS: dict[str, dict] = {
         "page": "/beams",
         "pushes": ("updatable_config/bb_tracking_beams", "bb_write_enabled"),
     },
+    # orbits rewrites its state file on every run that asks a source,
+    # failed or not, and its timer asks one every 8 h: an older state
+    # means the timer has stopped.  run.json names a source that failed.
+    "orbits": {
+        "label": "Satellite orbits", "unit": "choco-orbits.service",
+        "state": STATE_NAME, "run": RUN_NAME, "stale_after_s": 12 * 3600,
+        "mtime_label": "last fetch",
+        "description": "Satellite orbits — fetches the current orbit elements of every "
+                       "catalogued object three times a day and keeps each fetch in "
+                       "the orbit archive.",
+    },
 }
 
 
@@ -1835,6 +1846,7 @@ MENU = (
         ("Earth orientation", "/service/eop", "eop", ()),
         ("Dish pointing", "/service/pointing", "pointing", ()),
         ("GNSS transits", "/transits", "gnss", ()),
+        ("Satellite orbits", "/service/orbits", "orbits", ()),
     )),
     ("Calibration", (
         ("Bad feeds", "/service/bffs", "bffs", ()),

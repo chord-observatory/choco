@@ -426,6 +426,56 @@ window per target about 220 GB.  The decisions, the user's on 12-01:
   dishes point at Dec +22), proper motion, and a per-target record in the
   acquisition notes.
 
+## orbits: satellite orbit elements kept as they were (2026-12-07)
+
+The first use is a search for unintended emission from satellites with a
+fence of fixed beams, and behind it nulling satellite emission: both need
+to know where every object was at the time of the data.  The public
+sources serve only each object's newest element set, so the sets have to
+be collected as they come.  Three choices.
+
+(1) **Files, no database.**  A fetch is one gzipped CSV named by source
+and fetch time; ``orbit_archive.elements_at`` reads the file fetched
+before a time and the one after, and takes per object the epoch nearest
+it.  Measured on the first fetches: 16,930 objects in ``active`` (0.9 MB
+gzipped, read in 0.08 s), 11,176 in the Starlink supplemental set
+(0.5 MB), 32,261 in SatChecker's all-objects set (1.8 MB), so about 6 MB a
+day and 2 GB a year.  An index (SQLite was the first plan) would answer
+nothing those two reads do not, and on NFS it would be one more thing to
+lock and keep in step.  The CSV is kept as sent (CCSDS OMM columns), not
+TLE text: catalogue numbers passed 99999 in 2026-07 (101,581 seen), which
+the TLE format cannot carry.
+
+(2) **Three sources, because none has everything.**  CelesTrak's
+``active`` group is every operating satellite; its supplemental Starlink
+set is fitted to SpaceX's own ephemerides (more accurate, and it follows
+planned manoeuvres); neither has dead satellites, rocket bodies or
+debris, which reflect ground transmitters.  The IAU CPS SatChecker
+service has those (from Space-Track) and updates daily, so it is asked
+once a day.  SatChecker also keeps history back to 2019-07, so a gap in
+this archive can be filled from it; the archive exists so that the
+three-a-day operator sets are kept and nothing depends on an outside
+service at analysis time.
+
+(3) **The sources' limits shape the job.**  CelesTrak refreshes every
+2 h, answers 403 to a repeat download of unchanged data, and firewalls an
+address after 50 errors (301, 403, 404) in 2 h; the limits are per
+address, and kvand's ``tle_refresh.py`` on the gnss VM fetches other
+groups from the same service.  So: one request per source per
+``min_interval_h`` (7 h under an 8 h timer), counted from the attempt and
+written to ``state.json`` before the request; no retry, no ``Restart=``,
+no followed redirect; a dry run fetches nothing; the archive directory is
+made before the request, so a fetch that could not be kept is not made.
+A failed source is a degraded run and the next tick is the retry: a
+missed fetch costs one snapshot, a block costs every download from the
+site.
+
+The unit is not tied to ``choco.service`` (the other jobs are): it does
+not talk to choco and must go on while choco is down.  A reply is
+untrusted (bounded, a zip of exactly one member, the two key columns, a
+floor on the row count) and nothing from it reaches a path or a command:
+the file name is the configured source name and the clock.
+
 ## EOP merge policy
 
 ``jobs/eop/eop_update.py::merge_tables`` is **append-only and no-overwrite**.

@@ -1,0 +1,12 @@
+[Unit]
+Description=satellite orbit elements into the orbit archive (every 8 h)
+
+[Timer]
+# Three times a day, off the hour.  The job's min_interval_h must stay
+# under this period.
+OnCalendar=*-*-* 01,09,17:20:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -93,6 +93,7 @@ jobs/               # One dir per job: systemd units, code, tests; run-job.sh ru
 ├── mapmaker/       # Drift-scan sky maps, frequency as hue, sky + last day (2 min timer); CLEAN of the sky map (15 min timer)
 ├── pointing/       # Dish pointing from the site's angle table into vars.yaml (10 min timer); pauses the nodes it re-renders
 ├── tracking/       # kotekan's tracking beams on the Beams page's targets around transit, and the switch that writes their power (1 min timer)
+├── orbits/         # Satellite orbit elements into the orbit archive on cs00 (8 h timer); orbit_archive.py (stdlib) is the archive's layout and reader
 └── acqnotes/       # Per-acquisition README + acq_info.yaml written into subset/ (hourly); timeline.yaml is curated history
 configs/            # nodes.yaml, vars.yaml, pdb_map.csv, wiring.csv, the config library (<dir>/<file>.j2, legacy <group>/<node>.yaml|.j2)
 tests/              # pytest; test_<module>.py per module, test_web_<area>.py for routes, test_route_auth.py sweeps every route's exposure
@@ -432,6 +433,14 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   pointing is astropy's CIRS in the job; the web process only does the
   transit arithmetic, stdlib, good to a few seconds
   ([jobs.md](docs/design/jobs.md)).
+- The orbits job asks a source at most once per `min_interval_h`, counted
+  from the last attempt, not the last success, and writes that time before
+  it sends the request.  No retry in a run, no `Restart=`
+  in its unit, no followed redirect, and `-n` fetches nothing: CelesTrak
+  blocks an address that repeats a download or collects errors, and the
+  address may be the whole site's.  The archive has no index: a file's name
+  is its source and fetch time, and `orbit_archive.elements_at` reads the
+  files around a time ([jobs.md](docs/design/jobs.md)).
 - `jobs/eop/eop_utils.py` is vendored from kotekan: do not modify, update
   from upstream.  EOP merging is append-only and never overwrites a stored
   entry ([jobs.md](docs/design/jobs.md)).

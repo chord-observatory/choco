@@ -1,0 +1,26 @@
+[Unit]
+Description=choco job: satellite orbit elements into the orbit archive
+# Not tied to choco.service: the job does not talk to choco, and the
+# sources keep only what is current, so it must go on while choco is down.
+Wants=network-online.target
+After=network-online.target remote-fs.target
+
+[Service]
+Type=oneshot
+# systemd owns /var/lib/choco/orbits (creates it with the right
+# ownership) and exports it as $STATE_DIRECTORY; state.json and run.json
+# live there.  The archive itself is orbits_dir in the config.
+StateDirectory=choco/orbits
+User=choco
+Group=choco
+ExecStart=/opt/choco/jobs/run-job.sh orbits/orbits.py /etc/choco/orbits.yaml
+# No Restart: the sources count every request, so a failed fetch waits
+# for the next timer tick.  Exit 2 = a source failed; exit 1 = config
+# error / bug.
+Nice=10
+IOSchedulingClass=idle
+# Three downloads of a few MB and their gzip: the caps are backstops.
+CPUQuota=50%
+CPUWeight=20
+MemoryHigh=512M
+MemoryMax=1G
