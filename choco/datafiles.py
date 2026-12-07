@@ -45,7 +45,7 @@ from gevent.lock import BoundedSemaphore
 from markupsafe import Markup, escape
 
 from .acqtree import (COARSE_CHANNEL_MHZ, MERGE_LOG_NAME, MERGED_NAME_RE, NIGHT_GAINS_RE,
-                      NIGHT_NAME_RE)
+                      NIGHT_NAME_RE, RAW_DUMP_FILE_RE, RAW_DUMP_NAME_RE)
 from .h5read import run as h5read
 from .monitor import PolledMonitor
 
@@ -219,7 +219,10 @@ class DataFileScan(PolledMonitor):
     an empty list leaves the page saying it is unconfigured rather than
     guessing at a mount point.  ``baseband`` (``vis_files.baseband``) is
     the dumps' root, scanned for its ``*_merged`` directories the same
-    way and reported apart from the acquisition roots.  ``calibration``
+    way and reported apart from the acquisition roots.  ``baseband_raw``
+    (``vis_files.baseband_raw``) is the triggered dumps' root, kotekan's
+    receiver's ``baseband_raw_<event_id>`` directories, reported apart too
+    (``join_triggers`` matches them to the trigger record).  ``calibration``
     (``vis_files.calibration``) is the nightly calibration's product
     directory, scanned for the gains of its nights and reported apart too.
     """
@@ -231,9 +234,10 @@ class DataFileScan(PolledMonitor):
     SCAN_TIMEOUT_S = 30.0
 
     def __init__(self, roots=(), ttl_s: float = DEFAULT_TTL_S, baseband=None,
-                 calibration=None):
+                 calibration=None, baseband_raw=None):
         self.roots = [Path(r) for r in (roots or ())]
         self.baseband = Path(baseband) if baseband else None
+        self.baseband_raw = Path(baseband_raw) if baseband_raw else None
         self.calibration = Path(calibration) if calibration else None
         self.ttl_s = float(ttl_s)
         self._result: dict | None = None
@@ -264,6 +268,7 @@ class DataFileScan(PolledMonitor):
         """
         if not self.configured:
             return {"configured": False, "roots": [], "baseband": None, "calibration": None,
+                    "baseband_raw": None,
                     "scanned_at": None,
                     "duration_s": 0.0, "files": 0, "bytes": 0, "dirs": 0}
         with self._lock:
@@ -289,6 +294,11 @@ class DataFileScan(PolledMonitor):
         baseband = str(self.baseband) if self.baseband else None
         if baseband and baseband not in self._walks:
             self._walks[baseband] = pool.spawn(scan_root, baseband, MERGED_NAME_RE, MERGE_LOG_NAME)
+        # The triggered dumps: of each, the per-frequency files.
+        raw = str(self.baseband_raw) if self.baseband_raw else None
+        if raw and raw not in self._walks:
+            self._walks[raw] = pool.spawn(scan_root, raw, RAW_DUMP_NAME_RE, NOTES_NAME,
+                                          RAW_DUMP_FILE_RE)
         # And the calibrated nights: of each, the gain files.
         calibration = str(self.calibration) if self.calibration else None
         if calibration and calibration not in self._walks:
@@ -296,7 +306,7 @@ class DataFileScan(PolledMonitor):
                                                   NOTES_NAME, NIGHT_GAINS_RE)
         deadline = started + self.SCAN_TIMEOUT_S
         roots = []
-        for p in paths + [p for p in (baseband, calibration) if p]:
+        for p in paths + [p for p in (baseband, raw, calibration) if p]:
             walk = self._walks[p]
             try:
                 roots.append(walk.get(timeout=max(0.0, deadline - time.monotonic())))
@@ -318,11 +328,13 @@ class DataFileScan(PolledMonitor):
             f"{sum(r['files'] for r in roots)} files in {duration:.2f}s"
         )
         calibration_root = roots.pop() if calibration else None
+        raw_root = roots.pop() if raw else None
         baseband_root = roots.pop() if baseband else None
         return {
             "configured": True,
             "roots": roots,
             "baseband": baseband_root,
+            "baseband_raw": raw_root,
             "calibration": calibration_root,
             "scanned_at": time.time(),
             "duration_s": duration,
@@ -360,7 +372,7 @@ class DataFileScan(PolledMonitor):
                           f"{self.CHECK_TIMEOUT_S:.0f}s (mount not responding)")
             return
 
-        paths = [str(p) for p in self.roots + ([self.baseband] if self.baseband else [])]
+        paths = [str(p) for p in self._probed()]
         self._probing = True
         result = gevent.get_hub().threadpool.spawn(probe_roots, paths)
         result.rawlink(self._probe_done)
@@ -393,6 +405,10 @@ class DataFileScan(PolledMonitor):
             self.error = "; ".join(f"{s['path']}: {s['error']}"
                                    for s in statuses)
 
+    def _probed(self) -> list:
+        """The roots the badge probes: the acquisitions' and the dumps'."""
+        return self.roots + [p for p in (self.baseband, self.baseband_raw) if p]
+
     def _probe_done(self, _result) -> None:
         self._probing = False
 
@@ -401,9 +417,9 @@ class DataFileScan(PolledMonitor):
         return {
             "configured": self.configured,
             "health": self.health,
-            "roots": [str(p) for p in self.roots + ([self.baseband] if self.baseband else [])],
+            "roots": [str(p) for p in self._probed()],
             "root_status": self.root_status,
-            "n_roots": len(self.roots) + (1 if self.baseband else 0),
+            "n_roots": len(self._probed()),
             "n_ok": sum(1 for s in self.root_status if s["ok"]),
             "last_polled": self.last_polled,
             "last_seen": self.last_ok,
@@ -513,6 +529,51 @@ def baseband_facts(first: tuple | None, n_files: int) -> dict:
 _CODE = re.compile(r"`([^`]+)`")
 _BOLD = re.compile(r"\*\*(.+?)\*\*")
 _EM = re.compile(r"(?<![*\w])\*(?!\s)(.+?)(?<!\s)\*(?![*\w])")
+
+
+#: A dump whose newest file is younger than this is still arriving: the
+#: nodes send over 1 GbE for minutes and the receiver closes a file after
+#: 60 s without data.
+DUMP_ARRIVING_S = 180.0
+
+
+def join_triggers(root: dict, forwards: dict, now: float) -> list[dict]:
+    """The triggered dumps' rows: each ``baseband_raw_<event_id>``
+    directory the scan listed, with the forwarded trigger of that event
+    (``trigger.forward_summary``) when choco sent it, and a row for each
+    forwarded trigger whose nodes named files that have no directory.
+    ``state`` compares the files here with the ``expected`` the nodes
+    named: ``complete``, ``arriving`` (the newest file is younger than
+    ``DUMP_ARRIVING_S``, or none has come since the trigger),
+    ``incomplete``, or None when choco did not send the trigger.  Newest
+    first, by the trigger's time, else the files'."""
+    rows, seen = [], set()
+    for d in root.get("dirs") or []:
+        m = RAW_DUMP_NAME_RE.match(d["name"])
+        event_id = int(m.group(1)) if m else None
+        seen.add(event_id)
+        rows.append({**d, "event_id": event_id, "trigger": forwards.get(event_id)})
+    for event_id, fwd in forwards.items():
+        if event_id not in seen and fwd["files"]:
+            rows.append({"name": f"baseband_raw_{event_id}", "path": None, "files": 0,
+                         "bytes": 0, "oldest": None, "newest": None, "error": None,
+                         "event_id": event_id, "trigger": fwd})
+    for row in rows:
+        fwd = row["trigger"]
+        expected = fwd["files"] if fwd else None
+        last = row["newest"] or (fwd["unix"] if fwd else None)
+        if expected is None:
+            state = None
+        elif expected and row["files"] >= expected:
+            state = "complete"
+        elif last is not None and now - last < DUMP_ARRIVING_S:
+            state = "arriving"
+        else:
+            state = "incomplete"
+        row["expected"], row["state"] = expected, state
+        row["when"] = (fwd["unix"] if fwd and fwd["unix"] else None) or row["oldest"]
+    rows.sort(key=lambda r: (r["when"] is not None, r["when"] or 0, r["name"]), reverse=True)
+    return rows
 
 
 def _inline(text: str) -> str:

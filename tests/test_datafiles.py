@@ -10,7 +10,8 @@ import yaml
 from choco.app import create_app, load_config
 from tests.helpers import login
 from choco.datafiles import (
-    DataFileScan, human_bytes, notes_html, probe_root, scan_dir, scan_root,
+    DUMP_ARRIVING_S, DataFileScan, human_bytes, join_triggers, notes_html, probe_root, scan_dir,
+    scan_root,
 )
 
 
@@ -211,6 +212,22 @@ class TestDataFileScan:
         assert set(cal["dirs"][0]["h5"]) == {"gain_final_n.h5", "gain_kotekan_n.h5", "night.json"}
         assert cal["files"] == 3 and cal["bytes"] == 30
         assert DataFileScan(roots).get()["calibration"] is None
+
+    def test_triggered_dumps_are_reported_apart(self, roots, tmp_path):
+        raw = tmp_path / "baseband_raw"
+        dump = raw / "baseband_raw_42"
+        dump.mkdir(parents=True)
+        for name in ("baseband_42_1000.data", "baseband_42_1001.data", "stray.h5"):
+            (dump / name).write_bytes(b"d" * 10)
+        (raw / "other").mkdir()
+        scan = DataFileScan(roots, baseband_raw=raw)
+        result = scan.get()
+        assert result["dirs"] == 3 and result["files"] == 4      # the acquisitions only
+        assert [d["name"] for d in result["baseband_raw"]["dirs"]] == ["baseband_raw_42"]
+        assert result["baseband_raw"]["files"] == 2 and result["baseband_raw"]["bytes"] == 20
+        scan.poll_once()
+        assert [s["path"] for s in scan.root_status][-1] == str(raw)
+        assert DataFileScan(roots).get()["baseband_raw"] is None
 
     def test_cached_until_stale(self, roots):
         scan = DataFileScan(roots, ttl_s=1000)
@@ -584,3 +601,45 @@ class TestDataBadge:
         body = client.get("/metrics").get_data(as_text=True)
         assert 'choco_service_state{service="data",state="ok"} 1' in body
         assert 'choco_service_state{service="data",state="down"} 0' in body
+
+
+def _fwd(event_id, files, unix=1000.0):
+    return {"event_id": event_id, "unix": unix, "sender": "chime", "dm": 300.0,
+            "duration_s": 0.1, "asked": 8, "answered": 1 if files else 0, "files": files}
+
+
+def _dump(event_id, files, newest):
+    return {"name": f"baseband_raw_{event_id}", "path": f"/r/baseband_raw_{event_id}",
+            "files": files, "bytes": files * 10, "oldest": newest - 10, "newest": newest,
+            "error": None, "notes": False, "h5": {}}
+
+
+class TestJoinTriggers:
+    def test_each_dump_with_its_trigger(self):
+        now = 10_000.0
+        root = {"dirs": [_dump(1, 2, 2000.0), _dump(2, 1, now - 10), _dump(3, 1, 2000.0),
+                         _dump(9, 5, 3000.0)]}
+        forwards = {1: _fwd(1, 2, 1000.0), 2: _fwd(2, 2, 1100.0), 3: _fwd(3, 2, 1200.0),
+                    4: _fwd(4, 928, 1300.0), 5: _fwd(5, 0, 1400.0)}
+        rows = {r["event_id"]: r for r in join_triggers(root, forwards, now)}
+        assert rows[1]["state"] == "complete" and rows[1]["expected"] == 2
+        assert rows[2]["state"] == "arriving"
+        assert rows[3]["state"] == "incomplete"
+        # The nodes named files and none came: a row without a directory.
+        assert rows[4]["files"] == 0 and rows[4]["state"] == "incomplete"
+        assert rows[4]["path"] is None
+        # No node named a file and there is no directory: nothing to list.
+        assert 5 not in rows
+        # Not sent by choco: no trigger, no verdict, dated by its files.
+        assert rows[9]["trigger"] is None and rows[9]["state"] is None
+        assert rows[9]["when"] == 2990.0
+
+    def test_no_file_yet_after_a_fresh_trigger_is_arriving(self):
+        now = 10_000.0
+        rows = join_triggers({"dirs": []}, {7: _fwd(7, 928, now - DUMP_ARRIVING_S / 2)}, now)
+        assert [r["state"] for r in rows] == ["arriving"]
+
+    def test_newest_first(self):
+        root = {"dirs": [_dump(1, 1, 5000.0), _dump(2, 1, 2000.0)]}
+        rows = join_triggers(root, {1: _fwd(1, 1, 1000.0), 2: _fwd(2, 1, 1500.0)}, 9000.0)
+        assert [r["event_id"] for r in rows] == [2, 1]

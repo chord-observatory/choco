@@ -226,6 +226,10 @@ vis_files:
   # The merged baseband dumps (<trigger>_merged directories), listed at the
   # end of the page with their part files; leave empty for none.
   baseband: /mnt/cs00/data/baseband
+  # The triggered dumps as kotekan's receiver writes them
+  # (baseband_raw_<event_id>/, a file per frequency), listed after the
+  # merged dumps with the trigger choco forwarded for each; leave empty for none.
+  baseband_raw: /mnt/cs00/data/baseband_raw
   # The nightly calibration's product directory (jobs/calibration).  The
   # page has one line for the gains of every night there (each night's
   # gain_*.h5 and night.json, which is what the transfer sends to the

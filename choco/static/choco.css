@@ -234,6 +234,7 @@ body.wall main.container { max-width: none; padding: 1.5rem 2rem; }
 .err, .t-bad { color: var(--bad-text); }
 .t-warn { color: var(--warn-text); }
 .t-ok { color: var(--ok-text); }
+.t-info { color: var(--info-text); }
 .muted { color: var(--pico-muted-color); }
 
 /* ---- group controls --------------------------------------------------

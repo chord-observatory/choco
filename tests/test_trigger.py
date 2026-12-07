@@ -118,6 +118,18 @@ class TestTriggerLog:
         # whoever sends it: kotekan's receiver names the files by the id alone
         assert again.claim(7, NOW, 0) == "duplicate" and again.claim(8, NOW, 0) is None
 
+    def test_forwards_are_summarized_across_a_restart(self, tmp_path):
+        path = tmp_path / "log.jsonl"
+        log = trigger.TriggerLog(path)
+        log.record("forwarded", sender="chime", event_id=7, request={**BODY, "event_id": 7},
+                   nodes={"cx/a": {"1000": {}, "1001": {}}, "cx/b": {}, "cx/c": None})
+        log.record("duplicate", sender="chime", event_id=7)
+        for again in (log, trigger.TriggerLog(path)):
+            fwd = again.forwards[7]
+            assert fwd["sender"] == "chime" and fwd["dm"] == 350.0 and fwd["duration_s"] == 0.1
+            assert (fwd["asked"], fwd["answered"], fwd["files"]) == (3, 1, 2)
+            assert fwd["unix"] is not None and list(again.forwards) == [7]
+
     def test_a_trigger_while_the_nodes_are_busy_is_refused(self, tmp_path):
         log = trigger.TriggerLog(tmp_path / "log.jsonl")
         assert log.claim(1, NOW, 600) is None

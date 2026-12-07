@@ -171,6 +171,35 @@ directory read is a threadpool call with a timeout like the notes; the
 subprocess is cooperative under the monkey-patching and its manifest is
 cached by the part's path, mtime and size, so a dump is read once.
 
+### Triggered dumps (2026-12-07)
+
+kotekan's receiver (``BasebandWriter``, #1954) writes a triggered dump as
+``baseband_raw_<event_id>/baseband_<event_id>_<freq_id>.data``, a file per
+frequency of every node that took the trigger, under
+``/mnt/cs00/data/baseband_raw``.  The Triggering page's list was the record
+of what choco asked for; nothing showed what arrived (user, 2026-12-07).
+``vis_files.baseband_raw`` names the root: one more ``scan_root`` walk,
+filtered to those names (``acqtree.RAW_DUMP_NAME_RE`` and
+``RAW_DUMP_FILE_RE``), probed by the badge with the other roots.  No
+Transfer column: the transfer does not send the raw dumps.
+
+``datafiles.join_triggers`` matches each directory to its trigger by
+``event_id``.  The expected count is the nodes' own: each node's
+``/baseband`` reply has an entry per frequency it will send, so the sum
+over the replies is the number of files a complete dump has, and a
+trigger whose nodes named files but whose directory never appeared is
+listed with none (the 11-27 test events: cx47, on another build, named
+928 files that never reached cs00).  *Arriving* is a newest file younger
+than ``DUMP_ARRIVING_S`` (180 s: the receiver closes a file after 60 s
+idle and the nodes send over 1 GbE for minutes).  A dump sent to the
+nodes another way (the 12-04 test tool) has no trigger and no verdict.
+
+The trigger record is not read for the page.  A forwarded line carries
+every node's reply, about 90 kB per node, so a full event's line is
+0.7 MB; ``TriggerLog`` already reads the whole file at start, and now
+keeps a summary per forwarded event (``trigger.forward_summary``) from
+that pass and from each new record, which the page joins in memory.
+
 ### Calibration gains (2026-12-03)
 
 The nightly calibration (``jobs/calibration``) writes a directory a night,

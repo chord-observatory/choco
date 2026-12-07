@@ -24,8 +24,8 @@ from .auth import current_user, localhost_or_login_required, login_required, log
 from .jobclient import MANUAL_OVERRIDES_NAME, RUN_NAME, STATE_NAME, STATE_ROOT
 from .acqtree import MERGED_NAME_RE
 from .archive import ACQ_NAME_RE as ARCHIVE_ACQ_RE, gains_item, join_root
-from .datafiles import (TIMELINE_NAME, baseband_facts, human_bytes, notes_html, read_baseband_dir,
-                        read_notes, run_blocking, timeline_rows, utc_minute)
+from .datafiles import (TIMELINE_NAME, baseband_facts, human_bytes, join_triggers, notes_html,
+                        read_baseband_dir, read_notes, run_blocking, timeline_rows, utc_minute)
 from . import dishlabels
 from .instrument import (CRATE_OUTLET, PAGE_POLL_S, SWITCH_OUTLET, worst_tone, ago, board_layout, flow_diagram,
                          health_tone, host_health, job_tone, job_word, node_tone, outlet_watts,
@@ -1418,6 +1418,10 @@ def partial_files():
                          else (baseband.get("dirs") or [], None))
         baseband_view = {"root": baseband, "rows": rows, "archived": monitor is not None,
                          "summary": summary}
+    # The triggered dumps, each with the trigger choco forwarded for it.
+    raw = result.get("baseband_raw")
+    triggered = ({"root": raw, "rows": join_triggers(raw, _trigger_log().forwards, time.time())}
+                 if raw is not None else None)
     # The calibrated nights are one line, not a table: the gains of every
     # night as one item.
     calibration = result.get("calibration")
@@ -1426,7 +1430,7 @@ def partial_files():
         gains_view = {"root": calibration, "archived": monitor is not None,
                       **gains_item(calibration, monitor.dirs if monitor is not None else None)}
     return render_template("_files_table.html", scan=result, rendered=rendered, views=views,
-                           baseband=baseband_view, gains=gains_view,
+                           baseband=baseband_view, triggered=triggered, gains=gains_view,
                            archive=monitor.to_dict() if monitor is not None else None,
                            transfer=_transfer_status(), now_ts=time.time())
 

@@ -29,6 +29,11 @@ ACQ_NAME_RE = re.compile(r"^acq_\d{8}")
 #: into ``baseband_subset.<first sample>.h5`` parts plus its ``merge.log``).
 MERGED_NAME_RE = re.compile(r"^\d{8}T\d{6}Z_merged$")
 MERGE_LOG_NAME = "merge.log"
+#: A triggered dump as kotekan's receiver writes it (``BasebandWriter``):
+#: ``baseband_raw_<event_id>/baseband_<event_id>_<freq_id>.data``, a file
+#: per frequency of every node that took the trigger.
+RAW_DUMP_NAME_RE = re.compile(r"^baseband_raw_(\d+)$")
+RAW_DUMP_FILE_RE = re.compile(r"^baseband_\d+_\d+\.data$")
 #: A calibrated night's product directory (jobs/calibration):
 #: ``<acquisition>_<YYYYMMDD>``, the UTC date of the transit.
 NIGHT_NAME_RE = re.compile(r"^acq_\d{8}_\d{6}_\d+_\d{8}$")

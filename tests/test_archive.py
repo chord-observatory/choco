@@ -231,7 +231,7 @@ def calibration(tmp_path):
     return root
 
 
-def _app(configs_dir, roots, archive=None, baseband=None, calibration=None):
+def _app(configs_dir, roots, archive=None, baseband=None, calibration=None, baseband_raw=None):
     from choco.app import _DEFAULT_CONFIG
     config = dict(_DEFAULT_CONFIG)
     config["vis_files"] = {"roots": [str(r) for r in roots], "ttl": 30}
@@ -241,6 +241,8 @@ def _app(configs_dir, roots, archive=None, baseband=None, calibration=None):
         config["vis_files"]["baseband"] = str(baseband)
     if calibration:
         config["vis_files"]["calibration"] = str(calibration)
+    if baseband_raw:
+        config["vis_files"]["baseband_raw"] = str(baseband_raw)
     app = create_app(configs_dir=configs_dir, config=config)
     app.config["TESTING"] = True
     app.config["state_dir"] = configs_dir.parent / "state"
@@ -446,6 +448,42 @@ class TestBasebandTable:
         client.get("/partials/files")
         body = client.get(f"/files/baseband/{MERGED}").get_data(as_text=True)
         assert "No part file to read" in body and "start on corrcal" in body
+
+
+class TestTriggeredTable:
+    def test_dumps_with_their_triggers(self, configs_dir, roots, tmp_path):
+        import json
+        raw = tmp_path / "baseband_raw"
+        for event_id, n in ((11, 2), (1796422454832, 1)):
+            d = raw / f"baseband_raw_{event_id}"
+            d.mkdir(parents=True)
+            for i in range(n):
+                f = d / f"baseband_{event_id}_{1000 + i}.data"
+                f.write_bytes(b"d" * 100)
+                os.utime(f, (5000, 5000))
+        app = _app(configs_dir, roots, baseband_raw=raw)
+        log = app.config["state_dir"] / "server" / "baseband_triggers.jsonl"
+        log.parent.mkdir(parents=True)
+        request = {"dm": 242.4, "duration_nano": 100000000}
+        with open(log, "w") as fh:
+            for event_id, nodes in ((11, {"cx/a": {"1000": {}, "1001": {}}}),
+                                    (12, {"cx/a": {"1000": {}}, "cx/b": {}})):
+                fh.write(json.dumps({"time": "2026-11-27T17:31:58.395+00:00", "result": "forwarded",
+                                     "sender": "chime", "event_id": event_id, "request": request,
+                                     "nodes": nodes}) + "\n")
+        client = app.test_client()
+        login(client)
+        body = client.get("/partials/files").get_data(as_text=True)
+        tail = body[body.index(str(raw)):]
+        assert re.search(r"2 triggered dumps ·\s+3 files ·\s+300 B", tail)
+        assert re.search(r'>11</td>.*?chime.*?242\.4.*?0\.1 s.*?class="t-ok"[^>]*>2 of 2<', tail, re.S)
+        assert re.search(r'>12</td>.*?class="t-bad"[^>]*>0 of 1<', tail, re.S)
+        assert re.search(r">1796422454832</td>.*?not by choco", tail, re.S)
+
+    def test_absent_without_the_key(self, configs_dir, roots):
+        client = _app(configs_dir, roots).test_client()
+        login(client)
+        assert "triggered dump" not in client.get("/partials/files").get_data(as_text=True)
 
 
 class TestGainsLine:

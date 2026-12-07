@@ -204,6 +204,66 @@
 {% endif %}
 {% endif %}
 
+{# The triggered dumps: kotekan's receiver's directories, each with the
+   trigger choco forwarded (none for a dump sent another way). #}
+{% if triggered %}
+{% set root = triggered.root %}
+<div class="root-header section-head">
+    <h3>{{ root.path }}</h3>
+    {% if not root.error %}
+    <small>{{ root.dirs | length }} triggered dump{{ '' if root.dirs | length == 1 else 's' }} ·
+           {{ root.files }} file{{ '' if root.files == 1 else 's' }} ·
+           {{ root.bytes | filesize }}</small>
+    {% endif %}
+</div>
+{% if root.error %}
+<div class="notice notice-bad">{{ root.error }}</div>
+{% elif not triggered.rows %}
+<p class="note">No triggered dumps.</p>
+{% else %}
+<table class="files stack">
+    <thead>
+        <tr>
+            <th>Event</th>
+            <th>Triggered (UTC)</th>
+            <th>Sender</th>
+            <th style="text-align: right;">DM</th>
+            <th style="text-align: right;">Length</th>
+            <th style="text-align: right;" title="The files here, of the number the nodes said they would send (one per frequency)">Files</th>
+            <th style="text-align: right;">Size</th>
+            <th style="text-align: right;">Newest</th>
+        </tr>
+    </thead>
+    <tbody>
+    {% for d in triggered.rows %}
+    {% set t = d.trigger %}
+        <tr>
+            <td class="name stack-lead" title="{{ d.name }}">{{ d.event_id if d.event_id is not none else d.name }}{% if d.error %}
+                <br><small class="err">{{ d.error }}</small>{% endif %}</td>
+            <td class="span stack-end" data-label="triggered"><small>{{ d.when | utc_minute if d.when else '—' }}</small></td>
+            <td data-label="sender">{% if t %}{{ t.sender or '—' }}{% else %}<small class="muted" title="choco has no record of this trigger: it was sent to the nodes another way">not by choco</small>{% endif %}</td>
+            <td class="num" data-label="DM">{{ '%.1f' % t.dm if t and t.dm is not none else '—' }}</td>
+            <td class="num" data-label="length">{{ '%g s' % t.duration_s if t and t.duration_s is not none else '—' }}</td>
+            <td class="num" data-label="files">
+            {%- if d.state == 'complete' -%}
+                <small class="t-ok" title="every file the nodes named is here">{{ d.files }} of {{ d.expected }}</small>
+            {%- elif d.state == 'arriving' -%}
+                <small class="t-info" title="the nodes are still sending">{{ d.files }} of {{ d.expected }}</small>
+            {%- elif d.state == 'incomplete' -%}
+                <small class="t-{{ 'bad' if d.files == 0 else 'warn' }}" title="{{ t.answered }} of {{ t.asked }} nodes named files; not all of them came">{{ d.files }} of {{ d.expected }}</small>
+            {%- else -%}
+                {{ d.files }}
+            {%- endif -%}
+            </td>
+            <td class="num" data-label="size">{{ d.bytes | filesize }}</td>
+            <td class="num" data-label="newest"><small>{{ since(d.newest, now_ts) if d.newest else '—' }}</small></td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{% endif %}
+{% endif %}
+
 {# The nightly calibration's gains: one line for all of them. #}
 {% if gains %}
 {% set root = gains.root %}
