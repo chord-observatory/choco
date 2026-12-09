@@ -580,11 +580,11 @@ If `targets.yaml` is edited by hand and has an error, the job fails (red tag) an
 
 ## Event map
 
-The [eventmap job](jobs/eventmap/) (`choco-eventmap.timer`, once a day at 00:30 UTC) draws the map of the incoherent search's events on the Incoherent beam page. It reads the lines that the search added to its `candidate_file` (`/etc/choco/eventmap.yaml`) since the last run. It keeps each event in compact form, one file for each UTC day (about 1 MB a day), and draws every day that it keeps as one map: local sidereal time across, DM up. A source transits at the same sidereal time every day, so its events add up from day to day. A cell is the sum of the S/N of its events, divided by the number of days with data at that sidereal time. Events flagged `undispersed` are left out.
+The [eventmap job](jobs/eventmap/) (`choco-eventmap.timer`, twice a day at 00:30 and 12:30 UTC) draws the map of the incoherent search's events on the Incoherent beam page. It reads the lines that the search added to its `candidate_file` (`/etc/choco/eventmap.yaml`) since the last run. It keeps each event in compact form, one file for each UTC day (about 1 MB a day), and draws every day that it keeps as one map: local sidereal time across, DM up. A source transits at the same sidereal time every day, so its events add up from day to day. A cell is the sum of the S/N of its events, divided by the number of days with data at that sidereal time. Events flagged `undispersed` are left out.
 
 The job keeps its read position as a byte offset. If the candidate file is replaced or becomes shorter, the job reads it again from the start; an event that it already keeps is not counted again. It sends nothing to choco or kotekan.
 
-The job's files are in `/var/lib/choco/eventmap`: `events/<YYYY-MM-DD>.npy`, `eventmap.png`, `state.json` (the read position and what the map holds) and `run.json`. The tag of the Incoherent beam item is this job's health; it is `stale` when the map is more than two days old.
+The job's files are in `/var/lib/choco/eventmap`: `events/<YYYY-MM-DD>.npy`, `eventmap.png`, `state.json` (the read position and what the map holds) and `run.json`. The tag of the Incoherent beam item is this job's health; it is `stale` when the map is more than a day old.
 
 ## Dump plots
 
@@ -671,7 +671,7 @@ jobs/               # One dir per job: systemd units, code, tests; run-job.sh ru
 ├── waterfall/      # Append-only visibility waterfall PNGs (2 min timer)
 ├── mapmaker/       # Drift-scan sky maps, frequency as hue, sky + last day (2 min timer); CLEAN of the sky map (15 min timer)
 ├── orbits/         # Satellite orbit elements into the orbit archive (8 h timer); orbit_archive.py reads it
-├── eventmap/       # The incoherent search's events stacked by sidereal time (daily)
+├── eventmap/       # The incoherent search's events stacked by sidereal time (twice a day)
 ├── dumpplot/       # A dedispersed plot of each triggered baseband dump (5 min timer)
 └── acqnotes/       # Per-acquisition README + acq_info.yaml written into subset/ (hourly); timeline.yaml is curated history
 configs/            # nodes.yaml, vars.yaml, pdb_map.csv, the config library (<dir>/<file>.j2, legacy <group>/<node>.yaml|.j2)

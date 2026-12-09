@@ -22,6 +22,6 @@ CPUQuota=100%
 CPUWeight=20
 # Measured 2026-12-09 on the whole file (434 MB, 751 000 lines, 21 days):
 # 15 s and 0.44 GB for the first run, which reads everything.  Later runs
-# read a day's lines; the map loads every day kept (about 1 MB each).
+# read half a day's lines; the map loads every day kept (about 1 MB each).
 MemoryHigh=1G
 MemoryMax=2G

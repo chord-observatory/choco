@@ -1,5 +1,5 @@
 # eventmap job config: /etc/choco/eventmap.yaml, seeded from this file by
-# ./choco.sh install.  Once a day the job reads the lines the incoherent
+# ./choco.sh install.  Twice a day the job reads the lines the incoherent
 # search added to its candidate file, keeps them in compact form and draws
 # every day kept, stacked by sidereal time, for the Incoherent beam page.
 # The kept events, the map, state.json and run.json live in the job's

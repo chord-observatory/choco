@@ -490,7 +490,8 @@ the file name is the configured source name and the clock.
 The user asked for the heat map of the incoherent search's candidates,
 made by hand in 2026-11 (``~/tmp/frb-trigger/night1121/heat_lst.py``), to
 be drawn every day on the incoherent beam page.  The job is that script
-run daily on the candidate file: the same cells (3 min of sidereal time by
+run on the candidate file twice a day (00:30 and 12:30 UTC, the user,
+12-09: a run reads only the new lines, a few seconds): the same cells (3 min of sidereal time by
 4 % in DM, 3–1500), the same weight (the sum of S/N, per day with data at
 that sidereal time) and the same cut (``undispersed`` lines out).
 

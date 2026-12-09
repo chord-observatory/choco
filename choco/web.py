@@ -1767,13 +1767,13 @@ _JOBS: dict[str, dict] = {
         "page": "/beams",
         "pushes": ("updatable_config/bb_tracking_beams", "bb_write_enabled"),
     },
-    # eventmap redraws its map once a day and rewrites its state file
-    # with it, so the mtime is "last map"; a state older than two days
+    # eventmap redraws its map twice a day and rewrites its state file
+    # with it, so the mtime is "last map"; a state older than a day
     # means the timer has stopped.  Its page is /incoherent, under the
     # search it draws.
     "eventmap": {
         "label": "Event map", "unit": "choco-eventmap.service",
-        "state": STATE_NAME, "run": RUN_NAME, "stale_after_s": 2 * 86400,
+        "state": STATE_NAME, "run": RUN_NAME, "stale_after_s": 86400,
         "mtime_label": "last map", "page": "/incoherent",
     },
     # dumpplot rewrites its state file on every run (every 5 min), so the

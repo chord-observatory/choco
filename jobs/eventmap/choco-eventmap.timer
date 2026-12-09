@@ -1,8 +1,8 @@
 [Unit]
-Description=the incoherent search's events stacked by sidereal time (daily)
+Description=the incoherent search's events stacked by sidereal time (twice a day)
 
 [Timer]
-OnCalendar=*-*-* 00:30:00 UTC
+OnCalendar=*-*-* 00,12:30:00 UTC
 RandomizedDelaySec=5min
 Persistent=true
 
