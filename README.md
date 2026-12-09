@@ -45,7 +45,7 @@ The install script also:
 - Symlinks the `choco` command-line client (the venv's `choco` console script; see JSON API below) to `/usr/local/bin/choco`; the daemon's entry point is `choco-server`
 - Sets up iptables rules to redirect ports 443 -> 5000 and 80 -> 8080 (persisted via `iptables-persistent`)
 - Installs and enables a systemd service that starts on boot and restarts on failure. The service runs as the `choco` account, not as root, with the systemd sandbox on (`jobs/choco.service`). The install stops if that account does not exist. It gives `choco` the `/etc/choco/configs/` tree, which choco writes, and makes `/etc/choco/config.yaml` mode 640, group `choco`. The self-signed certificate is in `/var/lib/choco/server/`
-- Installs every job's units from `jobs/*/choco-*.{service,timer}` (EOP, bffs, calibration, waterfall, mapmaker, pointing, acqnotes, tracking, orbits), enabling the services and starting the timers; every unit runs its script through `jobs/run-job.sh`
+- Installs every job's units from `jobs/*/choco-*.{service,timer}` (EOP, bffs, calibration, waterfall, mapmaker, pointing, acqnotes, tracking, orbits, eventmap), enabling the services and starting the timers; every unit runs its script through `jobs/run-job.sh`
 - Seeds `/etc/choco/config.yaml` (from the repo's local `config.yaml` or the template) and `/etc/choco/configs/` from the repo's `configs/` directory on first install, and each job's config (`<job>.yaml`, from `jobs/<job>/<job>.example.yaml`; the first `eop.yaml` takes its values from the `eop:` block of an older `config.yaml`); on subsequent installs, prompts whether to overwrite kotekan configs (use `--overwrite-configs` or `--keep-configs` to skip the prompt) and **never overwrites** the deployed `config.yaml`, edited job configs, or `configs/pdb_map.csv` — a diverged repo copy is staged as `config.yaml.new` / `pdb_map.csv.new` instead
 
 Re-running `sudo ./choco.sh install` is safe — **it never overwrites a deployed `/etc/choco/config.yaml`**. Before it restarts anything, it loads that config with the new code. If the config has a key that the new version no longer accepts, the install stops and names the key, and the running choco is not touched. On first install the config is seeded from the repo's local `config.yaml` (or the template) with `configs_dir` rewritten to `/etc/choco/configs`; on later installs, if the repo copy differs from what's deployed, the incoming version is staged as `/etc/choco/config.yaml.new` for manual merging and the deployed file is left alone. Kotekan configs prompt before overwriting; `configs/pdb_map.csv` — the master PDB channel map, which may be the only authoritative record of that wiring — is excluded from that overwrite entirely and gets the same seed-once-then-stage-a-`.new` treatment as `config.yaml`; iptables rules are deduplicated. The unit files in `jobs/` are the source of truth for the services' limits: the install removes any `systemctl set-property` override on a choco unit (a memory line raised at runtime, say) and prints what it held, so a value meant to stay goes into the unit file. The venv is pruned to the lock as well: a package the lock no longer names is uninstalled, since pip never removes a dependency choco dropped, and `./choco.sh audit` lists such leftovers, with their advisories, until an install removes them.
@@ -391,7 +391,7 @@ and provisions the **CHOCO** Grafana dashboard and the `Choco*` alerts from it.
   unconfigured / unknown; `data` and `instrument`: ok / degraded / down / unconfigured / unknown;
   `archive`: ok / down / unconfigured / unknown;
   `gnss`: ok / stale / degraded / down / unconfigured / unknown;
-  `eop`, `bffs`, `calibration`, `waterfall`, `pointing`, `mapmaker`, `acqnotes`, `tracking`, `orbits`: ok / degraded / stale /
+  `eop`, `bffs`, `calibration`, `waterfall`, `pointing`, `mapmaker`, `acqnotes`, `tracking`, `orbits`, `eventmap`: ok / degraded / stale /
   failed / never_run / unknown — degraded = the job exited 2, meaning a
   dependency or input problem rather than a broken job)
 - `choco_monitor_last_polled_timestamp_seconds{monitor}`, `choco_monitor_last_seen_timestamp_seconds{monitor}`
@@ -578,6 +578,14 @@ The job's files are in `/var/lib/choco/tracking`: `targets.yaml` (the list; the 
 
 If `targets.yaml` is edited by hand and has an error, the job fails (red tag) and changes nothing: the beams stay as they were. If a list edited by hand needs more than 16 beams, the job leaves the windows that open last without a beam and reports it (yellow tag).
 
+## Event map
+
+The [eventmap job](jobs/eventmap/) (`choco-eventmap.timer`, once a day at 00:30 UTC) draws the map of the incoherent search's events on the Incoherent beam page. It reads the lines that the search added to its `candidate_file` (`/etc/choco/eventmap.yaml`) since the last run. It keeps each event in compact form, one file for each UTC day (about 1 MB a day), and draws every day that it keeps as one map: local sidereal time across, DM up. A source transits at the same sidereal time every day, so its events add up from day to day. A cell is the sum of the S/N of its events, divided by the number of days with data at that sidereal time. Events flagged `undispersed` are left out.
+
+The job keeps its read position as a byte offset. If the candidate file is replaced or becomes shorter, the job reads it again from the start; an event that it already keeps is not counted again. It sends nothing to choco or kotekan.
+
+The job's files are in `/var/lib/choco/eventmap`: `events/<YYYY-MM-DD>.npy`, `eventmap.png`, `state.json` (the read position and what the map holds) and `run.json`. The tag of the Incoherent beam item is this job's health; it is `stale` when the map is more than two days old.
+
 ## Satellite orbits
 
 The [orbits job](jobs/orbits/) (`choco-orbits.timer`, three times a day) fetches the current orbit elements of the catalogued objects and keeps every fetch. The sources publish only the newest element set of each object. To find where a satellite was during an observation, you need the set that was current at that time, so the job keeps them all. It sends nothing to choco or kotekan.
@@ -655,6 +663,7 @@ jobs/               # One dir per job: systemd units, code, tests; run-job.sh ru
 ├── waterfall/      # Append-only visibility waterfall PNGs (2 min timer)
 ├── mapmaker/       # Drift-scan sky maps, frequency as hue, sky + last day (2 min timer); CLEAN of the sky map (15 min timer)
 ├── orbits/         # Satellite orbit elements into the orbit archive (8 h timer); orbit_archive.py reads it
+├── eventmap/       # The incoherent search's events stacked by sidereal time (daily)
 └── acqnotes/       # Per-acquisition README + acq_info.yaml written into subset/ (hourly); timeline.yaml is curated history
 configs/            # nodes.yaml, vars.yaml, pdb_map.csv, the config library (<dir>/<file>.j2, legacy <group>/<node>.yaml|.j2)
 tests/              # pytest; test_<module>.py per module, test_web_<area>.py for routes, test_route_auth.py sweeps every route's exposure

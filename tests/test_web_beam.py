@@ -6,7 +6,7 @@ from unittest.mock import PropertyMock, patch
 from choco import beam
 from choco.state import Node
 
-from tests.helpers import login
+from tests.helpers import job_dir, login
 from tests.test_beam import SEARCH, candidate, frame
 
 
@@ -21,7 +21,7 @@ def desired(value):
 
 class TestBeamPage:
     def test_requires_login(self, client):
-        for path in ("/incoherent", "/incoherent/waterfall", "/triggers"):
+        for path in ("/incoherent", "/incoherent/waterfall", "/incoherent/eventmap.png", "/triggers"):
             assert client.get(path, follow_redirects=False).status_code == 302
 
     def test_menu_lists_the_beam_pages_under_acquisitions(self, client):
@@ -38,13 +38,27 @@ class TestBeamPage:
             resp = client.get(path, follow_redirects=False)
             assert resp.status_code == 302 and resp.headers["Location"].endswith("/incoherent")
 
-    def test_page_without_a_search(self, client):
+    def test_page_without_a_search(self, client, jobs):
         login(client)
         body = client.get("/incoherent").data.decode()
         assert "nothing to draw" in body and "static/beam.js" not in body
         assert "no search with a candidate_file" in body
+        assert "No map yet" in body
+        assert client.get("/incoherent/eventmap.png").status_code == 404
 
-    def test_page_with_a_search(self, client, tmp_path):
+    def test_the_event_map(self, app, client, jobs):
+        login(client)
+        png =b"\x89PNG\r\n\x1a\n" + b"\0" * 8
+        (job_dir(app, "eventmap") / "eventmap.png").write_bytes(png)
+        body = client.get("/incoherent").data.decode()
+        assert 'src="/incoherent/eventmap.png"' in body and "No map yet" not in body
+        assert 'hx-get="/partials/service-status/eventmap"' in body
+        resp = client.get("/incoherent/eventmap.png")
+        assert resp.status_code == 200 and resp.data == png and resp.mimetype == "image/png"
+        resp = client.get("/service/eventmap", follow_redirects=False)
+        assert resp.status_code == 302 and resp.headers["Location"].endswith("/incoherent")
+
+    def test_page_with_a_search(self, client, tmp_path, jobs):
         login(client)
         (tmp_path / "c.jsonl").write_text(json.dumps(candidate(1795807533.4, cutout=3)) + "\n")
         with desired(config(tmp_path)):

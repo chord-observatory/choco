@@ -94,6 +94,7 @@ jobs/               # One dir per job: systemd units, code, tests; run-job.sh ru
 ├── pointing/       # Dish pointing from the site's angle table into vars.yaml (10 min timer); pauses the nodes it re-renders
 ├── tracking/       # kotekan's tracking beams on the Beams page's targets around transit, and the switch that writes their power (1 min timer)
 ├── orbits/         # Satellite orbit elements into the orbit archive on cs00 (8 h timer); orbit_archive.py (stdlib) is the archive's layout and reader
+├── eventmap/       # The incoherent search's candidate file, kept a day a file and drawn stacked by sidereal time for /incoherent (daily)
 └── acqnotes/       # Per-acquisition README + acq_info.yaml written into subset/ (hourly); timeline.yaml is curated history
 configs/            # nodes.yaml, vars.yaml, pdb_map.csv, wiring.csv, the config library (<dir>/<file>.j2, legacy <group>/<node>.yaml|.j2)
 tests/              # pytest; test_<module>.py per module, test_web_<area>.py for routes, test_route_auth.py sweeps every route's exposure

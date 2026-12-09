@@ -1,0 +1,10 @@
+[Unit]
+Description=the incoherent search's events stacked by sidereal time (daily)
+
+[Timer]
+OnCalendar=*-*-* 00:30:00 UTC
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -485,6 +485,41 @@ untrusted (bounded, a zip of exactly one member, the two key columns, a
 floor on the row count) and nothing from it reaches a path or a command:
 the file name is the configured source name and the clock.
 
+## eventmap: the search's events by sidereal time (2026-12-09)
+
+The user asked for the heat map of the incoherent search's candidates,
+made by hand in 2026-11 (``~/tmp/frb-trigger/night1121/heat_lst.py``), to
+be drawn every day on the incoherent beam page.  The job is that script
+run daily on the candidate file: the same cells (3 min of sidereal time by
+4 % in DM, 3–1500), the same weight (the sum of S/N, per day with data at
+that sidereal time) and the same cut (``undispersed`` lines out).
+
+**Why S/N, and not a heavier weight.**  The user asked whether weighting
+by significance would bring out more.  Tested on the 11-23..11-30 week
+(338 000 lines): for each catalogue pulsar in the beam, the maximum over
+a window of 5 × 3 cells at its sidereal time and DM, against the 99th
+percentile of the same window at the other sidereal times.  Count and
+S/N score the same; S/N − 5.4 and S/N² raise the bright pulsars (Crab,
+B1237+25: ×3–10) and lower B1919+21, whose events are many and faint; no
+weight lifts any pulsar not already seen above the 99th percentile.  A
+ratio to each DM row's level flattens the background's rise with DM but
+makes the sparse low-DM rows noisy.  More days is what helps a faint
+source, so the map stacks every day kept.
+
+**Files a day, the offset a hint.**  The candidate file grows by about
+27 MB (48 000 lines) a day; the compact form is 19 bytes an event, a
+``.npy`` per UTC day.  A run reads from the byte offset in
+``state.json`` to the last complete line.  If the file was replaced
+(another inode) or cut short, the run reads from the start, and the merge
+keeps each event once (``np.unique`` on the whole record), so a reread
+never counts twice.  The first run (434 MB, 751 000 lines, 21 days) took
+15 s and 0.44 GB on chord-gateway.
+
+The pulsar labels are the 2026-11 study's list (seen in the stack, or
+S400 ≥ 20 / S600 ≥ 15 mJy within 8° of the pointing) at hand-placed label
+positions; the axes are fixed, so the positions stay right.  They mark
+where to look, not what was detected.
+
 ## EOP merge policy
 
 ``jobs/eop/eop_update.py::merge_tables`` is **append-only and no-overwrite**.

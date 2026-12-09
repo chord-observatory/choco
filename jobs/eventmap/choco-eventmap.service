@@ -1,0 +1,27 @@
+[Unit]
+Description=choco job: the incoherent search's events stacked by sidereal time
+# Not tied to choco.service: the job only reads the candidate file and
+# writes its own directory, which choco reads when a page asks.
+After=remote-fs.target
+
+[Service]
+Type=oneshot
+# systemd owns /var/lib/choco/eventmap (creates it with the right
+# ownership) and exports it as $STATE_DIRECTORY; the kept events
+# (events/<day>.npy, about 1 MB a day), eventmap.png, state.json and
+# run.json live there.
+StateDirectory=choco/eventmap
+User=choco
+Group=choco
+ExecStart=/opt/choco/jobs/run-job.sh eventmap/eventmap.py /etc/choco/eventmap.yaml
+# No Restart: a run that fails (the mount unavailable) is retried by the
+# next timer tick.  Exit 2 = degraded; 1 = config error / bug.
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=100%
+CPUWeight=20
+# Measured 2026-12-09 on the whole file (434 MB, 751 000 lines, 21 days):
+# 15 s and 0.44 GB for the first run, which reads everything.  Later runs
+# read a day's lines; the map loads every day kept (about 1 MB each).
+MemoryHigh=1G
+MemoryMax=2G

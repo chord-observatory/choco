@@ -1767,6 +1767,15 @@ _JOBS: dict[str, dict] = {
         "page": "/beams",
         "pushes": ("updatable_config/bb_tracking_beams", "bb_write_enabled"),
     },
+    # eventmap redraws its map once a day and rewrites its state file
+    # with it, so the mtime is "last map"; a state older than two days
+    # means the timer has stopped.  Its page is /incoherent, under the
+    # search it draws.
+    "eventmap": {
+        "label": "Event map", "unit": "choco-eventmap.service",
+        "state": STATE_NAME, "run": RUN_NAME, "stale_after_s": 2 * 86400,
+        "mtime_label": "last map", "page": "/incoherent",
+    },
     # orbits rewrites its state file on every run that asks a source,
     # failed or not, and its timer asks one every 8 h: an older state
     # means the timer has stopped.  run.json names a source that failed.
@@ -1859,7 +1868,7 @@ MENU = (
     ("Data", (
         ("Acquisitions", "/files", "data", ("/waterfall/",)),
         ("Tracking beams", "/beams", "tracking", ()),
-        ("Incoherent beam", "/incoherent", None, ("/beam", "/triggering")),
+        ("Incoherent beam", "/incoherent", "eventmap", ("/beam", "/triggering")),
         ("Triggered dumps", "/triggers", None, ()),
         ("Sky maps", "/service/mapmaker", "mapmaker", ()),
         ("Stellarium", STELLARIUM_URL, None, ()),
@@ -3623,14 +3632,29 @@ def beam_redirect():
 @bp.route("/incoherent")
 @login_required
 def beam_page():
-    """The incoherent beam: the newest events of its search and the
-    live waterfall of the samples the search sees (``choco.beam``)."""
+    """The incoherent beam: the newest events of its search, the live
+    waterfall of the samples the search sees (``choco.beam``), and the
+    eventmap job's map of every day's events."""
     node, stage = beam.find_search(_registry().nodes.values())
     buffer_name = stage.get("waterfall_buf") if stage else None
+    context = _service_page_context("eventmap", _service_registry()["eventmap"])
+    context.update(_beam_events_context())
     return render_template(
         "beam.html", node=node, has_waterfall=isinstance(buffer_name, str),
         axis=beam.freq_axis(stage) if stage else None, poll_ms=BEAM_POLL_MS,
-        **_beam_events_context())
+        name="eventmap", nlines=_journal_lines_arg(),
+        has_map=(_state_root() / "eventmap" / EVENTMAP_IMAGE).is_file(), **context)
+
+
+#: The eventmap job's map, in its state directory.
+EVENTMAP_IMAGE = "eventmap.png"
+
+
+@bp.route("/incoherent/eventmap.png")
+@login_required
+def eventmap_png():
+    """The eventmap job's map; 404 until it has drawn one."""
+    return _send_png(_state_root() / "eventmap" / EVENTMAP_IMAGE)
 
 
 @bp.route("/partials/incoherent/events")

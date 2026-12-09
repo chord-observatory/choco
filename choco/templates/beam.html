@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_service_macros.html" import job_tone, job_label, tag %}
 
 {% block title %}Incoherent beam — CHOCO{% endblock %}
 
@@ -31,6 +32,7 @@ table.beam-table td.beam-refused { color: var(--warn-text, var(--pico-muted-colo
 .beam-key select { width: auto; margin: 0; padding: 0.1em 1.8em 0.1em 0.4em; font-size: 1em; height: auto;
                    font-family: inherit; background-position: center right 0.4em; }
 .beam-key input[type=range] { width: 6em; margin: 0; }
+img.eventmap { display: block; width: 100%; height: auto; margin: 0.5em 0 1em 0; }
 {% endblock %}
 
 {% block content %}
@@ -74,6 +76,32 @@ table.beam-table td.beam-refused { color: var(--warn-text, var(--pico-muted-colo
     </div>
 </div>
 {% endif %}
+
+<section id="job">
+<div class="section-head">
+    <h3>Events by sidereal time</h3>
+    {{ tag(job_tone(job.health, job.running), job_label(job.health, job.running)) }}
+</div>
+<p class="note">Every event the search listed, stacked by local sidereal time: a source transits at the
+    same sidereal time every day, so its events add up from day to day. A cell is the sum of the S/N of
+    its events, divided by the number of days with data at that sidereal time. Events flagged
+    undispersed are left out. The labels mark catalogue pulsars within 8&deg; of the pointing. The job
+    reads the new lines of the candidate file and draws the map once a day.</p>
+{% if has_map %}
+<a href="{{ request.script_root }}/incoherent/eventmap.png"><img class="eventmap"
+   src="{{ request.script_root }}/incoherent/eventmap.png" alt="The search's events by sidereal time and DM"></a>
+{% else %}
+<p class="note">No map yet: the job has not drawn one.</p>
+{% endif %}
+<div id="service-status"
+     hx-get="{{ request.script_root }}/partials/service-status/{{ name }}"
+     hx-trigger="every 30s"
+     hx-swap="innerHTML">
+{% include "_service_status.html" %}
+</div>
+{% set lines_href = request.script_root ~ '/incoherent' %}{% set lines_anchor = '#job' %}
+{% include "_service_tail.html" %}
+</section>
 {% endblock %}
 
 {% block scripts %}
