@@ -21,42 +21,63 @@ def desired(value):
 
 class TestBeamPage:
     def test_requires_login(self, client):
-        assert client.get("/triggering", follow_redirects=False).status_code == 302
-        assert client.get("/triggering/waterfall", follow_redirects=False).status_code == 302
+        for path in ("/incoherent", "/incoherent/waterfall", "/triggers"):
+            assert client.get(path, follow_redirects=False).status_code == 302
 
-    def test_menu_has_triggering_under_acquisitions(self, client):
+    def test_menu_lists_the_beam_pages_under_acquisitions(self, client):
         login(client)
         body = client.get("/files").data.decode()
-        assert (body.index('href="/files"') < body.index('href="/triggering"')
+        assert (body.index('href="/files"') < body.index('href="/beams"')
+                < body.index('href="/incoherent"') < body.index('href="/triggers"')
                 < body.index("Sky maps"))
+        assert "Tracking beams" in body and "Triggered dumps" in body
 
-    def test_the_old_address_redirects(self, client):
+    def test_the_old_addresses_redirect(self, client):
         login(client)
-        resp = client.get("/beam", follow_redirects=False)
-        assert resp.status_code == 302 and resp.headers["Location"].endswith("/triggering")
+        for path in ("/beam", "/triggering"):
+            resp = client.get(path, follow_redirects=False)
+            assert resp.status_code == 302 and resp.headers["Location"].endswith("/incoherent")
 
     def test_page_without_a_search(self, client):
         login(client)
-        body = client.get("/triggering").data.decode()
+        body = client.get("/incoherent").data.decode()
         assert "nothing to draw" in body and "static/beam.js" not in body
         assert "no search with a candidate_file" in body
 
-    def test_page_with_a_search(self, client, app, tmp_path):
+    def test_page_with_a_search(self, client, tmp_path):
         login(client)
         (tmp_path / "c.jsonl").write_text(json.dumps(candidate(1795807533.4, cutout=3)) + "\n")
-        log = app.config["state_dir"] / "server" / "baseband_triggers.jsonl"
-        log.parent.mkdir(parents=True)
-        log.write_text(json.dumps({"time": "2026-11-27T17:07:40.094+00:00", "sender": "chime",
-                                   "result": "forwarded", "event_id": 10103,
-                                   "request": {"dm": 242.4}, "nodes": {"cx/cx1": {}}}) + "\n")
         with desired(config(tmp_path)):
-            body = client.get("/triggering").data.decode()
-            partial = client.get("/partials/triggering/events").data.decode()
+            body = client.get("/incoherent").data.decode()
+            partial = client.get("/partials/incoherent/events").data.decode()
         assert 'id="beam-waterfall"' in body and "static/beam.js" in body
         assert 'data-column-mhz="1.5625"' in body
         for text in (body, partial):
             assert "19:25:33" in text and "300.5" in text        # the candidate
-            assert "10103" in text and "242.4" in text and "0 / 1" in text
+        assert "<html" not in partial
+
+
+class TestTriggersPage:
+    def test_empty(self, client):
+        login(client)
+        assert "No baseband trigger on record" in client.get("/triggers").data.decode()
+
+    def test_lists_the_triggers_newest_first(self, client, app):
+        login(client)
+        log = app.config["state_dir"] / "server" / "baseband_triggers.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text(
+            json.dumps({"time": "2026-11-27T17:07:40.094+00:00", "sender": "chime",
+                        "result": "forwarded", "event_id": 10103, "request": {"dm": 242.4},
+                        "nodes": {"cx/cx1": {}, "cx/cx2": {"a": 1, "b": 2}}}) + "\n"
+            + json.dumps({"time": "2026-11-27T17:08:00.000+00:00", "sender": "chime",
+                          "result": "too_soon", "event_id": 10104}) + "\n")
+        body = client.get("/triggers").data.decode()
+        partial = client.get("/partials/triggers").data.decode()
+        for text in (body, partial):
+            assert "2026-11-27 17:07:40" in text and "242.4" in text
+            assert "1 / 2" in text and "too_soon" in text
+            assert text.index("10104") < text.index("10103")
         assert "<html" not in partial
 
 
@@ -69,7 +90,7 @@ class TestBeamWaterfall:
 
     def test_rows_after_a_number(self, client, tmp_path):
         login(client)
-        resp, peek = self.get(client, tmp_path, "/triggering/waterfall?after=1001", [frame()])
+        resp, peek = self.get(client, tmp_path, "/incoherent/waterfall?after=1001", [frame()])
         assert resp.status_code == 200 and resp.content_type == "application/octet-stream"
         assert resp.data == bytes(range(6, 12))
         assert resp.headers["X-Beam-First"] == "1002"
@@ -84,8 +105,8 @@ class TestBeamWaterfall:
         login(client)
         (tmp_path / "c.jsonl").write_text(json.dumps(candidate(5000.0, fpga_seq=8192 * 1000)) + "\n")
         with desired(config(tmp_path)):
-            client.get("/partials/triggering/events")          # reads the candidate file
-        resp, _ = self.get(client, tmp_path, "/triggering/waterfall", [frame()])
+            client.get("/partials/incoherent/events")          # reads the candidate file
+        resp, _ = self.get(client, tmp_path, "/incoherent/waterfall", [frame()])
         assert resp.data == bytes(range(12)) and resp.headers["X-Beam-First"] == "1000"
         # The newest row, 1003, ends four rows after the candidate's sequence number.
         assert abs(float(resp.headers["X-Beam-End-Unix"]) - (5000.0 + 4 * 8192 * 5.12e-6)) < 2e-3
@@ -94,25 +115,25 @@ class TestBeamWaterfall:
         login(client)
         with desired(config(tmp_path)), \
                 patch.object(Node, "get_buffer_frame", side_effect=[frame()]) as peek:
-            assert client.get("/triggering/waterfall?after=1000").data == bytes(range(3, 12))
-            assert client.get("/triggering/waterfall?after=1002").data == bytes(range(9, 12))
+            assert client.get("/incoherent/waterfall?after=1000").data == bytes(range(3, 12))
+            assert client.get("/incoherent/waterfall?after=1002").data == bytes(range(9, 12))
         assert peek.call_count == 1
 
     def test_errors(self, client, app, tmp_path):
         login(client)
-        assert client.get("/triggering/waterfall").status_code == 404
-        resp, _ = self.get(client, tmp_path, "/triggering/waterfall?after=-1", [frame()])
+        assert client.get("/incoherent/waterfall").status_code == 404
+        resp, _ = self.get(client, tmp_path, "/incoherent/waterfall?after=-1", [frame()])
         assert resp.status_code == 400
-        resp, _ = self.get(client, tmp_path, "/triggering/waterfall?after=1e3", [frame()])
+        resp, _ = self.get(client, tmp_path, "/incoherent/waterfall?after=1e3", [frame()])
         assert resp.status_code == 400
-        resp, _ = self.get(client, tmp_path, "/triggering/waterfall", [None])
+        resp, _ = self.get(client, tmp_path, "/incoherent/waterfall", [None])
         assert resp.status_code == 502 and resp.get_json() == {"error": "kotekan unreachable"}
         app.config.pop("beam_frames")
-        resp, _ = self.get(client, tmp_path, "/triggering/waterfall",
+        resp, _ = self.get(client, tmp_path, "/incoherent/waterfall",
                            [{"error": "no full frame currently in buffer"}])
         assert resp.status_code == 404
         app.config.pop("beam_frames")
-        resp, peek = self.get(client, tmp_path, "/triggering/waterfall", [frame()],
+        resp, peek = self.get(client, tmp_path, "/incoherent/waterfall", [frame()],
                               waterfall_buf="../etc")
         assert resp.status_code == 404 and peek.call_count == 0
         assert beam.FRAME_TTL_S < 0.34          # one read per search pass at most

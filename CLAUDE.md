@@ -71,7 +71,7 @@ choco/
 ├── instrument.py   # / (front page): wiring.csv, boards from dish_inputs + crs_board_remap, InstrumentMonitor (kotekan /metrics, switch eAPI, Prometheus), flow_diagram
 ├── datafiles.py    # /files scan and the DATA badge probe (threadpooled NFS access)
 ├── waterfalls.py   # Read side of the waterfall image tree (hub-safe, cached)
-├── beam.py         # /triggering (the page was Beam until 2026-12; /beam redirects): the incoherent search's live waterfall (rows by number from its peek-held frame) and the newest candidates and relayed triggers (no Flask)
+├── beam.py         # /incoherent (the page was Beam, then Triggering, until 2026-12; both redirect): the incoherent search's live waterfall (rows by number from its peek-held frame) and the newest candidates (no Flask); the relayed triggers are /triggers
 ├── tracking.py     # /beams and the tracking job: the targets file, transit windows, how many beams a list needs (occupancy), which beam a target gets (stdlib + yaml; shared with the job)
 ├── h5read.py       # h5py subprocess for the gain archive (never imported for its deps)
 ├── dishlabels.py   # dish_inputs table (dish_table, DishType) + per-element label layout (stdlib; shared with the jobs)

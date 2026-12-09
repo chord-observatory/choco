@@ -234,7 +234,7 @@ class TriggerLog:
     shows (since this process started).  The ``event_id`` alone, whoever sent it: kotekan's receiver
     names an event's files by it and appends to a file that exists.
     ``recent`` is the newest records in brief (:func:`summarize`), for
-    the Triggering page, and ``forwards`` every forwarded event's by
+    the Triggered dumps page, and ``forwards`` every forwarded event's by
     ``event_id``, what ``/files`` matches the dumps to: a line with every
     node's reply runs to 0.7 MB, so no page reads the file.
     """
@@ -306,7 +306,7 @@ class TriggerLog:
                 logger.error(f"baseband trigger record not written to {self.path}: {e}")
 
 
-#: Records kept in memory for the Triggering page's list, newest last.
+#: Records kept in memory for the Triggered dumps page's list, newest last.
 RECENT_RECORDS = 100
 
 

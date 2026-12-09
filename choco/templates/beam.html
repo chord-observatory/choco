@@ -1,13 +1,10 @@
 {% extends "base.html" %}
 
-{% block title %}Triggering — CHOCO{% endblock %}
+{% block title %}Incoherent beam — CHOCO{% endblock %}
 
 {% block styles %}
-/* Two event lists side by side (one column below 1024 px), each a few
-   rows tall with its own scroll, so the waterfall stays on the screen. */
-.beam-events { display: grid; grid-template-columns: 1fr 1fr; gap: 0 2em; }
-@media (max-width: 1023px) { .beam-events { grid-template-columns: 1fr; } }
-.beam-events h3 { margin: 0.5rem 0 0.3rem 0; }
+/* The event list is a few rows tall with its own scroll, so the
+   waterfall stays on the screen. */
 .beam-list { max-height: 11.5em; overflow: auto; border: 1px solid var(--surface-border); border-radius: 3px; }
 table.beam-table { margin: 0; }
 table.beam-table td, table.beam-table th { font-size: 0.8em; padding: 0.2em 0.6em; white-space: nowrap; }
@@ -38,15 +35,16 @@ table.beam-table td.beam-refused { color: var(--warn-text, var(--pico-muted-colo
 
 {% block content %}
 <div class="page-head">
-    <h2><span class="crumb">{{ menu_group }}</span><span class="crumb-sep">/</span>Triggering</h2>
+    <h2><span class="crumb">{{ menu_group }}</span><span class="crumb-sep">/</span>Incoherent beam</h2>
 </div>
 <p class="note">The incoherent beam: the summed power of every feed, which the pulse search on
-    {% if node %}<code>{{ node.key }}</code>{% else %}the receiver node{% endif %} reads. Left, the search's
-    candidates that passed the intensity dump cut or have no flag; right, the baseband dump triggers
-    that choco relayed. Below, the samples as the search sees them, after the raw data mask.</p>
+    {% if node %}<code>{{ node.key }}</code>{% else %}the receiver node{% endif %} reads. First, the search's
+    candidates that passed the intensity dump cut or have no flag. Below, the samples as the search
+    sees them, after the raw data mask.</p>
 
+<h3>Events</h3>
 <div id="beam-events"
-     hx-get="{{ request.script_root }}/partials/triggering/events"
+     hx-get="{{ request.script_root }}/partials/incoherent/events"
      hx-trigger="every 5s"
      hx-swap="innerHTML">
 {% include "_beam_events.html" %}

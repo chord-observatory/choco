@@ -32,7 +32,7 @@ class TestPage:
     def test_menu_and_the_job_page(self, client, jobs):
         login(client)
         body = client.get("/files").data.decode()
-        assert body.index('href="/files"') < body.index('href="/beams"') < body.index('href="/triggering"')
+        assert body.index('href="/files"') < body.index('href="/beams"') < body.index('href="/incoherent"')
         resp = client.get("/service/tracking", follow_redirects=False)
         assert resp.status_code == 302 and resp.headers["Location"].endswith("/beams")
 

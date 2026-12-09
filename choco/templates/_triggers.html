@@ -1,0 +1,25 @@
+{% from "_service_macros.html" import since %}
+{# The Triggered dumps page's list (web._triggers_context): the newest
+   records of the trigger log in brief (trigger.summarize), newest first. #}
+{% if not triggers %}<p class="note">No baseband trigger on record.</p>
+{% else %}
+<table class="triggers stack">
+    <thead><tr><th>Event</th><th>UTC</th><th></th><th>Sender</th><th class="num">DM</th><th class="num">Length</th>
+        <th>Result</th><th class="num">Nodes</th><th class="num">Files</th></tr></thead>
+    <tbody>
+    {% for t in triggers %}
+    <tr>
+        <td class="num stack-lead">{{ t.event_id if t.event_id is not none else "—" }}</td>
+        <td class="num" data-label="UTC">{{ utc(t.unix) if t.unix else "—" }}</td>
+        <td class="muted stack-end">{{ since(t.unix, now_ts) if t.unix else "" }}</td>
+        <td data-label="sender">{{ t.sender or "—" }}</td>
+        <td class="num" data-label="DM">{{ "%.1f" | format(t.dm) if t.dm is not none else "—" }}</td>
+        <td class="num" data-label="length">{{ "%g s" | format(t.duration_s) if t.duration_s is not none else "—" }}</td>
+        <td data-label="result"{% if t.result != "forwarded" %} class="t-warn"{% endif %}>{{ t.result }}</td>
+        <td class="num" data-label="nodes">{% if t.asked is not none %}{{ t.answered }} / {{ t.asked }}{% else %}—{% endif %}</td>
+        <td class="num" data-label="files">{{ t.files if t.asked is not none else "—" }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{% endif %}

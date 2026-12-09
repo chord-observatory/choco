@@ -1858,8 +1858,9 @@ MENU = (
     )),
     ("Data", (
         ("Acquisitions", "/files", "data", ("/waterfall/",)),
-        ("Beams", "/beams", "tracking", ()),
-        ("Triggering", "/triggering", None, ("/beam",)),
+        ("Tracking beams", "/beams", "tracking", ()),
+        ("Incoherent beam", "/incoherent", None, ("/beam", "/triggering")),
+        ("Triggered dumps", "/triggers", None, ()),
         ("Sky maps", "/service/mapmaker", "mapmaker", ()),
         ("Stellarium", STELLARIUM_URL, None, ()),
     )),
@@ -3577,7 +3578,7 @@ def _trigger_log() -> trigger.TriggerLog:
     return log
 
 
-#: Events listed in each column of the beam page.
+#: Candidates listed on the incoherent beam page.
 BEAM_EVENTS = 20
 #: The beam page asks for new waterfall rows this often (ms): about one
 #: search pass, which is how often kotekan writes them.
@@ -3606,24 +3607,24 @@ def _beam_candidates(stage: dict | None) -> dict:
 def _beam_events_context() -> dict:
     _node, stage = beam.find_search(_registry().nodes.values())
     return {"candidates": _beam_candidates(stage),
-            "triggers": list(reversed(_trigger_log().recent))[:BEAM_EVENTS],
             "hms": lambda ts: time.strftime("%H:%M:%S", time.gmtime(ts)) if ts else "?",
             "now_ts": time.time()}
 
 
 @bp.route("/beam")
+@bp.route("/triggering")
 @login_required
 def beam_redirect():
-    """The page's address until 2026-12, when it became Triggering."""
+    """The page's addresses until 2026-12: Beam, then Triggering, which
+    held the relayed triggers too until they got a page of their own."""
     return redirect(url_for("web.beam_page"))
 
 
-@bp.route("/triggering")
+@bp.route("/incoherent")
 @login_required
 def beam_page():
-    """Triggering: the newest events of the incoherent beam's search and
-    of the relayed baseband triggers, and the live waterfall of the
-    samples the search sees (``choco.beam``)."""
+    """The incoherent beam: the newest events of its search and the
+    live waterfall of the samples the search sees (``choco.beam``)."""
     node, stage = beam.find_search(_registry().nodes.values())
     buffer_name = stage.get("waterfall_buf") if stage else None
     return render_template(
@@ -3632,14 +3633,14 @@ def beam_page():
         **_beam_events_context())
 
 
-@bp.route("/partials/triggering/events")
+@bp.route("/partials/incoherent/events")
 @login_required
 def partial_beam_events():
-    """The two event lists (htmx, every 5 s)."""
+    """The search's event list (htmx, every 5 s)."""
     return render_template("_beam_events.html", **_beam_events_context())
 
 
-@bp.route("/triggering/waterfall")
+@bp.route("/incoherent/waterfall")
 @login_required
 def beam_waterfall():
     """The waterfall's rows after row number ``after``, as raw int8,
@@ -3681,6 +3682,29 @@ def beam_waterfall():
         resp.headers["X-Beam-End-Unix"] = f"{end:.3f}"
     resp.headers["Cache-Control"] = "no-store"
     return resp
+
+
+# --- Triggered dumps: the baseband triggers choco relayed --------------------
+
+def _triggers_context() -> dict:
+    return {"triggers": list(reversed(_trigger_log().recent)),
+            "utc": lambda ts: time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ts)),
+            "now_ts": time.time()}
+
+
+@bp.route("/triggers")
+@login_required
+def triggers_page():
+    """The baseband dump triggers choco relayed (``choco.trigger``),
+    newest first, refused ones too."""
+    return render_template("triggers.html", **_triggers_context())
+
+
+@bp.route("/partials/triggers")
+@login_required
+def partial_triggers():
+    """The trigger list (htmx, every 10 s)."""
+    return render_template("_triggers.html", **_triggers_context())
 
 
 # --- Beams: the tracking beams' targets --------------------------------------
@@ -3750,7 +3774,7 @@ def beams_edit(action):
     path = _targets_file()
 
     def done(ok: bool, message: str):
-        flash(f"Beams: {message}", "success" if ok else "error")
+        flash(f"Tracking beams: {message}", "success" if ok else "error")
         return redirect(url_for("web.beams_page"))
 
     try:

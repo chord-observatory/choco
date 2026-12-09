@@ -3,7 +3,7 @@
 // kotekan's IncoherentBeamSearch writes the samples of the last seconds,
 // binned for a display, to a peek-held buffer once per search pass; every
 // frame is the whole image.  choco serves the rows after a given row
-// number (/triggering/waterfall?after=), so this script asks a few times a
+// number (/incoherent/waterfall?after=), so this script asks a few times a
 // second for what it has not drawn yet and misses no row as long as it
 // asks more often than the image is long (20 s).  When it could not (the
 // tab slept, the network stalled), the jump in the row numbers is drawn
@@ -304,7 +304,7 @@
     }
 
     function poll() {
-        var url = ROOT + "/triggering/waterfall" + (last !== null ? "?after=" + last : "");
+        var url = ROOT + "/incoherent/waterfall" + (last !== null ? "?after=" + last : "");
         fetch(url, {cache: "no-store", credentials: "same-origin"}).then(function (resp) {
             if (!resp.ok)
                 return resp.json().catch(function () { return {}; }).then(function (body) {

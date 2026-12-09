@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_service_macros.html" import job_tone, job_label, tag %}
 
-{% block title %}Beams — CHOCO{% endblock %}
+{% block title %}Tracking beams — CHOCO{% endblock %}
 
 {% block styles %}
 /* The timeline (tracking.timeline): the count of beams in use on top (the
@@ -35,7 +35,7 @@ table.targets form { display: inline; margin: 0; }
 {% block content %}
 <div class="page-head">
     <h2>
-        <span class="crumb">{{ menu_group }}</span><span class="crumb-sep">/</span>Beams
+        <span class="crumb">{{ menu_group }}</span><span class="crumb-sep">/</span>Tracking beams
         {{ tag(job_tone(job.health, job.running), job_label(job.health, job.running)) }}
     </h2>
 </div>

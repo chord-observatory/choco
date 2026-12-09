@@ -200,6 +200,16 @@ paint includes the items without health.  The menu is full height and sticky
 on a monitor; below 1024 px it is a bar above the page with the items as a
 wrapped row, the old strip's shape; ``?wall=1`` hides it.
 
+**The beam pages (2026-12-09).**  Data has three: Tracking beams
+(``/beams``, was Beams), Incoherent beam (``/incoherent``) and Triggered
+dumps (``/triggers``).  The last two were one page, Triggering, with the
+search's candidates and the relayed triggers side by side above the
+waterfall.  The user split it: the incoherent beam page is the search (its
+waterfall, its events, the daily stack of the events), the triggers page
+is the dumps, whatever sent them, and each event will get a plot of its
+dump.  ``/beam`` and ``/triggering`` redirect to ``/incoherent``, which
+kept the waterfall.
+
 ## Service pages
 
 each badge links to a ``/service/<name>`` detail page, all keyed off the
