@@ -1,0 +1,12 @@
+[Unit]
+Description=a dedispersed plot of each triggered baseband dump (every 5 min)
+
+[Timer]
+# Counted from the end of the last run: a run that plots a dump takes
+# minutes.
+OnBootSec=5min
+OnUnitInactiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

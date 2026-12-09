@@ -1,0 +1,28 @@
+[Unit]
+Description=choco job: a dedispersed plot of each triggered baseband dump
+Requires=choco.service
+After=choco.service remote-fs.target
+
+[Service]
+Type=oneshot
+# systemd owns /var/lib/choco/dumpplot (creates it with the right
+# ownership) and exports it as $STATE_DIRECTORY; <event_id>.png,
+# state.json and run.json live there.
+StateDirectory=choco/dumpplot
+User=choco
+Group=choco
+ExecStart=/opt/choco/jobs/run-job.sh dumpplot/dumpplot.py /etc/choco/dumpplot.yaml
+# No Restart: a dump that cannot be read is recorded as failed and not
+# tried again; anything else waits for the next timer tick.  Exit 2 =
+# degraded (choco unreachable, a dump failed); 1 = config error / bug.
+Nice=10
+IOSchedulingClass=idle
+# A dump is 16-24 GB read over NFS (40-90 MB/s from this host) and 0.17 s
+# of CPU a file (7424 files) on chord-gateway, so a run that plots one
+# takes 10-15 min with the config's 2 processes; nothing else runs then.
+CPUQuota=200%
+CPUWeight=20
+# Measured 2026-12-09 on event 10106 (7424 channels, 0.26 s): the plot
+# peaked at 1.8 GB; the reduction holds one file (3-5 MB) per process.
+MemoryHigh=3G
+MemoryMax=4G

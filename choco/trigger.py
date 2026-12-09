@@ -311,9 +311,10 @@ RECENT_RECORDS = 100
 
 
 def summarize(rec: dict) -> dict:
-    """One record in brief, for the pages: when (``unix``), by whom, the
-    ``event_id`` and ``result``, the request's DM and length, the nodes
-    ``asked`` (None when none were) and the ``answered`` that named
+    """One record in brief, for the pages and the dumpplot job: when
+    (``unix``), by whom, the ``event_id`` and ``result``, the request's
+    start (``start_unix``, at 400 MHz), DM, DM error and length, the
+    nodes ``asked`` (None when none were) and the ``answered`` that named
     files, and the ``files`` they named (each reply is kotekan's, an
     entry per frequency it will send).  A field the record lacks or has
     in an odd form is None."""
@@ -326,14 +327,23 @@ def summarize(rec: dict) -> dict:
     nodes = rec.get("nodes") if isinstance(rec.get("nodes"), dict) else None
     replies = [r for r in (nodes or {}).values() if isinstance(r, dict)]
     dm, duration = request.get("dm"), request.get("duration_nano")
+    dm_error = request.get("dm_error")
+    seconds, nano = request.get("start_unix_seconds"), request.get("start_unix_nano")
+
+    def number(x):
+        return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+    def integer(x):
+        return isinstance(x, int) and not isinstance(x, bool)
     return {
         "unix": unix,
         "sender": rec.get("sender") if isinstance(rec.get("sender"), str) else None,
-        "event_id": event_id if isinstance(event_id, int) and not isinstance(event_id, bool) else None,
+        "event_id": event_id if integer(event_id) else None,
         "result": rec.get("result") if isinstance(rec.get("result"), str) else "?",
-        "dm": float(dm) if isinstance(dm, (int, float)) and not isinstance(dm, bool) else None,
-        "duration_s": (duration / 1e9 if isinstance(duration, int) and not isinstance(duration, bool)
-                       else None),
+        "start_unix": seconds + nano / 1e9 if integer(seconds) and integer(nano) else None,
+        "dm": float(dm) if number(dm) else None,
+        "dm_error": float(dm_error) if number(dm_error) else None,
+        "duration_s": duration / 1e9 if integer(duration) else None,
         "asked": len(nodes) if nodes is not None else None,
         "answered": sum(1 for r in replies if r),
         "files": sum(len(r) for r in replies),

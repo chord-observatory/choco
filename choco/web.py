@@ -1776,6 +1776,14 @@ _JOBS: dict[str, dict] = {
         "state": STATE_NAME, "run": RUN_NAME, "stale_after_s": 2 * 86400,
         "mtime_label": "last map", "page": "/incoherent",
     },
+    # dumpplot rewrites its state file on every run (every 5 min), so the
+    # mtime is "last run"; a dump is plotted once, and a run with no dump
+    # ready is the normal case.  Its page is /triggers, beside the triggers.
+    "dumpplot": {
+        "label": "Dump plots", "unit": "choco-dumpplot.service",
+        "state": STATE_NAME, "run": RUN_NAME, "stale_after_s": 3600,
+        "mtime_label": "last run", "page": "/triggers",
+    },
     # orbits rewrites its state file on every run that asks a source,
     # failed or not, and its timer asks one every 8 h: an older state
     # means the timer has stopped.  run.json names a source that failed.
@@ -1869,7 +1877,7 @@ MENU = (
         ("Acquisitions", "/files", "data", ("/waterfall/",)),
         ("Tracking beams", "/beams", "tracking", ()),
         ("Incoherent beam", "/incoherent", "eventmap", ("/beam", "/triggering")),
-        ("Triggered dumps", "/triggers", None, ()),
+        ("Triggered dumps", "/triggers", "dumpplot", ()),
         ("Sky maps", "/service/mapmaker", "mapmaker", ()),
         ("Stellarium", STELLARIUM_URL, None, ()),
     )),
@@ -3711,7 +3719,14 @@ def beam_waterfall():
 # --- Triggered dumps: the baseband triggers choco relayed --------------------
 
 def _triggers_context() -> dict:
-    return {"triggers": list(reversed(_trigger_log().recent)),
+    """The trigger list, and the dumpplot job's outcome for each event
+    (its ``state.json``, keyed by event id as a string)."""
+    state = read_state_json(_state_root() / "dumpplot" / STATE_NAME) or {}
+    plots = state.get("events") if isinstance(state.get("events"), dict) else {}
+    plotted = [(e.get("plotted") or 0, int(k)) for k, e in plots.items()
+               if isinstance(e, dict) and e.get("status") == "plotted" and k.isdigit()]
+    return {"triggers": list(reversed(_trigger_log().recent)), "plots": plots,
+            "newest_plot": max(plotted)[1] if plotted else None,
             "utc": lambda ts: time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ts)),
             "now_ts": time.time()}
 
@@ -3720,8 +3735,19 @@ def _triggers_context() -> dict:
 @login_required
 def triggers_page():
     """The baseband dump triggers choco relayed (``choco.trigger``),
-    newest first, refused ones too."""
-    return render_template("triggers.html", **_triggers_context())
+    newest first, refused ones too, with the dumpplot job's plots."""
+    context = _service_page_context("dumpplot", _service_registry()["dumpplot"])
+    context.update(_triggers_context())
+    return render_template("triggers.html", name="dumpplot", nlines=_journal_lines_arg(),
+                           **context)
+
+
+@bp.route("/triggers/<int:event_id>.png")
+@login_required
+def trigger_png(event_id):
+    """The dumpplot job's plot of one event's dump; 404 until drawn.  The
+    id is an integer by the route, so the path is the job's own."""
+    return _send_png(_state_root() / "dumpplot" / f"{event_id}.png")
 
 
 @bp.route("/partials/triggers")
@@ -3729,6 +3755,14 @@ def triggers_page():
 def partial_triggers():
     """The trigger list (htmx, every 10 s)."""
     return render_template("_triggers.html", **_triggers_context())
+
+
+@bp.route("/api/triggers", methods=["GET"])
+@localhost_or_login_required
+def api_triggers():
+    """Every forwarded trigger in brief (``trigger.summarize``), oldest
+    first: what the dumpplot job plots."""
+    return {"forwards": list(_trigger_log().forwards.values())}
 
 
 # --- Beams: the tracking beams' targets --------------------------------------

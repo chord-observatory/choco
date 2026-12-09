@@ -3,6 +3,8 @@
 import json
 from unittest.mock import PropertyMock, patch
 
+import pytest
+
 from choco import beam
 from choco.state import Node
 
@@ -21,7 +23,8 @@ def desired(value):
 
 class TestBeamPage:
     def test_requires_login(self, client):
-        for path in ("/incoherent", "/incoherent/waterfall", "/incoherent/eventmap.png", "/triggers"):
+        for path in ("/incoherent", "/incoherent/waterfall", "/incoherent/eventmap.png",
+                     "/triggers", "/triggers/1.png"):
             assert client.get(path, follow_redirects=False).status_code == 302
 
     def test_menu_lists_the_beam_pages_under_acquisitions(self, client):
@@ -72,11 +75,57 @@ class TestBeamPage:
 
 
 class TestTriggersPage:
-    def test_empty(self, client):
+    def test_empty(self, client, jobs):
         login(client)
-        assert "No baseband trigger on record" in client.get("/triggers").data.decode()
+        body = client.get("/triggers").data.decode()
+        assert "No baseband trigger on record" in body and "The newest plot" not in body
+        assert 'hx-get="/partials/service-status/dumpplot"' in body
+        assert client.get("/triggers/10106.png").status_code == 404
+        resp = client.get("/service/dumpplot", follow_redirects=False)
+        assert resp.status_code == 302 and resp.headers["Location"].endswith("/triggers")
 
-    def test_lists_the_triggers_newest_first(self, client, app):
+    def test_plots(self, client, app, jobs):
+        login(client)
+        log = app.config["state_dir"] / "server" / "baseband_triggers.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text("".join(
+            json.dumps({"time": f"2026-12-07T16:4{i}:00.000+00:00", "sender": "chime",
+                        "result": "forwarded", "event_id": 10100 + i, "request": {"dm": 242.4},
+                        "nodes": {"cx/cx1": {"a": 1, "b": 2, "c": 3}}}) + "\n" for i in range(5)))
+        d = job_dir(app, "dumpplot")
+        (d / "state.json").write_text(json.dumps({"events": {
+            "10100": {"status": "plotted", "files": 3, "expected": 3, "peak_snr": 3.57,
+                      "peak_ms": -1.884, "plotted": 100.0},
+            "10101": {"status": "plotted", "files": 2, "expected": 3, "peak_snr": None,
+                      "peak_ms": None, "plotted": 200.0},
+            "10102": {"status": "failed", "files": 3, "expected": 3, "error": "bad <file>"},
+            "10103": {"status": "arriving", "files": 1, "expected": 3},
+            "../x": {"status": "plotted", "plotted": 300.0}}}))
+        (d / "10101.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        body = client.get("/triggers").data.decode()
+        partial = client.get("/partials/triggers").data.decode()
+        for text in (body, partial):
+            assert 'href="/triggers/10100.png">plot</a>' in text and "S/N 3.6 at -1.9 ms" in text
+            assert "2 of 3" in text and 'title="bad &lt;file&gt;">failed' in text
+            assert ">arriving<" in text
+        assert 'src="/triggers/10101.png"' in body              # the newest plot
+        assert client.get("/triggers/10101.png").data == b"\x89PNG\r\n\x1a\n"
+
+    def test_api_lists_the_forwards_oldest_first(self, client, app):
+        log = app.config["state_dir"] / "server" / "baseband_triggers.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text("".join(json.dumps(r) + "\n" for r in (
+            {"time": "2026-12-07T16:48:56.499+00:00", "sender": "chime", "result": "forwarded",
+             "event_id": 10106, "nodes": {"cx/cx1": {"a": 1}},
+             "request": {"dm": 242.4, "dm_error": 0.5, "duration_nano": 100000000,
+                         "start_unix_seconds": 1796662132, "start_unix_nano": 948858022}},
+            {"time": "2026-12-07T16:50:00.000+00:00", "result": "duplicate", "event_id": 10106})))
+        forwards = client.get("/api/triggers").get_json()["forwards"]     # loopback: no login
+        assert [f["event_id"] for f in forwards] == [10106]
+        assert forwards[0]["start_unix"] == pytest.approx(1796662132.948858)
+        assert forwards[0]["files"] == 1 and forwards[0]["dm"] == 242.4
+
+    def test_lists_the_triggers_newest_first(self, client, app, jobs):
         login(client)
         log = app.config["state_dir"] / "server" / "baseband_triggers.jsonl"
         log.parent.mkdir(parents=True)

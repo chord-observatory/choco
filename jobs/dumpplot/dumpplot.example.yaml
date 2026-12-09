@@ -1,0 +1,26 @@
+# dumpplot job config: /etc/choco/dumpplot.yaml, seeded from this file by
+# ./choco.sh install.  Every 5 min the job asks choco for the baseband
+# triggers it forwarded and plots each dump, dedispersed at the trigger's
+# DM, once its files stop changing.  The plots (<event_id>.png),
+# state.json and run.json live in the job's state directory
+# (/var/lib/choco/dumpplot), not here.  All keys are optional; the
+# defaults shown are what an absent key means.
+
+# choco's loopback API (localhost bypasses auth; TLS is unverified on
+# purpose, the cert is self-signed).
+choco_url: https://localhost:5000
+
+# Where kotekan's receiver writes the dumps: baseband_raw_<event_id>/
+# (choco's vis_files.baseband_raw), as this host mounts it.
+dump_root: /mnt/cs00/data/baseband_raw
+
+# A dump is plotted when none of its files has changed for this long
+# (s).  The receiver closes a file after 60 s without data.
+settle_s: 300
+
+# A trigger whose files have not appeared after this long (s) is
+# recorded as no_files and not looked at again.
+give_up_s: 3600
+
+# Processes that read the files (the host has 4 cores).
+procs: 2

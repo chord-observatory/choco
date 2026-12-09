@@ -1,13 +1,15 @@
 {% from "_service_macros.html" import since %}
 {# The Triggered dumps page's list (web._triggers_context): the newest
-   records of the trigger log in brief (trigger.summarize), newest first. #}
+   records of the trigger log in brief (trigger.summarize), newest first,
+   each forwarded one with the dumpplot job's outcome for its dump. #}
 {% if not triggers %}<p class="note">No baseband trigger on record.</p>
 {% else %}
 <table class="triggers stack">
     <thead><tr><th>Event</th><th>UTC</th><th></th><th>Sender</th><th class="num">DM</th><th class="num">Length</th>
-        <th>Result</th><th class="num">Nodes</th><th class="num">Files</th></tr></thead>
+        <th>Result</th><th class="num">Nodes</th><th class="num">Files</th><th>Plot</th></tr></thead>
     <tbody>
     {% for t in triggers %}
+    {% set p = plots.get(t.event_id | string) if t.result == "forwarded" and t.event_id is not none else none %}
     <tr>
         <td class="num stack-lead">{{ t.event_id if t.event_id is not none else "—" }}</td>
         <td class="num" data-label="UTC">{{ utc(t.unix) if t.unix else "—" }}</td>
@@ -17,7 +19,19 @@
         <td class="num" data-label="length">{{ "%g s" | format(t.duration_s) if t.duration_s is not none else "—" }}</td>
         <td data-label="result"{% if t.result != "forwarded" %} class="t-warn"{% endif %}>{{ t.result }}</td>
         <td class="num" data-label="nodes">{% if t.asked is not none %}{{ t.answered }} / {{ t.asked }}{% else %}—{% endif %}</td>
-        <td class="num" data-label="files">{{ t.files if t.asked is not none else "—" }}</td>
+        <td class="num" data-label="files">{% if p and p.files is defined %}{{ p.files }} of {{ t.files }}{% elif t.asked is not none %}{{ t.files }}{% else %}—{% endif %}</td>
+        <td data-label="plot">
+        {%- if p and p.status == "plotted" -%}
+            <a href="{{ request.script_root }}/triggers/{{ t.event_id }}.png">plot</a>
+            {%- if p.peak_snr is not none %} <small class="muted" title="The highest point of the band sum, and when">S/N {{ "%.1f" | format(p.peak_snr) }} at {{ "%.1f" | format(p.peak_ms) }} ms</small>{% endif %}
+        {%- elif p and p.status == "failed" -%}
+            <small class="t-bad" title="{{ p.error }}">failed</small>
+        {%- elif p and p.status == "no_files" -%}
+            <small class="t-warn" title="No file of the dump arrived">no files</small>
+        {%- elif p -%}
+            <small class="t-info" title="Plotted when no file has changed for a few minutes">{{ p.status }}</small>
+        {%- else -%}—{%- endif -%}
+        </td>
     </tr>
     {% endfor %}
     </tbody>

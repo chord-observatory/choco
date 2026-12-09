@@ -520,6 +520,35 @@ S400 ≥ 20 / S600 ≥ 15 mJy within 8° of the pointing) at hand-placed label
 positions; the axes are fixed, so the positions stay right.  They mark
 where to look, not what was detected.
 
+## dumpplot: each triggered dump, dedispersed (2026-12-09)
+
+The user asked for the plot made by hand of event 10106
+(``~/tmp/dump10106/{reduce,plot2}.py``, the "hourglass") for every
+trigger, some time after its data has arrived.  The job is those two
+scripts; the reduction gives the same numbers file for file.
+
+**When a dump is done.**  Nothing says so: the receiver closes a file
+after 60 s without data and the nodes send over 1 GbE for minutes (10106:
+the last file 7 min after the trigger).  The job waits until no file has
+changed for ``settle_s`` (300 s), whatever the count, so a dump that will
+never be complete (a node on another build, 11-27) is still plotted, with
+"n of m files" in its title.  No file after ``give_up_s`` is
+``no_files``.  Each outcome is final: a failure is not retried every
+5 min, on a host the web process shares.
+
+**What it asks choco.**  The trigger's DM, start (at 400 MHz) and
+length come from choco's trigger record through ``/api/triggers`` (the
+loopback rule for jobs), not from the record file: ``trigger.summarize``
+grew ``start_unix`` and ``dm_error`` for it.  The dump's directory name
+is built from the integer ``event_id``; the files are those that match
+``acqtree.RAW_DUMP_FILE_RE``.
+
+**Cost.**  0.17 s of CPU a file on chord-gateway, 7424 files, and
+16–24 GB over NFS at 40–90 MB/s from the choco VM: 10–15 min with two
+processes, one dump a run, the timer counted from the end of a run.  The
+plot of 10106 peaked at 1.8 GB.  The reduced power (190 MB) is not kept,
+only the PNG.  Not yet run on the choco VM (2026-12-09).
+
 ## EOP merge policy
 
 ``jobs/eop/eop_update.py::merge_tables`` is **append-only and no-overwrite**.

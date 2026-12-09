@@ -1,10 +1,12 @@
 {% extends "base.html" %}
+{% from "_service_macros.html" import job_tone, job_label, tag %}
 
 {% block title %}Triggered dumps — CHOCO{% endblock %}
 
 {% block styles %}
 table.triggers td, table.triggers th { font-size: 0.9em; padding: 0.3em 0.8em; white-space: nowrap; }
 table.triggers td.num, table.triggers th.num { text-align: right; font-family: var(--pico-font-family-monospace); }
+img.dumpplot { display: block; max-width: 100%; height: auto; margin: 0.5em 0 1em 0; }
 {% endblock %}
 
 {% block content %}
@@ -13,8 +15,10 @@ table.triggers td.num, table.triggers th.num { text-align: right; font-family: v
 </div>
 <p class="note">The baseband dump triggers that choco relayed to the X-engines (<code>baseband_trigger</code>),
     newest first, with the refused ones. <strong>Nodes</strong> counts the nodes that answered with files of
-    the nodes asked; <strong>Files</strong> is the number of files they said they would send, one per
-    frequency. <a href="{{ request.script_root }}/files">Acquisitions</a> shows the files that arrived.</p>
+    the nodes asked; <strong>Files</strong> is the files that arrived of the number they said they would send,
+    one per frequency. <strong>Plot</strong> is the dump dedispersed at the trigger's DM, drawn a few minutes
+    after its last file arrived. <a href="{{ request.script_root }}/files">Acquisitions</a> lists the dumps
+    on disk.</p>
 
 <h3>Triggers</h3>
 <div id="triggers"
@@ -23,4 +27,30 @@ table.triggers td.num, table.triggers th.num { text-align: right; font-family: v
      hx-swap="innerHTML">
 {% include "_triggers.html" %}
 </div>
+
+<section id="job">
+<div class="section-head">
+    <h3>Dump plots</h3>
+    {{ tag(job_tone(job.health, job.running), job_label(job.health, job.running)) }}
+</div>
+<p class="note">Every 5 minutes the job looks at the dumps of the forwarded triggers. When no file of a dump
+    has changed for 5 minutes, it reads the dump (some 20 GB, about 15 minutes) and draws it: the summed
+    power of the inputs per channel, each channel shifted by the DM delay to 400 MHz, so the requested
+    window (dashed) lines up at every frequency. The margins kotekan adds for the DM error widen it at
+    low frequencies. On top, the band sum of the clean channels; beside, each row's noise against the
+    radiometer level. Nothing is masked.</p>
+{% if newest_plot is not none %}
+<p class="note">The newest plot, event {{ newest_plot }}:</p>
+<a href="{{ request.script_root }}/triggers/{{ newest_plot }}.png"><img class="dumpplot"
+   src="{{ request.script_root }}/triggers/{{ newest_plot }}.png" alt="Event {{ newest_plot }}, dedispersed"></a>
+{% endif %}
+<div id="service-status"
+     hx-get="{{ request.script_root }}/partials/service-status/{{ name }}"
+     hx-trigger="every 30s"
+     hx-swap="innerHTML">
+{% include "_service_status.html" %}
+</div>
+{% set lines_href = request.script_root ~ '/triggers' %}{% set lines_anchor = '#job' %}
+{% include "_service_tail.html" %}
+</section>
 {% endblock %}

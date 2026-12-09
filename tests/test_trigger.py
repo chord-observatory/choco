@@ -127,6 +127,7 @@ class TestTriggerLog:
         for again in (log, trigger.TriggerLog(path)):
             fwd = again.forwards[7]
             assert fwd["sender"] == "chime" and fwd["dm"] == 350.0 and fwd["duration_s"] == 0.1
+            assert fwd["dm_error"] == 0.5 and fwd["start_unix"] == int(NOW) - 20 + 0.25
             assert (fwd["asked"], fwd["answered"], fwd["files"]) == (3, 1, 2)
             assert fwd["unix"] is not None and list(again.forwards) == [7]
 
