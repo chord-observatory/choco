@@ -32,7 +32,19 @@ table.beam-table td.beam-refused { color: var(--warn-text, var(--pico-muted-colo
 .beam-key select { width: auto; margin: 0; padding: 0.1em 1.8em 0.1em 0.4em; font-size: 1em; height: auto;
                    font-family: inherit; background-position: center right 0.4em; }
 .beam-key input[type=range] { width: 6em; margin: 0; }
-img.eventmap { display: block; width: 100%; height: auto; margin: 0.5em 0 1em 0; }
+/* The event list beside the small event map from 1280 px, as tall as the
+   map; one above the other below, where the list would not fit. */
+.beam-events-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
+.beam-events-row > #beam-events { position: relative; align-self: stretch; }
+.beam-events-row > #beam-events > .beam-list { position: absolute; inset: 0; max-height: none; }
+.beam-events-row figure { margin: 0; }
+.beam-events-row figcaption { font-size: 0.75em; color: var(--pico-muted-color); margin-top: 0.2em; }
+img.eventmap { display: block; width: 100%; height: auto; border: 1px solid var(--surface-border); }
+@media (max-width: 1279.98px) {
+    .beam-events-row { grid-template-columns: minmax(0, 1fr); }
+    .beam-events-row > #beam-events { position: static; }
+    .beam-events-row > #beam-events > .beam-list { position: static; max-height: 11.5em; }
+}
 {% endblock %}
 
 {% block content %}
@@ -45,12 +57,23 @@ img.eventmap { display: block; width: 100%; height: auto; margin: 0.5em 0 1em 0;
     sees them, after the raw data mask.</p>
 
 <h3>Events</h3>
+{% if has_map %}<div class="beam-events-row">{% endif %}
 <div id="beam-events"
      hx-get="{{ request.script_root }}/partials/incoherent/events"
      hx-trigger="every 5s"
      hx-swap="innerHTML">
 {% include "_beam_events.html" %}
 </div>
+{% if has_map %}
+<figure>
+    <a href="{{ request.script_root }}/incoherent/eventmap.png" title="The full map, with the catalogue pulsars named"><img class="eventmap"
+       src="{{ request.script_root }}/incoherent/{{ 'eventmap-small' if has_small_map else 'eventmap' }}.png"
+       width="1200" height="540" alt="The search's events by sidereal time and DM"></a>
+    <figcaption>Every event by sidereal time and DM, all days. Click for the full map, with the
+        catalogue pulsars named. <a href="#job">How it is made</a></figcaption>
+</figure>
+</div>
+{% endif %}
 
 <h3>Live waterfall</h3>
 {% if not has_waterfall %}
@@ -85,12 +108,10 @@ img.eventmap { display: block; width: 100%; height: auto; margin: 0.5em 0 1em 0;
 <p class="note">Every event the search listed, stacked by local sidereal time: a source transits at the
     same sidereal time every day, so its events add up from day to day. A cell is the sum of the S/N of
     its events, divided by the number of days with data at that sidereal time. Events flagged
-    undispersed are left out. The labels mark catalogue pulsars within 8&deg; of the pointing. The job
-    reads the new lines of the candidate file and draws the map twice a day, at 00:30 and 12:30 UTC.</p>
-{% if has_map %}
-<a href="{{ request.script_root }}/incoherent/eventmap.png"><img class="eventmap"
-   src="{{ request.script_root }}/incoherent/eventmap.png" alt="The search's events by sidereal time and DM"></a>
-{% else %}
+    undispersed are left out. On the full map, the labels mark catalogue pulsars within 8&deg; of the
+    pointing. The job reads the new lines of the candidate file and draws the map twice a day, at 00:30
+    and 12:30 UTC.</p>
+{% if not has_map %}
 <p class="note">No map yet: the job has not drawn one.</p>
 {% endif %}
 <div id="service-status"

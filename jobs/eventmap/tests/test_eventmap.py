@@ -60,7 +60,8 @@ class TestRun:
         rc, facts = run(cand, state_dir)
         assert rc == 0 and facts["read"] == 5 and facts["events"] == 5
         assert facts["days_written"] == ["2026-12-07"]
-        assert (state_dir / "eventmap.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+        for name in ("eventmap.png", "eventmap-small.png"):
+            assert (state_dir / name).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
         state = json.loads((state_dir / "state.json").read_text())
         assert state["offset"] == cand.stat().st_size and state["days"] == 1
 

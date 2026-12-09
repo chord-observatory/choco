@@ -46,18 +46,27 @@ class TestBeamPage:
         body = client.get("/incoherent").data.decode()
         assert "nothing to draw" in body and "static/beam.js" not in body
         assert "no search with a candidate_file" in body
-        assert "No map yet" in body
+        assert "No map yet" in body and 'class="beam-events-row"' not in body
         assert client.get("/incoherent/eventmap.png").status_code == 404
+        assert client.get("/incoherent/eventmap-small.png").status_code == 404
+        assert client.get("/incoherent/state.png").status_code == 404
 
     def test_the_event_map(self, app, client, jobs):
         login(client)
-        png =b"\x89PNG\r\n\x1a\n" + b"\0" * 8
+        png = b"\x89PNG\r\n\x1a\n" + b"\0" * 8
         (job_dir(app, "eventmap") / "eventmap.png").write_bytes(png)
         body = client.get("/incoherent").data.decode()
+        # Before the job has drawn the small map, the page shows the full one.
         assert 'src="/incoherent/eventmap.png"' in body and "No map yet" not in body
+        assert 'class="beam-events-row"' in body
         assert 'hx-get="/partials/service-status/eventmap"' in body
         resp = client.get("/incoherent/eventmap.png")
         assert resp.status_code == 200 and resp.data == png and resp.mimetype == "image/png"
+        (job_dir(app, "eventmap") / "eventmap-small.png").write_bytes(png + b"s")
+        body = client.get("/incoherent").data.decode()
+        assert 'src="/incoherent/eventmap-small.png"' in body
+        assert 'href="/incoherent/eventmap.png"' in body
+        assert client.get("/incoherent/eventmap-small.png").data == png + b"s"
         resp = client.get("/service/eventmap", follow_redirects=False)
         assert resp.status_code == 302 and resp.headers["Location"].endswith("/incoherent")
 

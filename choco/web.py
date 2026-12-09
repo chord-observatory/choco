@@ -3651,18 +3651,25 @@ def beam_page():
         "beam.html", node=node, has_waterfall=isinstance(buffer_name, str),
         axis=beam.freq_axis(stage) if stage else None, poll_ms=BEAM_POLL_MS,
         name="eventmap", nlines=_journal_lines_arg(),
-        has_map=(_state_root() / "eventmap" / EVENTMAP_IMAGE).is_file(), **context)
+        has_map=(_state_root() / "eventmap" / EVENTMAP_IMAGES["eventmap"]).is_file(),
+        has_small_map=(_state_root() / "eventmap" / EVENTMAP_IMAGES["eventmap-small"]).is_file(),
+        **context)
 
 
-#: The eventmap job's map, in its state directory.
-EVENTMAP_IMAGE = "eventmap.png"
+#: The eventmap job's maps in its state directory: the full one, which a
+#: click on the page's small one opens.
+EVENTMAP_IMAGES = {"eventmap": "eventmap.png", "eventmap-small": "eventmap-small.png"}
 
 
-@bp.route("/incoherent/eventmap.png")
+@bp.route("/incoherent/<name>.png")
 @login_required
-def eventmap_png():
-    """The eventmap job's map; 404 until it has drawn one."""
-    return _send_png(_state_root() / "eventmap" / EVENTMAP_IMAGE)
+def eventmap_png(name):
+    """One of the eventmap job's maps; 404 until it has drawn it.  The
+    name is looked up in an allowlist, never joined into a path."""
+    fname = EVENTMAP_IMAGES.get(name)
+    if fname is None:
+        abort(404)
+    return _send_png(_state_root() / "eventmap" / fname)
 
 
 @bp.route("/partials/incoherent/events")

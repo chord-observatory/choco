@@ -5,7 +5,9 @@ kotekan's ``IncoherentBeamSearch`` appends a JSON line per candidate to
 its ``candidate_file`` (some 48 000 a day, down to S/N 5.5).  Each run
 reads the lines added since the last run, keeps them in compact form, a
 file per UTC day (``events/<YYYY-MM-DD>.npy``), and draws every day kept
-as one map (``eventmap.png``): sidereal time across, DM up, each cell the
+as one map, twice: ``eventmap.png`` at full size with the catalogue
+pulsars named, and ``eventmap-small.png``, the page's view beside the
+event list, with no names.  Sidereal time across, DM up, each cell the
 sum of the S/N of its events divided by the number of days with data at
 that sidereal time.  A source is at a fixed sidereal time every day, so
 the days add up on it; the dishes do not move.  Lines flagged
@@ -40,6 +42,7 @@ log = logging.getLogger("eventmap")
 
 REQUIRED_KEYS = ("candidate_file",)
 IMAGE_NAME = "eventmap.png"
+SMALL_IMAGE_NAME = "eventmap-small.png"
 EVENTS_DIR = "events"
 
 #: One event: when, DM, S/N, width (samples) and the search's flags as bits.
@@ -223,8 +226,9 @@ def stack(events: np.ndarray):
     return h, t_edges, dm_edges, len(np.unique(day))
 
 
-def render(path, events: np.ndarray) -> int:
-    """Draw the map of *events* to *path*; the number of days in it."""
+def render(state_dir, events: np.ndarray) -> int:
+    """Draw the map of *events*, full size and small, into *state_dir*;
+    the number of days in it."""
     h, t_edges, dm_edges, ndays = stack(events)
     pos = h[np.isfinite(h) & (h > 0)]
     if not len(pos):
@@ -233,31 +237,37 @@ def render(path, events: np.ndarray) -> int:
                          "axes.labelcolor": "#52514e", "xtick.color": "#52514e",
                          "ytick.color": "#52514e", "figure.facecolor": "#fcfcfb",
                          "axes.facecolor": "#0b0b0b"})
-    fig, ax = plt.subplots(figsize=(17, 7.5), constrained_layout=True)
-    try:
-        im = ax.pcolormesh(t_edges, dm_edges, h.T, cmap="inferno", shading="flat",
-                           norm=LogNorm(vmin=np.percentile(pos, 5), vmax=pos.max()))
-        ax.set_yscale("log")
-        ax.set_xlim(0, 24)
-        ax.set_xticks(range(0, 25))
-        ax.set_xlabel("Local sidereal time (h)")
-        ax.set_ylabel("DM (pc cm$^{-3}$)")
-        fig.colorbar(im, ax=ax, pad=0.01, label="sum of S/N per day in the cell")
-        first, last = day_name(events["unix"].min()), day_name(events["unix"].max())
-        ax.set_title(f"Incoherent search, {first} to {last} ({ndays} sidereal days) stacked by "
-                     f"sidereal time: {TBIN_MIN} min × {100 * (dm_edges[1] / dm_edges[0] - 1):.0f} % "
-                     f"DM cells, lines flagged undispersed left out", loc="left")
-        # A leader line that stops short of the position, so it never
-        # hides what the map shows there.
-        for name, ra, dm, at in PULSARS:
-            ax.annotate(name, (ra, dm), xytext=at, textcoords="data", color="#7fd4ff", fontsize=9,
-                        ha="right" if at[0] < ra else "left", va="center",
-                        arrowprops=dict(arrowstyle="-", color="#7fd4ff", lw=0.7, ls=":",
-                                        shrinkA=2, shrinkB=5))
-        with atomic_output(path, suffix=".png") as tmp:     # 0644: choco reads it
-            fig.savefig(tmp, dpi=100)
-    finally:
-        plt.close(fig)
+    first, last = day_name(events["unix"].min()), day_name(events["unix"].max())
+    full_title = (f"Incoherent search, {first} to {last} ({ndays} sidereal days) stacked by "
+             f"sidereal time: {TBIN_MIN} min × {100 * (dm_edges[1] / dm_edges[0] - 1):.0f} % "
+             f"DM cells, lines flagged undispersed left out")
+    # The small map is drawn for its size, about 600 px on the page, at
+    # 2 pixels to the CSS pixel, so its text reads without a click.
+    for name, figsize, dpi, ticks, title, labels in (
+            (IMAGE_NAME, (17, 7.5), 150, 1, full_title, True),
+            (SMALL_IMAGE_NAME, (6, 2.7), 200, 3, f"{first} to {last}, {ndays} sidereal days", False)):
+        fig, ax = plt.subplots(figsize=figsize, constrained_layout=True)
+        try:
+            im = ax.pcolormesh(t_edges, dm_edges, h.T, cmap="inferno", shading="flat",
+                               norm=LogNorm(vmin=np.percentile(pos, 5), vmax=pos.max()))
+            ax.set_yscale("log")
+            ax.set_xlim(0, 24)
+            ax.set_xticks(range(0, 25, ticks))
+            ax.set_xlabel("Local sidereal time (h)")
+            ax.set_ylabel("DM (pc cm$^{-3}$)")
+            fig.colorbar(im, ax=ax, pad=0.01, label="sum of S/N per day in the cell")
+            ax.set_title(title, loc="left")
+            # A leader line that stops short of the position, so it never
+            # hides what the map shows there.
+            for psr, ra, dm, at in PULSARS if labels else ():
+                ax.annotate(psr, (ra, dm), xytext=at, textcoords="data", color="#7fd4ff",
+                            fontsize=9, ha="right" if at[0] < ra else "left", va="center",
+                            arrowprops=dict(arrowstyle="-", color="#7fd4ff", lw=0.7, ls=":",
+                                            shrinkA=2, shrinkB=5))
+            with atomic_output(Path(state_dir) / name, suffix=".png") as tmp:   # 0644: choco reads it
+                fig.savefig(tmp, dpi=dpi)
+        finally:
+            plt.close(fig)
     return ndays
 
 
@@ -286,7 +296,7 @@ def run(cfg: dict, state_dir, dry_run: bool = False) -> tuple[int, dict]:
     kept = load_events(state_dir / EVENTS_DIR)
     if not len(kept):
         raise Degraded("no event in the candidate file yet")
-    ndays = render(state_dir / IMAGE_NAME, kept)
+    ndays = render(state_dir, kept)
     state.update({"events": int(len(kept)), "first": float(kept["unix"].min()),
                   "last": float(kept["unix"].max()), "days": ndays, "rendered": time.time()})
     write_json_atomic(state_dir / STATE_NAME, state)
