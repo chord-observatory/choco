@@ -57,8 +57,7 @@ logger = logging.getLogger(__name__)
 bp = Blueprint("web", __name__)
 
 # Module import happens once at startup, so this doubles as the process
-# start time (surfaced via /api/status and /metrics — a restart implies
-# maintenance mode was re-engaged cluster-wide).
+# start time (surfaced via /api/status and /metrics).
 _STARTED_AT = time.time()
 
 

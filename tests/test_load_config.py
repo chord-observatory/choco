@@ -3,8 +3,7 @@ resolves the one state root the jobs share."""
 
 import pytest
 
-from choco.app import _DEFAULT_CONFIG, load_config
-from choco.jobclient import STATE_ROOT
+from choco.app import load_config
 
 _VALID = "server:\n  secret_key: 0123456789abcdef0123456789abcdef\n"
 
@@ -57,9 +56,10 @@ class TestRetiredKeys:
 
 
 class TestStateDir:
-    def test_defaults_to_the_systemd_root(self, tmp_path, monkeypatch):
-        # conftest points the default at a scratch directory.
-        monkeypatch.setitem(_DEFAULT_CONFIG, "state_dir", str(STATE_ROOT))
+    def test_defaults_to_the_systemd_root(self, tmp_path, shipped_state_dir):
+        # conftest points the default at a scratch directory; this is
+        # the one choco ships.
+        assert shipped_state_dir == "/var/lib/choco"
         assert _load(tmp_path, "")["state_dir"] == "/var/lib/choco"
 
     def test_override_for_a_dev_instance(self, tmp_path):

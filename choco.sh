@@ -594,7 +594,8 @@ EOF
         cat > "$dev_configs/nodes.yaml" <<'EOF'
 # Dev registry: one node, pointed at a kotekan you run locally.
 # `started` is only the pre-discovery default — discover_node_states()
-# overwrites it from the node's real /status at startup.
+# overwrites it from the node's real /status at startup, unless the node
+# returns to normal mode with the value it had.
 groups:
   dev:
     local:

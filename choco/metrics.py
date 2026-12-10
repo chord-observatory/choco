@@ -113,7 +113,8 @@ def render(*, started_at: float, services: dict, nodes, workers, job_dirs: dict[
     g.add("choco_start_time_seconds", "Unix time the choco process started "
           "(a start returns each node to the mode it was last in).", float(started_at))
     g.add("choco_node_state_unsaved", "1 while the file that keeps the node modes across "
-          "a restart could not be written (a restart then puts every node in maintenance).",
+          "a restart could not be written (a restart then puts every node in maintenance, "
+          "or restores an older file that could not be removed).",
           int(state_unsaved))
     _services(g, services)
     _nodes(g, list(nodes), list(workers))
@@ -177,7 +178,8 @@ def _nodes(g: Gauges, nodes: list, workers: list) -> None:
     g.add("choco_nodes_maintenance", "Nodes currently in maintenance mode.",
           sum(1 for n in nodes if n.mode is Mode.MAINTENANCE))
     g.add("choco_nodes_held", "Nodes choco itself put in maintenance, in place of "
-          "restarting them after its own restart, and that no operator has moved since.",
+          "restarting them after its own restart, until their mode changes or the "
+          "registry is rebuilt.",
           sum(1 for n in nodes if n.hold))
     g.add("choco_nodes_development", "Nodes currently in development mode (choco pushes "
           "only their stored updatable values, never starts or kills them).",

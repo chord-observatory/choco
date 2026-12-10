@@ -388,7 +388,8 @@ and provisions the **CHOCO** Grafana dashboard and the `Choco*` alerts from it.
   maintenance rather than restart (see the mode control)
 - `choco_node_state_unsaved` — 1 while choco cannot write the file that keeps
   the node modes across a restart.  A restart of choco then puts every node
-  in maintenance
+  in maintenance; if choco could not remove the older file either (its log
+  says so), a restart restores the modes that file holds
 - `choco_service_state{service,state}` — one-hot health per service (`fpga`:
   ok / no_timing / down / unconfigured / unknown; `pdb`: ok / no_states / down /
   unconfigured / unknown; `data` and `instrument`: ok / degraded / down / unconfigured / unknown;
@@ -403,7 +404,7 @@ and provisions the **CHOCO** Grafana dashboard and the `Choco*` alerts from it.
   `choco_instrument_problems`, `choco_archive_acquisitions`, `choco_archive_listing_timestamp_seconds`
 - `choco_nodes{status}`, `choco_nodes_total`, `choco_nodes_started_desired`,
   `choco_nodes_maintenance`, `choco_nodes_held` (nodes choco itself put in maintenance
-  after its own restart, and that nobody has moved since), `choco_nodes_development`,
+  after its own restart, until their mode changes or the registry is rebuilt), `choco_nodes_development`,
   `choco_nodes_config_error`, `choco_nodes_error`,
   `choco_kotekan_versions` (distinct versions the nodes report), `choco_queued_changes`,
   `choco_workers{phase}`, `choco_workers_failing` — the cluster as the sync loop sees it
@@ -455,7 +456,7 @@ Each worker schedules its own drift check: every `sync.poll_interval` while the 
 
 **Startup state discovery.** When choco starts, `Orchestrator.discover_node_states()` probes every node in parallel and sets each `node.started` from the actual runtime state (STARTED → `True`, IDLE → `False`, unreachable → `False`). This happens before the node workers start, so choco never "resets" a running node back to idle just because the local default was `False`. A node that returns to normal mode is the exception: it keeps the stored `started`, so a kotekan that had just exited is started again.
 
-**Node modes.** Every node has a mode: `normal`, `maintenance` or `development`. In maintenance all REST calls that mutate the node — `Node.push_updatable`, `Node.start`, and `Node.kill` — are no-ops (they log and return `False`), and the sync loop short-circuits before reaching them. Drift is still observed and the dashboard reflects the node's actual state (its live `/config` is read every 30 s for the updatable panel), but choco never writes to a paused node, even to enforce `started=False`. In development `start` and `kill` are the no-ops: the node runs its own config, and the sync loop reads `/config` every poll and pushes only the stored updatable values whose endpoint that config has, with the stored value's fields fitting the running block (kotekan refuses any other update). The mode and the started flag are kept in `/var/lib/choco/server/node_state.json` and restored when choco starts (a node the file does not know, or that `nodes.yaml` has since given another host, port or config file, starts in maintenance, with its started flag discovered from kotekan). If choco cannot write the file, it removes it, so that a restart pauses every node, and it tries again every poll; lifting maintenance returns each node to its resting mode — development where `nodes.yaml` says `development: true`, else normal. Development leaves only into maintenance.
+**Node modes.** Every node has a mode: `normal`, `maintenance` or `development`. In maintenance all REST calls that mutate the node — `Node.push_updatable`, `Node.start`, and `Node.kill` — are no-ops (they log and return `False`), and the sync loop short-circuits before reaching them. Drift is still observed and the dashboard reflects the node's actual state (its live `/config` is read every 30 s for the updatable panel), but choco never writes to a paused node, even to enforce `started=False`. In development `start` and `kill` are the no-ops: the node runs its own config, and the sync loop reads `/config` every poll and pushes only the stored updatable values whose endpoint that config has, with the stored value's fields fitting the running block (kotekan refuses any other update). The mode and the started flag are kept in `/var/lib/choco/server/node_state.json` and restored when choco starts (a node the file does not know, or that `nodes.yaml` has since given another host, port or config file, starts in maintenance, with its started flag discovered from kotekan). If choco cannot write the file, it removes or empties it, so that a restart pauses every node, and it tries again every poll; lifting maintenance returns each node to its resting mode — development where `nodes.yaml` says `development: true`, else normal. Development leaves only into maintenance.
 
 ## EOP Broadcast
 

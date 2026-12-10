@@ -355,10 +355,17 @@ review of the first version (1b739c9, never deployed) found missing:
 - *It never says less paused than choco is.*  A start of choco acts on the
   file, so a stale one can undo a pause: a write that failed after an
   operator's "maintenance" left the older "normal" on disk.  A failed write
-  now removes the file (no file: every node starts in maintenance), sets
-  ``Orchestrator.state_unsaved`` (``choco_node_state_unsaved`` on
+  now removes the file, or empties it where only the directory refuses (no
+  file, or one that does not parse: every node starts in maintenance),
+  sets ``Orchestrator.state_unsaved`` (``choco_node_state_unsaved`` on
   ``/metrics``) and is tried again every tick.  The write is fsynced, file
-  and directory.
+  and directory.  What is left is a filesystem that takes no change at all
+  (read-only after a disk error): the old file stays and a restart would
+  restore it.  choco cannot repair that from inside; it logs it, and the
+  metric is the alert.  No failure of the file is raised into the sync
+  loop, a value json cannot write included (nodes.yaml may give a host
+  that parses as a date): the save runs in ``run`` before the workers
+  exist and in a rebuild between stopping and respawning them.
 - *An entry belongs to a kotekan and a file.*  Each entry carries the
   node's host, port and config file, and is used only for a node nodes.yaml
   still describes that way.  A nodes.yaml edit made while choco runs pauses
@@ -375,6 +382,13 @@ review of the first version (1b739c9, never deployed) found missing:
 - *The file follows the registry.*  ``run`` saves after discovery, so a
   node that was not restored is on disk as maintenance with its present
   host and file, not as its old entry.
+
+The file has no age: one from a month ago is obeyed like one from a minute
+ago, because nothing may have changed in a month.  The case this gets wrong
+is a rollback to code from before 2026-12-10, which ignores the file and
+does not keep it current: remove the file when rolling back.  An age limit
+was not built; it would also pause the cluster after a long power-down
+(user, 12-10: unattended start is wanted).
 
 The format has a version; a file of another version, or of the unversioned
 layout of 1b739c9, is not used.  A second choco on the same state directory
@@ -410,8 +424,10 @@ can tell, and while it is marked choco does not kill its kotekan:
   a node that is down for a week when choco restarts still gets its one
   look.  A timer was considered and not built: it would end the guard for
   exactly the nodes choco has not seen.
-- An operator's order ends it too: a re-push or a saved base config, and a
-  mode or ``started`` that *changes*.  A call that repeats the present
+- An operator's order ends it too: a re-push or a base config submitted
+  for the node (``RESYNC``, ``BASE_CONFIG``), and a mode or ``started``
+  that *changes*.  A library save is not such an order: it reaches the
+  node as a ``POLL``, and a marked node that then drifts is held.  A call that repeats the present
   value (a second ``choco start``, a schedule that sets what is set) is
   not an order to restart and leaves the mark; in the first version it
   cleared it.  Setting a marked node idle therefore kills its kotekan at
@@ -419,7 +435,8 @@ can tell, and while it is marked choco does not kill its kotekan:
 - A hold is visible: ``held: <reason>`` under the node's status, ``hold``
   in ``/api/nodes/status``, ``choco_nodes_held`` on ``/metrics``, and the
   reason survives a restart in the state file.  It is dropped when the
-  mode next changes.  A held node is in maintenance like any other, so
+  mode next changes, and by a registry rebuild, which pauses every node
+  and makes new ``Node`` objects.  A held node is in maintenance like any other, so
   nothing recovers it from a later FATAL until someone lifts it; the
   metric exists so that an alert can say so.
 

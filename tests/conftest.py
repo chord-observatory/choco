@@ -18,8 +18,17 @@ from tests.helpers import JOB_STUB
 # sync loop reads the node modes there when it starts, and writes them.
 # Set here for an app created while the tests are collected
 # (test_route_auth), and per test below.
+_SHIPPED_STATE_DIR = _DEFAULT_CONFIG["state_dir"]
 _COLLECTION_STATE = tempfile.TemporaryDirectory(prefix="choco-test-state-")
 _DEFAULT_CONFIG["state_dir"] = _COLLECTION_STATE.name
+
+
+@pytest.fixture
+def shipped_state_dir(monkeypatch):
+    """The default ``state_dir`` as choco ships it, back in place for a
+    test of the default itself (which must not create an app)."""
+    monkeypatch.setitem(_DEFAULT_CONFIG, "state_dir", _SHIPPED_STATE_DIR)
+    return _SHIPPED_STATE_DIR
 
 
 @pytest.fixture(autouse=True)

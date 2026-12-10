@@ -114,9 +114,9 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   one file of the server's own (`<state_dir>/server/node_state.json`,
   written whole at each change) and restored at startup.
   `sync.NodeStateFile` is the file's only reader and writer.  The file
-  never says less paused than choco is: a write that fails removes it
-  (no file: every node starts in maintenance) and is tried again each
-  tick.  An entry is used only for a node whose host, port and config
+  never says less paused than choco is: a write that fails removes or
+  empties it (then every node starts in maintenance) and is tried again
+  each tick; no failure of the file is raised into the sync loop.  An entry is used only for a node whose host, port and config
   file nodes.yaml still gives.  Nothing is written before the file was
   read (`restore_node_state`, which every writer of a mode or `started`
   calls first).
@@ -181,14 +181,15 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
 - A restart of choco never restarts a running kotekan.  A node restored
   to normal is marked `Node.restored` until the worker has seen it as
   choco wants it (idle when set idle, running its file's config, or
-  just started by choco) or an operator has given an order (a re-push,
-  or a mode or `started` that changes; a call that repeats the present
-  value is not one).  A cycle that cannot tell leaves the mark, however
+  just started by choco) or an operator has given an order (a `RESYNC`
+  or `BASE_CONFIG` item, or a mode or `started` that changes; a call
+  that repeats the present value is not one, nor is a library save).  A cycle that cannot tell leaves the mark, however
   long the node is down; do not add a timer.  While marked, the worker
   puts the node in maintenance where it would otherwise `/kill`
   (`NodeWorker._hold_restored`, asked before every kill the loop
   sends; `Node.kill` refuses a marked node besides), and the reason
-  stays on `Node.hold` until the mode next changes (the status cell,
+  stays on `Node.hold` until the mode next changes or the registry is
+  rebuilt (the status cell,
   `/api/nodes/status`, `choco_nodes_held`).  It still starts an idle
   kotekan that was `started`.
 - Lifting maintenance returns a node to its resting mode

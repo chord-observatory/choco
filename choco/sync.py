@@ -27,7 +27,6 @@ the config directory are picked up within one poll interval (no inotify
 machinery; a stat scan also works on NFS).
 """
 
-import contextlib
 import fcntl
 import json
 import logging
@@ -83,9 +82,16 @@ class NodeStateFile:
     running when it was made or not.
 
     A start of choco acts on this file, so it must never say less paused
-    than choco is.  A write that fails therefore removes the file (with
-    no file every node starts in maintenance) and sets ``unsaved`` until
-    a write succeeds; the orchestrator writes again each tick.
+    than choco is.  A write that fails therefore removes the file, or
+    empties it where the directory cannot be changed (no file, or one
+    that does not parse: every node starts in maintenance), and sets
+    ``unsaved`` until a write succeeds; the orchestrator writes again
+    each tick.  Where the old file can be neither removed nor emptied (a
+    filesystem gone read-only) it stays, and a restart would restore it:
+    the log says so, and ``unsaved`` is all choco can do about it.
+
+    No failure here is raised: this runs inside the sync loop's startup
+    and its registry rebuild, which must go on.
     """
 
     VERSION = 1
@@ -100,8 +106,12 @@ class NodeStateFile:
 
     @staticmethod
     def _identity(node: Node) -> dict:
-        return {"host": node.host, "port": node.port,
-                "config": node.config_filename}
+        # As JSON gives them back: nodes.yaml may hold any scalar (a host
+        # that reads as a date, a quoted port).
+        port = node.port
+        return {"host": str(node.host),
+                "port": port if type(port) is int else str(port),
+                "config": str(node.config_filename)}
 
     @staticmethod
     def _parse(entry) -> SavedNode:
@@ -152,7 +162,9 @@ class NodeStateFile:
                          f"every node stays in maintenance")
             return {}
         entries = data.get("nodes") if isinstance(data, dict) else None
-        if not isinstance(entries, dict) or data.get("version") != self.VERSION:
+        version = data.get("version") if isinstance(data, dict) else None
+        if (not isinstance(entries, dict) or type(version) is not int
+                or version != self.VERSION):
             logger.error(f"{path} is not a version {self.VERSION} node state "
                          f"file; every node stays in maintenance")
             return {}
@@ -184,12 +196,12 @@ class NodeStateFile:
     def write(self, nodes) -> bool:
         """Write the file from *nodes*, durably; returns whether it did.
         A failure is logged once, not raised: see the class."""
-        state = {"version": self.VERSION, "nodes": {
-            node.key: {**self._identity(node), "mode": node.mode.value,
-                       "started": bool(node.started), "hold": node.hold}
-            for node in nodes}}
         path = Path(self._path())
         try:
+            state = {"version": self.VERSION, "nodes": {
+                node.key: {**self._identity(node), "mode": node.mode.value,
+                           "started": bool(node.started), "hold": node.hold}
+                for node in nodes}}
             write_text_atomic(path, json.dumps(state, indent=2), fsync=True)
             # The rename is durable only once the directory is.
             fd = os.open(path.parent, os.O_RDONLY)
@@ -197,19 +209,39 @@ class NodeStateFile:
                 os.fsync(fd)
             finally:
                 os.close(fd)
-        except OSError as e:
-            with contextlib.suppress(OSError):
-                path.unlink()
+        except (OSError, TypeError, ValueError) as e:
+            discarded = self._discard(path)
             if not self.unsaved:
-                logger.error(f"Could not save the node modes to {path} ({e}); "
-                             f"until a write succeeds, a restart of choco "
-                             f"puts every node in maintenance")
+                logger.error(
+                    f"Could not save the node modes to {path} ({type(e).__name__}: {e}); "
+                    + ("until a write succeeds, a restart of choco puts every "
+                       "node in maintenance" if discarded else
+                       "the older file could not be removed either, so a "
+                       "restart of choco would restore the modes it holds"))
             self.unsaved = True
             return False
         if self.unsaved:
             logger.info(f"The node modes are saved again ({path})")
         self.unsaved = False
         return True
+
+    @staticmethod
+    def _discard(path: Path) -> bool:
+        """Leave no modes at *path* for a restart to act on; returns
+        whether that worked.  Removing the file needs the directory,
+        emptying it only the file."""
+        try:
+            path.unlink()
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            pass
+        try:
+            with open(path, "w"):
+                return True
+        except OSError:
+            return False
 
 
 # --- Queue data types ---
@@ -427,8 +459,9 @@ class NodeWorker:
                 had_base_change = True  # force restart
             # POLL: no file changes
 
-        # A re-push or a saved base config is an operator's order to
-        # restart the node: it ends the startup guard.
+        # A re-push, or a base config submitted for this node, is an
+        # operator's order to restart it: it ends the startup guard.  (A
+        # library save is not one: it reaches the node as a POLL.)
         if had_base_change:
             node.restored = False
 
@@ -554,8 +587,9 @@ class NodeWorker:
 
         The mark ends where the worker sees the node as choco wants it
         (idle when set idle, running its file's config, or just started
-        by choco), here, and at an operator's order (a re-push, or a
-        mode or ``started`` that changes).  A cycle that cannot tell
+        by choco), here, and at an operator's order (a re-push or a base
+        config submitted for the node, or a mode or ``started`` that
+        changes).  A cycle that cannot tell
         (the node down or starting, its config unread or its file not
         rendering) leaves it."""
         if not self.node.restored:
@@ -627,8 +661,12 @@ class NodeWorker:
                 return
 
             if probe != NodeStatus.IDLE:
-                # Idle at this cycle's first probe, and running now.
-                if self._hold_restored("it runs a kotekan choco did not start"):
+                # Idle at this cycle's first probe, and not now.  A
+                # restored node is held if it runs, and left for a cycle
+                # that can tell if it is starting or unreadable.
+                if node.restored:
+                    if probe == NodeStatus.STARTED:
+                        self._hold_restored("it runs a kotekan choco did not start")
                     node.status = probe
                     return
                 logger.info(f"Sending /kill to {key}")

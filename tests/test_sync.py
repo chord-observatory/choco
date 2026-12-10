@@ -1043,7 +1043,8 @@ class TestModesAcrossRestart:
         assert cx1.maintenance and not cx1.restored
 
     @pytest.mark.parametrize("text", [
-        "{not json", "[]", '{"version": 1, "nodes": []}', '{"version": 2, "nodes": {}}',
+        "{not json", "", "[]", '{"version": 1, "nodes": []}', '{"version": 2, "nodes": {}}',
+        '{"version": true, "nodes": {}}', '{"version": 1.0, "nodes": {}}',
         # the layout before the version: no host, port or config to check
         '{"cx/cx1": {"mode": "normal", "started": true}}',
     ])
@@ -1114,6 +1115,66 @@ class TestModesAcrossRestart:
         orch.save_node_state()
         assert not orch.state_unsaved
         assert self._saved(state_file)["cx/cx1"]["mode"] == "maintenance"
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root writes anywhere")
+    def test_a_directory_that_refuses_leaves_the_file_empty(self, configs_dir, state_file):
+        """Neither a new file nor an unlink: the old one is emptied, and
+        an empty file restores nothing."""
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True))
+        orch = self._start(configs_dir, state_file)
+        cx1 = orch.registry.get_node("cx/cx1")
+        state_file.parent.chmod(0o555)
+        try:
+            orch.set_mode([cx1], Mode.MAINTENANCE)
+            assert orch.state_unsaved and state_file.read_text() == ""
+            again = self._start(configs_dir, state_file)
+            assert all(n.maintenance for n in again.registry.nodes.values())
+        finally:
+            state_file.parent.chmod(0o755)
+        orch.save_node_state()
+        assert not orch.state_unsaved
+        assert self._saved(state_file)["cx/cx1"]["mode"] == "maintenance"
+
+    def test_a_file_that_cannot_be_discarded_is_said(self, configs_dir, state_file,
+                                                     monkeypatch, caplog):
+        """A filesystem that takes no change: choco can only say so."""
+        orch = self._start(configs_dir, state_file)
+
+        def refuse(*args, **kw):
+            raise OSError(30, "Read-only file system")
+
+        monkeypatch.setattr(sync, "write_text_atomic", refuse)
+        monkeypatch.setattr(sync.NodeStateFile, "_discard", staticmethod(lambda path: False))
+        with caplog.at_level("ERROR"):
+            orch.lift([orch.registry.get_node("cx/cx1")])
+        assert orch.state_unsaved
+        assert any("would restore the modes it holds" in r.message for r in caplog.records)
+
+    def test_a_state_that_cannot_be_written_as_json_is_not_raised(self, configs_dir,
+                                                                  state_file, monkeypatch):
+        """The save runs where the sync loop cannot afford an exception."""
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True))
+        orch = self._start(configs_dir, state_file)
+        cx1 = orch.registry.get_node("cx/cx1")
+        cx1.hold = object()             # nothing json can write
+        orch.set_mode([orch.registry.get_node("cx/cx2")], Mode.DEVELOPMENT)
+        assert orch.state_unsaved and not state_file.exists()
+
+    def test_a_host_yaml_reads_as_a_date_is_kept_as_text(self, configs_dir, state_file,
+                                                         monkeypatch):
+        path = configs_dir / "nodes.yaml"
+        path.write_text(path.read_text().replace("cx1.example", "2026-12-10"))
+        monkeypatch.setattr(Node, "get_status", lambda self: NodeStatus.DOWN)
+        orch = self._start(configs_dir, state_file)
+        cx1 = orch.registry.get_node("cx/cx1")
+        assert not isinstance(cx1.host, str)
+        orch.apply_nodes_update()           # a rebuild saves in mid-step
+        cx1 = orch.registry.get_node("cx/cx1")
+        orch.lift([cx1])
+        assert not orch.state_unsaved
+        assert self._saved(state_file)["cx/cx1"]["host"] == "2026-12-10"
+        again = self._start(configs_dir, state_file).registry.get_node("cx/cx1")
+        assert again.mode is Mode.NORMAL
 
     def test_a_directory_that_cannot_be_written_is_not_an_error(self, configs_dir, tmp_path):
         blocker = tmp_path / "blocker"
@@ -1239,6 +1300,25 @@ class TestModesAcrossRestart:
         cx1.start.assert_not_called()
         assert cx1.maintenance and cx1.status == NodeStatus.STARTED
         assert cx1.hold == "after a restart of choco, it runs a kotekan choco did not start"
+
+    @pytest.mark.parametrize("second", [NodeStatus.STARTING, NodeStatus.UNKNOWN])
+    def test_a_push_that_cannot_tell_leaves_the_node(self, configs_dir, state_file, second):
+        """Idle, then starting or unreadable at the push's own probe:
+        neither killed nor held, and looked at again next cycle."""
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True))
+        orch = self._start(configs_dir, state_file)
+        cx1 = orch.registry.get_node("cx/cx1")
+        self._probe(cx1, NodeStatus.IDLE)
+        cx1.get_status.side_effect = [NodeStatus.IDLE, second]
+        NodeWorker(cx1, orch).process()
+        cx1.kill.assert_not_called()
+        cx1.start.assert_not_called()
+        assert cx1.mode is Mode.NORMAL and cx1.restored and cx1.hold is None
+        assert cx1.status == second
+        # Idle at both probes of the next cycle: started.
+        cx1.get_status.side_effect = None
+        NodeWorker(cx1, orch).process()
+        cx1.start.assert_called_once()
 
     def test_kill_sends_nothing_while_restored(self):
         node = Node("cx1", "cx", "cx1.example")
