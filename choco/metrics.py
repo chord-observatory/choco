@@ -100,17 +100,21 @@ def _count(value):
 
 
 def render(*, started_at: float, services: dict, nodes, workers, job_dirs: dict[str, Path],
-           triggers: dict[str, int] | None = None) -> str:
+           triggers: dict[str, int] | None = None, state_unsaved: bool = False) -> str:
     """The whole exposition.
 
     *services* is ``web._services_health()``: name to health dict (or
     None); *nodes* the registry's nodes; *workers* their workers'
-    snapshots; *job_dirs* each job's state directory by name.
+    snapshots; *job_dirs* each job's state directory by name;
+    *state_unsaved* the orchestrator's (``Orchestrator.state_unsaved``).
     """
     g = Gauges()
     g.add("choco_up", "1 while choco is serving requests.", 1)
     g.add("choco_start_time_seconds", "Unix time the choco process started "
-          "(a restart re-engages cluster-wide maintenance mode).", float(started_at))
+          "(a start returns each node to the mode it was last in).", float(started_at))
+    g.add("choco_node_state_unsaved", "1 while the file that keeps the node modes across "
+          "a restart could not be written (a restart then puts every node in maintenance).",
+          int(state_unsaved))
     _services(g, services)
     _nodes(g, list(nodes), list(workers))
     for result, count in sorted((triggers or {}).items()):
@@ -172,6 +176,9 @@ def _nodes(g: Gauges, nodes: list, workers: list) -> None:
           sum(1 for n in nodes if n.started))
     g.add("choco_nodes_maintenance", "Nodes currently in maintenance mode.",
           sum(1 for n in nodes if n.mode is Mode.MAINTENANCE))
+    g.add("choco_nodes_held", "Nodes choco itself put in maintenance, in place of "
+          "restarting them after its own restart, and that no operator has moved since.",
+          sum(1 for n in nodes if n.hold))
     g.add("choco_nodes_development", "Nodes currently in development mode (choco pushes "
           "only their stored updatable values, never starts or kills them).",
           sum(1 for n in nodes if n.mode is Mode.DEVELOPMENT))

@@ -34,8 +34,8 @@ shown on the badge).  Jobs
 deliberately run as separate processes, not in-process greenlets: they do
 blocking C-extension work (astropy IERS downloads, h5py reads of files kotekan
 is writing) that would stall the gevent hub, and keeping them out of the choco
-process means job deploys/crashes don't restart choco (a choco restart re-
-engages cluster-wide maintenance mode).  In-process greenlets are reserved for
+process means job deploys/crashes don't restart choco (until 2026-12 a choco
+restart re-engaged cluster-wide maintenance mode).  In-process greenlets are reserved for
 cheap UI-facing monitoring (``FpgaMonitor``, ``PdbMonitor``).  A header badge
 + detail page costs one entry in ``web._JOBS`` (the strip and the landing
 table loop over the registry it builds) and, optionally, a summariser in

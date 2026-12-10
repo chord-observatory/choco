@@ -18,7 +18,9 @@ four distinct types used throughout the codebase:
 ## No database
 
 runtime state is ephemeral (rebuilt from polling); desired config lives in
-YAML files that can be edited locally or via the web UI
+YAML files that can be edited locally or via the web UI.  The one thing
+choco keeps of its own is each node's mode and ``started``, in one JSON
+file (see "The modes across a restart")
 
 ## Node owns its state
 
@@ -229,7 +231,9 @@ loop will kill kotekan if found running and will never start it or push
 updatable configs (subject to the maintenance gate below). Config changes are
 still tracked on disk. Until 2026-12 the runtime toggles were ephemeral (lost
 on choco restart; the next startup re-discovered); a node restored to normal
-now takes its stored ``started`` instead (see "The modes across a restart").
+now takes its stored ``started`` instead, and discovery leaves a ``started``
+that the restore or an operator has already set (see "The modes across a
+restart").
 
 ## Maintenance mode
 
@@ -335,29 +339,97 @@ itself:
 Now each node's mode and ``started`` are written to
 ``<state_dir>/server/node_state.json`` at every change (``set_flag``,
 ``set_mode``, ``lift``, a registry rebuild, the hold below; the whole file
-each time, a few hundred bytes) and ``Orchestrator.restore_node_state``
-reads it once at startup, before discovery and before anything yields to the
-hub, so no request can save the registry's all-maintenance state over it
-first.  A node the file does not know, or an entry that is not usable, or a
-mode now refused (``Node.refusal``) leaves the node in maintenance, which is
-the old behaviour and what a first start does.  ``started`` is restored only
-with normal mode: the other modes do not enforce it, and for them what
-kotekan is doing is the better guide when the operator later lifts.  A
-registry rebuild is still a pause, and is saved as one.
+each time, about a kilobyte) and ``Orchestrator.restore_node_state`` reads
+it once.  A node the file has no usable entry for, or a mode now refused
+(``Node.refusal``), leaves the node in maintenance, which is the old
+behaviour and what a first start does.  ``started`` is restored only with
+normal mode: the other modes do not enforce it, and for them what kotekan is
+doing is the better guide when the operator later lifts.  A registry rebuild
+is still a pause, and is saved as one, before its discovery as well as
+after: discovery can take a request timeout, and a choco that died in it
+would otherwise come back with the modes from before the rebuild.
+
+**The file has one owner** (``sync.NodeStateFile``), and four rules that a
+review of the first version (1b739c9, never deployed) found missing:
+
+- *It never says less paused than choco is.*  A start of choco acts on the
+  file, so a stale one can undo a pause: a write that failed after an
+  operator's "maintenance" left the older "normal" on disk.  A failed write
+  now removes the file (no file: every node starts in maintenance), sets
+  ``Orchestrator.state_unsaved`` (``choco_node_state_unsaved`` on
+  ``/metrics``) and is tried again every tick.  The write is fsynced, file
+  and directory.
+- *An entry belongs to a kotekan and a file.*  Each entry carries the
+  node's host, port and config file, and is used only for a node nodes.yaml
+  still describes that way.  A nodes.yaml edit made while choco runs pauses
+  the cluster; the same edit made while it is down must not hand one
+  node's mode to another kotekan under the same key.  A digest of
+  nodes.yaml was the alternative: it cannot be taken consistently with the
+  registry in memory (the scan sees an edit up to a tick late), and the
+  per-node fields come from the ``Node`` objects themselves.
+- *Nothing is written before the file was read.*  The registry is built
+  all-maintenance, so a save before the restore would replace the last
+  run's modes with a pause.  ``restore_node_state`` runs once, whoever
+  calls first: ``run``, or any method that writes a mode or ``started``.
+  The first version relied on ``run`` being the first greenlet spawned.
+- *The file follows the registry.*  ``run`` saves after discovery, so a
+  node that was not restored is on disk as maintenance with its present
+  host and file, not as its old entry.
+
+The format has a version; a file of another version, or of the unversioned
+layout of 1b739c9, is not used.  A second choco on the same state directory
+would restore, and overwrite, the first one's modes; the owner takes a
+lock file there and logs when it is held, nothing more (user, 12-10: there
+is no second choco on that machine).
+
+**``started`` has one writer at a time.**  Discovery's probes yield, so an
+operator's call (or the restore) can set ``started`` while one is out;
+the probe then overwrote it, with "idle" when the node was down.
+``Node.started_set`` records that something has decided the flag, and
+discovery fills in only what nothing has.
 
 **What the old rule was for is kept by a narrower one.**  A start of choco
 may render a file differently from the process before it (a deploy), or find
 a kotekan someone started by hand while it was away.  So a node restored to
-normal is marked (``Node.restored``), and while it is, the worker puts it in
-maintenance at the two places it would otherwise ``/kill`` a running kotekan:
-drift of the live config from the file's, and a kotekan running that is set
-idle (``NodeWorker._hold_restored``; logged, and saved).  The mark ends when
-the worker sees the node as choco wants it, or an operator sets its mode or
-``started``.  Starting an idle kotekan that was ``started`` disrupts nothing
-and is not held; neither are the updatable pushes.  Disabling the unattended
-upgrades on the choco VM was the alternative considered: it removes one
-cause of restarts (deploys and reboots remain) and costs the security
-updates of a host that is reachable from outside.
+normal is marked (``Node.restored``) until choco has had one look at it that
+can tell, and while it is marked choco does not kill its kotekan:
+
+- Before each ``/kill`` the loop sends, the worker asks
+  ``NodeWorker._hold_restored``, which puts a marked node in maintenance
+  instead (``Orchestrator.hold``; logged, saved, and the reason kept on
+  ``Node.hold``).  There are three such places: a kotekan running that is
+  set idle, drift of the live config from the file's, and the push's own
+  probe finding a kotekan running that was idle a moment before (the push
+  can wait minutes for its turn).  ``Node.kill`` refuses a marked node as
+  well, as it refuses one in maintenance, so a kill added later without
+  the question sends nothing.
+- The mark ends where the worker sees the node as choco wants it: idle
+  when set idle, running its file's config, or just started by choco's own
+  ``/start``.  A cycle that cannot tell (the node down or starting, its
+  ``/config`` unread, its file not rendering) leaves it, for however long:
+  a node that is down for a week when choco restarts still gets its one
+  look.  A timer was considered and not built: it would end the guard for
+  exactly the nodes choco has not seen.
+- An operator's order ends it too: a re-push or a saved base config, and a
+  mode or ``started`` that *changes*.  A call that repeats the present
+  value (a second ``choco start``, a schedule that sets what is set) is
+  not an order to restart and leaves the mark; in the first version it
+  cleared it.  Setting a marked node idle therefore kills its kotekan at
+  the next look (user, 12-10: an explicit change wins).
+- A hold is visible: ``held: <reason>`` under the node's status, ``hold``
+  in ``/api/nodes/status``, ``choco_nodes_held`` on ``/metrics``, and the
+  reason survives a restart in the state file.  It is dropped when the
+  mode next changes.  A held node is in maintenance like any other, so
+  nothing recovers it from a later FATAL until someone lifts it; the
+  metric exists so that an alert can say so.
+
+Starting an idle kotekan that was ``started`` disrupts nothing and is not
+held; neither are the updatable pushes.  That includes a site power-up:
+choco starts every normal, started node as it comes back, unattended (user,
+12-10: that is what "as before" means).  Disabling the unattended upgrades
+on the choco VM was the alternative considered: it removes one cause of
+restarts (deploys and reboots remain) and costs the security updates of a
+host that is reachable from outside.
 
 **The resting mode is in nodes.yaml** (``development: true``,
 ``Node.rest_mode``) because without it a lift cannot know which nodes were
@@ -365,7 +437,8 @@ a developer's: after every registry save (and, until 2026-12, every choco
 restart) the operator lifts maintenance on the fleet, and that lift would
 have started the library on the developer's node.  Reload still puts every
 node in maintenance; the declaration only decides where the lift lands.  Runtime development on
-an undeclared node (a temporary handover) is allowed and ephemeral.
+an undeclared node (a temporary handover) is allowed; it lasts until the
+next registry rebuild.
 
 **Pauses skip development nodes.**  A pull, a config selection and the
 pointing job's write put the nodes a file re-renders in maintenance so the

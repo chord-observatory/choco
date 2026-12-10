@@ -601,5 +601,8 @@ Names follow the Prometheus conventions (``*_timestamp_seconds`` for unix
 times, durations in seconds) and a value a file does not have is left out
 rather than reported as zero, so an absent series means "not known".  Until
 2026-11 ``/skymap.png`` and ``/skymap-night.png`` were open too, for the same
-cross-host reason; they went with the skymap job.  Everything else requires login.  ``choco_start_time_seconds`` exists specifically because a choco
-restart re-engages cluster-wide maintenance (alertable via ``changes()``).
+cross-host reason; they went with the skymap job.  Everything else requires login.  ``choco_start_time_seconds`` exists because, until 2026-12, a choco
+restart re-engaged cluster-wide maintenance (alertable via ``changes()``).
+A restart now keeps the modes ([sync.md](sync.md), "The modes across a
+restart"); what needs a person afterwards is ``choco_nodes_held`` (a node
+choco paused in place of restarting it) and ``choco_node_state_unsaved``.

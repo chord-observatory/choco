@@ -164,13 +164,15 @@
 {%- if total > shown %}<p class="note"{% if tight %} style="margin-top: -1em;"{% endif %}><em>{{ total }}{% if what %} {{ what }}{% endif %} in total; showing the {{ which }} {{ shown }}.</em></p>{% endif -%}
 {%- endmacro %}
 {# A node's status as the dashboard cell and the node page show it: the
-   tag, what the operator wants when that differs, and the worker's error.
+   tag, what the operator wants when that differs, the worker's error, and
+   why the worker put the node in maintenance when it did (Node.hold).
    The config's own problems are the Config and Updatable states beside it
    (node_state). #}
 {% macro node_status(node) -%}
 {{ tag(node_tone(node.status.value), node.status.value, extra='status-' ~ node.status.value) }}
 {%- set wants = node_wants(node) %}{% if wants %} <small class="muted wants">{{ wants }}</small>{% endif %}
 {%- if node.error %}<br><small class="muted">{{ node.error }}</small>{% endif %}
+{%- if node.hold %}<br><small class="muted">held: {{ node.hold }}</small>{% endif %}
 {%- endmacro %}
 {# A node's config or updatable state (updatable.Cell): the word in its
    tone, the detail in the tooltip. #}

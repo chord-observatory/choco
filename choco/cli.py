@@ -27,8 +27,8 @@ choco prints them; a library *path* is relative to the configs directory
 (``chord/pathfinder.j2``).  start, stop, push and set record *desired*
 state for the sync loop to apply, and the loop makes no REST write to a
 node in maintenance -- so on a paused node nothing reaches kotekan until
-``maint off`` (a choco restart pauses the whole cluster, and so does
-``config use``, which rebuilds the node registry).  ``maint off`` returns
+``maint off`` (``config use`` pauses the whole cluster: it rebuilds the
+node registry; a restart of choco keeps each node's mode).  ``maint off`` returns
 each node to its resting mode: normal, or development where nodes.yaml
 declares it.  In development the node runs its own config; choco never
 starts or kills it and pushes only its stored updatable values.  A node
@@ -224,7 +224,8 @@ def _nodes_table(data: dict) -> str:
             str(n.get("mode") or ""),
             str(n.get("version") or ""),
             str(worker.get("phase") or ""),
-            str(n.get("error") or ""),
+            # why choco itself put the node in maintenance, when it did
+            "; ".join(filter(None, (n.get("error"), n.get("hold") and f"held: {n['hold']}"))),
         ))
     widths = [max(len(c), *(len(r[i]) for r in rows)) if rows else len(c)
               for i, c in enumerate(cols)]

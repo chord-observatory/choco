@@ -3521,6 +3521,7 @@ def _node_to_dict(node) -> dict:
         "started": node.started,
         "mode": node.mode.value,
         "maintenance": node.maintenance,
+        "hold": node.hold,
         "development": node.development,
         "status": node.status.value,
         "config_state": {"state": config.state, "note": config.note},
@@ -3581,6 +3582,7 @@ def metrics():
         workers=filter(None, (orchestrator.worker_status(key) for key in registry.nodes)),
         job_dirs={name: root / name for name in _JOBS},
         triggers=dict(_trigger_log().counts),
+        state_unsaved=orchestrator.state_unsaved,
     )
     return Response(text, mimetype="text/plain; version=0.0.4")
 

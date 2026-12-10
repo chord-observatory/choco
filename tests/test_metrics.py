@@ -11,11 +11,11 @@ from tests.helpers import job_dir
 
 
 def _node(status=NodeStatus.STARTED, started=True, mode=Mode.NORMAL, config_problem=None,
-          error=None, version=None, queue_depth=0):
+          error=None, version=None, queue_depth=0, hold=None):
     """A node as ``metrics._nodes`` and ``updatable.node_states`` read it:
     never polled, no updatable block."""
     return SimpleNamespace(name="n", status=status, started=started, mode=mode,
-                           maintenance=mode is Mode.MAINTENANCE,
+                           maintenance=mode is Mode.MAINTENANCE, hold=hold,
                            config_problem=config_problem, updatable_load_error=None,
                            error=error, version=version, queue_depth=queue_depth,
                            live_read_at=None, live_updatable=None, live_differs=None,
@@ -29,9 +29,9 @@ def _write(root, job, name, data):
     (d / name).write_text(json.dumps(data))
 
 
-def _render(tmp_path, services=None, nodes=(), workers=(), jobs=()):
+def _render(tmp_path, services=None, nodes=(), workers=(), jobs=(), **kw):
     return render(started_at=1700000000.5, services=services or {}, nodes=nodes, workers=workers,
-                  job_dirs={j: tmp_path / j for j in jobs})
+                  job_dirs={j: tmp_path / j for j in jobs}, **kw)
 
 
 class TestGauges:
@@ -93,7 +93,8 @@ class TestRender:
 
     def test_nodes_and_workers(self, tmp_path):
         nodes = [_node(version="a+1", queue_depth=2),
-                 _node(NodeStatus.DOWN, mode=Mode.MAINTENANCE, error="timeout", version="a+1"),
+                 _node(NodeStatus.DOWN, mode=Mode.MAINTENANCE, error="timeout", version="a+1",
+                       hold="after a restart of choco, it runs, and was last set idle"),
                  _node(NodeStatus.IDLE, started=False, config_problem="render failed", version="b+2"),
                  _node(NodeStatus.UNKNOWN, queue_depth=1, mode=Mode.DEVELOPMENT)]
         workers = [{"phase": "idle", "consecutive_failures": 0},
@@ -117,6 +118,9 @@ class TestRender:
         assert 'choco_nodes_updatable{state="differs"} 0' in body
         assert "choco_nodes_started_desired 3" in body
         assert "choco_nodes_maintenance 1" in body
+        assert "choco_nodes_held 1" in body
+        assert "choco_node_state_unsaved 0" in body
+        assert "choco_node_state_unsaved 1" in _render(tmp_path, state_unsaved=True)
         assert "choco_nodes_development 1" in body
         assert "choco_nodes_config_error 1" in body
         assert "choco_nodes_error 1" in body
@@ -241,6 +245,8 @@ class TestRoute:
         assert "choco_up 1" in body
         assert "choco_nodes_total 3" in body
         assert "choco_nodes_maintenance 3" in body          # a fresh registry
+        assert "choco_nodes_held 0" in body
+        assert "choco_node_state_unsaved 0" in body
         assert 'choco_service_state{service="archive",state="unconfigured"} 1' in body
         assert 'choco_service_state{service="pdb",state="unconfigured"} 1' in body
         assert 'choco_job_running{job="bffs"} 0' in body

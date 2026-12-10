@@ -113,6 +113,13 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   ephemeral and rebuilt by polling.  Its mode and `started` are kept in
   one file of the server's own (`<state_dir>/server/node_state.json`,
   written whole at each change) and restored at startup.
+  `sync.NodeStateFile` is the file's only reader and writer.  The file
+  never says less paused than choco is: a write that fails removes it
+  (no file: every node starts in maintenance) and is tried again each
+  tick.  An entry is used only for a node whose host, port and config
+  file nodes.yaml still gives.  Nothing is written before the file was
+  read (`restore_node_state`, which every writer of a mode or `started`
+  calls first).
 - A node renders the file nodes.yaml's `config:` names (a library file,
   typically shared), else its legacy `<group>/<node>.{yaml,yml,j2}`.
   Includes resolve against the file's own directory first, then the configs
@@ -141,7 +148,8 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   (`set_flag`, `set_mode`, `lift`: the only writers, because they save
   the state file) and enqueue a `POLL`; they never
   probe kotekan to write status themselves.  The worker's one write to
-  the mode is the hold of a restored node, below.  `updatable.node_states` is
+  the mode is the hold of a restored node, below, and it too goes
+  through the orchestrator (`hold`).  `updatable.node_states` is
   the one summary of a node's config and updatable states (the dashboard,
   the node page, `/api/nodes/status`, the CLI, `/metrics`); the sync loop
   restarts on the same `live_differs`.
@@ -172,11 +180,17 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   does not know stays in maintenance.
 - A restart of choco never restarts a running kotekan.  A node restored
   to normal is marked `Node.restored` until the worker has seen it as
-  choco wants it (running its file's config, or idle when set idle) or
-  an operator has set its mode or `started`; while marked, the worker
-  puts it in maintenance where it would otherwise `/kill`
-  (`NodeWorker._hold_restored`).  It still starts an idle kotekan that
-  was `started`.
+  choco wants it (idle when set idle, running its file's config, or
+  just started by choco) or an operator has given an order (a re-push,
+  or a mode or `started` that changes; a call that repeats the present
+  value is not one).  A cycle that cannot tell leaves the mark, however
+  long the node is down; do not add a timer.  While marked, the worker
+  puts the node in maintenance where it would otherwise `/kill`
+  (`NodeWorker._hold_restored`, asked before every kill the loop
+  sends; `Node.kill` refuses a marked node besides), and the reason
+  stays on `Node.hold` until the mode next changes (the status cell,
+  `/api/nodes/status`, `choco_nodes_held`).  It still starts an idle
+  kotekan that was `started`.
 - Lifting maintenance returns a node to its resting mode
   (`Node.rest_mode`: development when `nodes.yaml` says `development:
   true`, else normal).  Normal is refused from development, and to a
@@ -196,7 +210,9 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   rebuild; `nodes.yaml`'s value is only the pre-discovery default.  The
   exception is a node restored to normal, which takes the stored
   `started`: a probe that finds a kotekan idle between an exit and its
-  `/start` must not leave it idle (2026-12-10).
+  `/start` must not leave it idle (2026-12-10).  Discovery writes only
+  a `started` nothing has set yet (`Node.started_set`): its probes
+  yield, and an operator's call may land while one is out.
 - Stopping is always `/kill`; kotekan's `/stop` is unreliable.  There is no
   `Node.stop()`.
 - Drift detection is the delivery guarantee for job pushes: a node that was

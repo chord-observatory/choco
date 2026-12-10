@@ -290,11 +290,18 @@ class Node:
         # not to normal (see ``rest_mode``).
         self.mode = mode
         self.development = development
-        # Normal mode restored at startup, not yet seen in the state
-        # choco wants: until then the worker puts the node in maintenance
-        # where it would otherwise kill a running kotekan (see
-        # ``NodeWorker._hold_restored``).
+        # Normal mode restored at startup, and the worker has not yet
+        # seen the node as choco wants it: until then ``kill`` sends
+        # nothing, and the worker puts the node in maintenance where it
+        # would kill (``NodeWorker._hold_restored``).
         self.restored = False
+        # Whether something has decided ``started`` (the restore, an
+        # operator, discovery); until then it is nodes.yaml's default,
+        # and discovery replaces it.
+        self.started_set = False
+        # Why the worker put the node in maintenance (None: it did not);
+        # dropped when the mode next changes.
+        self.hold: str | None = None
         self._base_url = f"http://{host}:{port}"
 
         # Config state (loaded from disk by load_config / load_updatable)
@@ -874,10 +881,15 @@ class Node:
         This is the reliable way to stop a running config — the ``/stop``
         endpoint is unreliable, so we always use ``/kill`` instead.
 
-        A no-op (returns ``False``) outside normal mode.
+        A no-op (returns ``False``) outside normal mode, and while the
+        node is ``restored``: a restart of choco never kills a kotekan.
         """
         if self.mode is not Mode.NORMAL:
             logger.info(f"{self.mode.value.capitalize()}: skipping /kill of {self.key}")
+            return False
+        if self.restored:
+            logger.info(f"Restored at startup and not yet seen as wanted: "
+                        f"skipping /kill of {self.key}")
             return False
         return self._request("GET", "/kill") is not None
 

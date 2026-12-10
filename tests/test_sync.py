@@ -7,10 +7,12 @@ import time
 
 import gevent
 import pytest
+import responses
 from unittest.mock import MagicMock
 
 import yaml
 
+from choco import sync
 from choco.state import Mode, Registry, Node, NodeStatus
 from choco.sync import (
     ChangeType, ChangeItem, Orchestrator, NodeWorker, WorkerPhase,
@@ -928,23 +930,37 @@ class TestModesAcrossRestart:
     """The modes and ``started`` are saved at each change and restored
     when choco starts; a restored normal node is paused, not killed."""
 
+    HELD = "after a restart of choco, it runs another config than its file renders"
+
     @pytest.fixture
     def state_file(self, tmp_path):
         return tmp_path / "state" / "server" / "node_state.json"
 
-    def _fresh(self, configs_dir, state_file):
+    def _start(self, configs_dir, state_file, **kw):
         """A choco that has just started: the registry as built (every
-        node in maintenance), the modes restored, discovery run."""
-        orch = Orchestrator(Registry(configs_dir), poll_interval=1,
-                            state_file=lambda: state_file)
+        node in maintenance) and the modes restored.  Discovery and the
+        workers are the test's to run."""
+        orch = Orchestrator(Registry(configs_dir), state_file=lambda: state_file,
+                            **{"poll_interval": 1, "restart_timeout": 0.1, **kw})
         orch.restore_node_state()
         return orch
 
-    def _write(self, state_file, **entries):
-        state_file.parent.mkdir(parents=True, exist_ok=True)
-        state_file.write_text(json.dumps(
-            {key.replace("_", "/"): {"mode": mode, "started": started}
-             for key, (mode, started) in entries.items()}))
+    def _last_run(self, configs_dir, state_file, **nodes):
+        """The file as an earlier run of choco left it: each named node
+        (``cx_cx1=("normal", True)``) in that mode and ``started``, the
+        others in maintenance."""
+        orch = self._start(configs_dir, state_file)
+        for name, (mode, started) in nodes.items():
+            node = orch.registry.get_node(name.replace("_", "/"))
+            node.mode, node.started = Mode(mode), started
+        orch.save_node_state()
+
+    def _saved(self, state_file):
+        return json.loads(state_file.read_text())["nodes"]
+
+    def _entry(self, node, **fields):
+        return {"host": node.host, "port": node.port, "config": node.config_filename,
+                "mode": "normal", "started": True, "hold": None, **fields}
 
     def _probe(self, node, status, config=None):
         node.get_status = MagicMock(return_value=status)
@@ -954,36 +970,199 @@ class TestModesAcrossRestart:
         node.start = MagicMock(return_value=True)
         node.push_updatable = MagicMock(return_value=True)
 
+    # --- the file ---
+
     def test_each_change_is_saved(self, configs_dir, state_file):
-        orch = self._fresh(configs_dir, state_file)
+        orch = self._start(configs_dir, state_file)
         reg = orch.registry
         cx1, cx2, recv1 = (reg.get_node(k) for k in ("cx/cx1", "cx/cx2", "recv/recv1"))
         assert not state_file.exists()
         orch.lift([cx1, recv1])
         orch.set_mode([cx2], Mode.DEVELOPMENT)
         orch.set_flag([recv1], "started", True)
-        assert json.loads(state_file.read_text()) == {
-            "cx/cx1": {"mode": "normal", "started": False},
-            "cx/cx2": {"mode": "development", "started": False},
-            "recv/recv1": {"mode": "normal", "started": True},
-        }
+        assert json.loads(state_file.read_text()) == {"version": 1, "nodes": {
+            "cx/cx1": {"host": "cx1.example", "port": 12048, "config": "cx/cx1.yaml",
+                       "mode": "normal", "started": False, "hold": None},
+            "cx/cx2": {"host": "cx2.example", "port": 12048, "config": "cx/cx2.yaml",
+                       "mode": "development", "started": False, "hold": None},
+            "recv/recv1": {"host": "recv1.example", "port": 12048, "config": "recv/recv1.yaml",
+                           "mode": "normal", "started": True, "hold": None},
+        }}
+
+    def test_the_app_keeps_it_in_the_servers_state_directory(self, app):
+        orch = app.config["orchestrator"]
+        orch.lift(list(orch.registry.nodes.values()))
+        saved = self._saved(app.config["state_dir"] / "server" / "node_state.json")
+        assert {entry["mode"] for entry in saved.values()} == {"normal"}
 
     def test_modes_come_back(self, configs_dir, state_file):
-        self._write(state_file, cx_cx1=("normal", True),
-                    cx_cx2=("development", True))
-        reg = self._fresh(configs_dir, state_file).registry
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True),
+                       cx_cx2=("development", True))
+        reg = self._start(configs_dir, state_file).registry
         cx1, cx2, recv1 = (reg.get_node(k) for k in ("cx/cx1", "cx/cx2", "recv/recv1"))
         assert cx1.mode is Mode.NORMAL and cx1.started and cx1.restored
         # Development: the mode only; ``started`` is discovery's.
         assert cx2.mode is Mode.DEVELOPMENT and not cx2.started and not cx2.restored
-        # A node the file does not know stays paused.
+        assert not cx2.started_set
         assert recv1.maintenance and not recv1.restored
+
+    def test_a_node_the_file_does_not_know_stays_paused(self, configs_dir, state_file):
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True))
+        path = configs_dir / "nodes.yaml"
+        data = yaml.safe_load(path.read_text())
+        data["groups"]["cx"]["cx3"] = {"host": "cx3.example"}
+        path.write_text(yaml.safe_dump(data))
+        reg = self._start(configs_dir, state_file).registry
+        assert reg.get_node("cx/cx3").maintenance
+        assert reg.get_node("cx/cx1").mode is Mode.NORMAL
+
+    @pytest.mark.parametrize("change", [
+        {"host": "other.example"}, {"port": 12049}, {"config": "cx/cx2.yaml"}])
+    def test_a_node_nodes_yaml_changed_meanwhile_stays_paused(self, configs_dir,
+                                                             state_file, change):
+        """nodes.yaml edited while choco was down: the entry was written
+        for another kotekan, or another file."""
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True),
+                       cx_cx2=("normal", True))
+        path = configs_dir / "nodes.yaml"
+        data = yaml.safe_load(path.read_text())
+        data["groups"]["cx"]["cx1"].update(change)
+        path.write_text(yaml.safe_dump(data))
+        reg = self._start(configs_dir, state_file).registry
+        cx1, cx2 = reg.get_node("cx/cx1"), reg.get_node("cx/cx2")
+        assert cx1.maintenance and not cx1.restored
+        assert cx2.mode is Mode.NORMAL and cx2.restored
+
+    def test_a_declared_development_node_is_not_made_normal(self, configs_dir, state_file):
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True))
+        path = configs_dir / "nodes.yaml"
+        data = yaml.safe_load(path.read_text())
+        data["groups"]["cx"]["cx1"]["development"] = True
+        path.write_text(yaml.safe_dump(data))
+        cx1 = self._start(configs_dir, state_file).registry.get_node("cx/cx1")
+        assert cx1.maintenance and not cx1.restored
+
+    @pytest.mark.parametrize("text", [
+        "{not json", "[]", '{"version": 1, "nodes": []}', '{"version": 2, "nodes": {}}',
+        # the layout before the version: no host, port or config to check
+        '{"cx/cx1": {"mode": "normal", "started": true}}',
+    ])
+    def test_a_file_that_cannot_be_used_leaves_maintenance(self, configs_dir,
+                                                           state_file, text):
+        state_file.parent.mkdir(parents=True)
+        state_file.write_text(text)
+        reg = self._start(configs_dir, state_file).registry
+        assert all(n.maintenance and not n.restored for n in reg.nodes.values())
+
+    @pytest.mark.parametrize("bad", [
+        {"mode": "paused"}, {"started": "yes"}, {"hold": 3}, "normal", ["normal", True]])
+    def test_an_entry_that_cannot_be_used_leaves_that_node(self, configs_dir,
+                                                           state_file, bad):
+        reg = Registry(configs_dir)
+        cx1, cx2 = reg.get_node("cx/cx1"), reg.get_node("cx/cx2")
+        entry = self._entry(cx1, **bad) if isinstance(bad, dict) else bad
+        state_file.parent.mkdir(parents=True)
+        state_file.write_text(json.dumps({"version": 1, "nodes": {
+            "cx/cx1": entry, "cx/cx2": self._entry(cx2)}}))
+        reg = self._start(configs_dir, state_file).registry
+        assert reg.get_node("cx/cx1").maintenance
+        assert reg.get_node("cx/cx2").mode is Mode.NORMAL
+
+    def test_an_entry_without_a_field_cannot_be_used(self, configs_dir, state_file):
+        cx1 = Registry(configs_dir).get_node("cx/cx1")
+        entry = self._entry(cx1)
+        del entry["hold"]
+        state_file.parent.mkdir(parents=True)
+        state_file.write_text(json.dumps({"version": 1, "nodes": {"cx/cx1": entry}}))
+        assert self._start(configs_dir, state_file).registry.get_node("cx/cx1").maintenance
+
+    def test_a_change_before_the_restore_reads_the_file_first(self, configs_dir, state_file):
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True))
+        orch = Orchestrator(Registry(configs_dir), state_file=lambda: state_file)
+        cx1, cx2 = orch.registry.get_node("cx/cx1"), orch.registry.get_node("cx/cx2")
+        orch.set_mode([cx2], Mode.DEVELOPMENT)
+        assert cx1.mode is Mode.NORMAL and cx1.restored
+        saved = self._saved(state_file)
+        assert (saved["cx/cx1"]["mode"], saved["cx/cx2"]["mode"]) == ("normal", "development")
+
+    def test_nothing_is_saved_before_the_file_is_read(self, configs_dir, state_file):
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True))
+        before = state_file.read_text()
+        Orchestrator(Registry(configs_dir), state_file=lambda: state_file).save_node_state()
+        assert state_file.read_text() == before
+
+    def test_a_failed_write_removes_the_file(self, configs_dir, state_file, monkeypatch):
+        """The file may not say less paused than choco is: a pause that
+        could not be saved must not be undone by the next start."""
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True))
+        orch = self._start(configs_dir, state_file)
+        cx1 = orch.registry.get_node("cx/cx1")
+        write, broken = sync.write_text_atomic, [True]
+
+        def flaky(*args, **kw):
+            if broken[0]:
+                raise OSError("No space left on device")
+            write(*args, **kw)
+
+        monkeypatch.setattr(sync, "write_text_atomic", flaky)
+        orch.set_mode([cx1], Mode.MAINTENANCE)
+        assert cx1.maintenance and orch.state_unsaved
+        assert not state_file.exists()
+        again = self._start(configs_dir, state_file)
+        assert all(n.maintenance for n in again.registry.nodes.values())
+        broken[0] = False
+        orch.save_node_state()
+        assert not orch.state_unsaved
+        assert self._saved(state_file)["cx/cx1"]["mode"] == "maintenance"
+
+    def test_a_directory_that_cannot_be_written_is_not_an_error(self, configs_dir, tmp_path):
+        blocker = tmp_path / "blocker"
+        blocker.write_text("")
+        orch = self._start(configs_dir, blocker / "server" / "node_state.json")
+        cx1 = orch.registry.get_node("cx/cx1")
+        assert orch.lift([cx1]) == [cx1]
+        assert cx1.mode is Mode.NORMAL and orch.state_unsaved
+
+    def test_the_loop_writes_again_after_a_failed_write(self, configs_dir, state_file,
+                                                        monkeypatch):
+        monkeypatch.setattr(Node, "get_status", lambda self: NodeStatus.DOWN)
+        write, broken = sync.write_text_atomic, [True]
+
+        def flaky(*args, **kw):
+            if broken[0]:
+                raise OSError("No space left on device")
+            write(*args, **kw)
+
+        monkeypatch.setattr(sync, "write_text_atomic", flaky)
+        orch = Orchestrator(Registry(configs_dir), poll_interval=0.02,
+                            state_file=lambda: state_file)
+        greenlet = gevent.spawn(orch.run)
+        deadline = time.time() + 2.0
+        while not orch.state_unsaved and time.time() < deadline:
+            gevent.sleep(0.01)
+        assert orch.state_unsaved and not state_file.exists()
+        broken[0] = False
+        while orch.state_unsaved and time.time() < deadline:
+            gevent.sleep(0.01)
+        orch.stop()
+        greenlet.join(timeout=3)
+        assert not orch.state_unsaved
+        assert set(self._saved(state_file)) == set(orch.registry.nodes)
+
+    def test_a_second_choco_on_the_directory_is_logged(self, configs_dir, state_file, caplog):
+        first = self._start(configs_dir, state_file)
+        with caplog.at_level("ERROR"):
+            second = self._start(configs_dir, state_file)
+        assert any("Another choco" in r.message for r in caplog.records)
+        assert first is not second
+
+    # --- started ---
 
     def test_an_idle_node_that_was_started_is_started(self, configs_dir, state_file):
         """kotekan exited just before choco restarted (2026-12-10): the
         probe finds it idle, and the stored ``started`` starts it."""
-        self._write(state_file, recv_recv1=("normal", True))
-        orch = self._fresh(configs_dir, state_file)
+        self._last_run(configs_dir, state_file, recv_recv1=("normal", True))
+        orch = self._start(configs_dir, state_file)
         recv1 = orch.registry.get_node("recv/recv1")
         self._probe(recv1, NodeStatus.IDLE)
         orch.discover_node_states()
@@ -991,10 +1170,42 @@ class TestModesAcrossRestart:
         NodeWorker(recv1, orch).process()
         recv1.start.assert_called_once()
         recv1.kill.assert_not_called()
+        # The kotekan that runs now is choco's own: the guard is over.
+        assert recv1.mode is Mode.NORMAL and not recv1.restored
+
+    def test_discovery_keeps_a_started_set_while_it_probes(self, configs_dir, state_file):
+        orch = self._start(configs_dir, state_file)
+        cx1 = orch.registry.get_node("cx/cx1")
+
+        def probe():
+            orch.set_flag([cx1], "started", True)       # lands while the probe is out
+            return NodeStatus.IDLE
+
+        cx1.get_status = probe
+        orch._discover_one(cx1)
+        assert cx1.started is True and cx1.status == NodeStatus.IDLE
+
+    def test_a_pause_during_discovery_keeps_the_restored_started(self, configs_dir,
+                                                                 state_file):
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True))
+        orch = self._start(configs_dir, state_file)
+        cx1 = orch.registry.get_node("cx/cx1")
+
+        def probe():
+            orch.set_mode([cx1], Mode.MAINTENANCE)
+            return NodeStatus.DOWN
+
+        cx1.get_status = probe
+        orch._discover_one(cx1)
+        assert orch.lift([cx1]) == [cx1]
+        assert cx1.mode is Mode.NORMAL and cx1.started is True
+        assert self._saved(state_file)["cx/cx1"]["started"] is True
+
+    # --- the guard ---
 
     def test_a_restored_node_on_another_config_is_paused(self, configs_dir, state_file):
-        self._write(state_file, cx_cx1=("normal", True))
-        orch = self._fresh(configs_dir, state_file)
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True))
+        orch = self._start(configs_dir, state_file)
         cx1 = orch.registry.get_node("cx/cx1")
         self._probe(cx1, NodeStatus.STARTED, {"num_elements": 64})
         NodeWorker(cx1, orch).process()
@@ -1002,20 +1213,45 @@ class TestModesAcrossRestart:
         cx1.start.assert_not_called()
         assert cx1.maintenance and not cx1.restored
         assert cx1.status == NodeStatus.STARTED
-        assert json.loads(state_file.read_text())["cx/cx1"]["mode"] == "maintenance"
+        assert cx1.hold == self.HELD
+        assert self._saved(state_file)["cx/cx1"]["mode"] == "maintenance"
 
     def test_a_restored_idle_node_that_runs_is_paused(self, configs_dir, state_file):
-        self._write(state_file, cx_cx1=("normal", False))
-        orch = self._fresh(configs_dir, state_file)
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", False))
+        orch = self._start(configs_dir, state_file)
         cx1 = orch.registry.get_node("cx/cx1")
         self._probe(cx1, NodeStatus.STARTED, cx1.rendered_config)
         NodeWorker(cx1, orch).process()
         cx1.kill.assert_not_called()
         assert cx1.maintenance and cx1.status == NodeStatus.STARTED
+        assert cx1.hold == "after a restart of choco, it runs, and was last set idle"
+
+    def test_a_node_found_running_inside_the_push_is_paused(self, configs_dir, state_file):
+        """Idle at the cycle's probe, running at the push's own: the
+        push would kill it."""
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True))
+        orch = self._start(configs_dir, state_file)
+        cx1 = orch.registry.get_node("cx/cx1")
+        self._probe(cx1, NodeStatus.IDLE)
+        cx1.get_status.side_effect = [NodeStatus.IDLE, NodeStatus.STARTED]
+        NodeWorker(cx1, orch).process()
+        cx1.kill.assert_not_called()
+        cx1.start.assert_not_called()
+        assert cx1.maintenance and cx1.status == NodeStatus.STARTED
+        assert cx1.hold == "after a restart of choco, it runs a kotekan choco did not start"
+
+    def test_kill_sends_nothing_while_restored(self):
+        node = Node("cx1", "cx", "cx1.example")
+        node._request = MagicMock(return_value={})
+        node.restored = True
+        assert node.kill() is False
+        node._request.assert_not_called()
+        node.restored = False
+        assert node.kill() is True
 
     def test_once_seen_as_wanted_the_node_is_normal_again(self, configs_dir, state_file):
-        self._write(state_file, cx_cx1=("normal", True))
-        orch = self._fresh(configs_dir, state_file)
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True))
+        orch = self._start(configs_dir, state_file)
         cx1 = orch.registry.get_node("cx/cx1")
         self._probe(cx1, NodeStatus.STARTED, cx1.rendered_config)
         NodeWorker(cx1, orch).process()
@@ -1029,9 +1265,39 @@ class TestModesAcrossRestart:
         cx1.kill.assert_called_once()
         cx1.start.assert_called_once()
 
+    def test_a_restored_idle_node_seen_idle_is_normal_again(self, configs_dir, state_file):
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", False))
+        orch = self._start(configs_dir, state_file)
+        cx1 = orch.registry.get_node("cx/cx1")
+        self._probe(cx1, NodeStatus.IDLE)
+        orch.discover_node_states()
+        NodeWorker(cx1, orch).process()
+        assert cx1.mode is Mode.NORMAL and not cx1.restored and not cx1.started
+        cx1.start.assert_not_called()
+
+    @pytest.mark.parametrize("status, config", [
+        (NodeStatus.DOWN, None), (NodeStatus.UNKNOWN, None),
+        (NodeStatus.STARTING, None), (NodeStatus.STARTED, None)])
+    def test_the_guard_waits_for_a_cycle_that_can_tell(self, configs_dir, state_file,
+                                                       status, config):
+        """A node that is down when choco starts, for however long, is
+        still looked at once before anything is killed."""
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True))
+        orch = self._start(configs_dir, state_file)
+        cx1 = orch.registry.get_node("cx/cx1")
+        self._probe(cx1, status, config)
+        for _ in range(3):
+            NodeWorker(cx1, orch).process()
+        assert cx1.restored and cx1.mode is Mode.NORMAL
+        self._probe(cx1, NodeStatus.STARTED, {"num_elements": 64})
+        NodeWorker(cx1, orch).process()
+        cx1.kill.assert_not_called()
+        assert cx1.maintenance and cx1.hold == self.HELD
+
     def test_an_operator_step_ends_the_guard(self, configs_dir, state_file):
-        self._write(state_file, cx_cx1=("normal", True), cx_cx2=("normal", True))
-        orch = self._fresh(configs_dir, state_file)
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True),
+                       cx_cx2=("normal", True))
+        orch = self._start(configs_dir, state_file)
         cx1, cx2 = orch.registry.get_node("cx/cx1"), orch.registry.get_node("cx/cx2")
         orch.set_flag([cx1], "started", False)
         orch.set_mode([cx2], Mode.MAINTENANCE)
@@ -1040,42 +1306,80 @@ class TestModesAcrossRestart:
         NodeWorker(cx1, orch).process()
         cx1.kill.assert_called_once()
 
-    def test_a_declared_development_node_is_not_made_normal(self, configs_dir, state_file):
-        path = configs_dir / "nodes.yaml"
-        data = yaml.safe_load(path.read_text())
-        data["groups"]["cx"]["cx1"]["development"] = True
-        path.write_text(yaml.safe_dump(data))
-        self._write(state_file, cx_cx1=("normal", True))
-        cx1 = self._fresh(configs_dir, state_file).registry.get_node("cx/cx1")
-        assert cx1.maintenance and not cx1.restored
+    def test_a_call_that_changes_nothing_keeps_the_guard(self, configs_dir, state_file):
+        """A repeated ``choco start`` is not an order to restart."""
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True))
+        orch = self._start(configs_dir, state_file)
+        cx1 = orch.registry.get_node("cx/cx1")
+        orch.set_flag([cx1], "started", True)
+        assert orch.set_mode([cx1], Mode.NORMAL) == []
+        assert cx1.restored
+        self._probe(cx1, NodeStatus.STARTED, {"num_elements": 64})
+        NodeWorker(cx1, orch).process()
+        cx1.kill.assert_not_called()
+        assert cx1.maintenance
 
-    @pytest.mark.parametrize("text", [
-        "{not json", "[]", '{"cx/cx1": "normal"}',
-        '{"cx/cx1": {"mode": "paused", "started": true}}',
-        '{"cx/cx1": {"mode": "normal", "started": "yes"}}',
-        '{"cx/cx1": {"mode": "normal"}}',
-    ])
-    def test_a_file_that_cannot_be_used_leaves_maintenance(self, configs_dir,
-                                                           state_file, text):
-        state_file.parent.mkdir(parents=True)
-        state_file.write_text(text)
-        reg = self._fresh(configs_dir, state_file).registry
-        assert all(n.maintenance and not n.restored for n in reg.nodes.values())
+    def test_a_repush_ends_the_guard(self, configs_dir, state_file):
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True))
+        orch = self._start(configs_dir, state_file)
+        cx1 = orch.registry.get_node("cx/cx1")
+        self._probe(cx1, NodeStatus.STARTED, cx1.rendered_config)
+        cx1.get_status.side_effect = [NodeStatus.STARTED, NodeStatus.STARTED,
+                                      NodeStatus.IDLE, NodeStatus.IDLE]
+        orch.submit_node("cx/cx1", ChangeItem(ChangeType.RESYNC))
+        NodeWorker(cx1, orch).process()
+        cx1.kill.assert_called_once()
+        cx1.start.assert_called_once()
+        assert cx1.mode is Mode.NORMAL and not cx1.restored
+
+    def test_the_reason_of_a_hold_lasts_until_the_mode_changes(self, configs_dir,
+                                                               state_file):
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True))
+        orch = self._start(configs_dir, state_file)
+        cx1 = orch.registry.get_node("cx/cx1")
+        self._probe(cx1, NodeStatus.STARTED, {"num_elements": 64})
+        NodeWorker(cx1, orch).process()
+        assert self._saved(state_file)["cx/cx1"]["hold"] == self.HELD
+        del orch
+        # Another restart of choco keeps it.
+        orch = self._start(configs_dir, state_file)
+        cx1 = orch.registry.get_node("cx/cx1")
+        assert cx1.maintenance and cx1.hold == self.HELD and not cx1.restored
+        orch.set_mode([cx1], Mode.MAINTENANCE)
+        assert cx1.hold == self.HELD
+        assert orch.lift([cx1]) == [cx1]
+        assert cx1.hold is None
+        assert self._saved(state_file)["cx/cx1"]["hold"] is None
+
+    # --- a rebuild, and the whole of a start ---
 
     def test_a_registry_rebuild_is_saved_as_a_pause(self, configs_dir, state_file,
                                                     monkeypatch):
-        monkeypatch.setattr(Node, "get_status", lambda self: NodeStatus.STARTED)
-        self._write(state_file, cx_cx1=("normal", True))
-        orch = self._fresh(configs_dir, state_file)
+        """And saved before discovery, which can outlast choco."""
+        self._last_run(configs_dir, state_file, cx_cx1=("normal", True))
+        orch = self._start(configs_dir, state_file)
+        during = []
+
+        def probe(node):
+            during.append(self._saved(state_file)[node.key]["mode"])
+            return NodeStatus.STARTED
+
+        monkeypatch.setattr(Node, "get_status", probe)
         orch.apply_nodes_update()
-        saved = json.loads(state_file.read_text())
+        assert during == ["maintenance"] * 3
+        saved = self._saved(state_file)
         assert {entry["mode"] for entry in saved.values()} == {"maintenance"}
+        assert {entry["started"] for entry in saved.values()} == {True}
         assert set(saved) == set(orch.registry.nodes)
 
     def test_startup_starts_it_and_leaves_the_paused_nodes(self, configs_dir,
                                                            state_file, monkeypatch):
-        """The whole of ``run``: restore, discovery, then the workers."""
-        self._write(state_file, recv_recv1=("normal", True))
+        """The whole of ``run``: restore, discovery, the save, the workers."""
+        self._last_run(configs_dir, state_file, recv_recv1=("normal", True))
+        path = configs_dir / "nodes.yaml"
+        data = yaml.safe_load(path.read_text())
+        data["groups"]["cx"]["cx3"] = {"host": "cx3.example"}
+        path.write_text(yaml.safe_dump(data))
         started = []
         monkeypatch.setattr(Node, "get_status", lambda self: NodeStatus.IDLE)
         monkeypatch.setattr(Node, "get_config", lambda self: None)
@@ -1092,14 +1396,11 @@ class TestModesAcrossRestart:
         orch.stop()
         greenlet.join(timeout=3)
         assert started == ["recv/recv1"]
-
-    def test_a_failed_write_is_not_an_error(self, configs_dir, tmp_path):
-        blocker = tmp_path / "blocker"
-        blocker.write_text("")
-        orch = self._fresh(configs_dir, blocker / "server" / "node_state.json")
-        cx1 = orch.registry.get_node("cx/cx1")
-        assert orch.lift([cx1]) == [cx1]
-        assert cx1.mode is Mode.NORMAL
+        # The file follows the registry: the new node is in it.
+        saved = self._saved(state_file)
+        assert set(saved) == set(orch.registry.nodes)
+        assert saved["cx/cx3"]["mode"] == "maintenance"
+        assert saved["recv/recv1"] == self._entry(orch.registry.get_node("recv/recv1"))
 
 
 class TestConfigFileScan:
@@ -1580,3 +1881,95 @@ class TestSharedConfigScan:
         orch.check_config_files()
         assert node.rendered_config == {"num_elements": 32}
         assert node.config_filename == "cx/cx3.j2"
+
+
+class FakeKotekan:
+    """One kotekan behind ``responses``: idle until ``/start``, idle again
+    after ``/kill``, and counting both."""
+
+    def __init__(self, host, idle_config):
+        self.config = None              # running this config, or idle
+        self.starts = self.kills = 0
+        self._idle_config = idle_config  # what /config answers when idle
+        base = f"http://{host}:12048"
+        responses.add_callback(responses.GET, f"{base}/status", self._status)
+        responses.add_callback(responses.GET, f"{base}/config", self._config)
+        responses.add_callback(responses.GET, f"{base}/kill", self._kill)
+        responses.add_callback(responses.POST, f"{base}/start", self._start)
+        responses.add(responses.GET, f"{base}/version", json={"kotekan_version": "fake"})
+
+    def _status(self, request):
+        return 200, {}, json.dumps({"running": self.config is not None})
+
+    def _config(self, request):
+        if self.config is not None:
+            return 200, {}, json.dumps(self.config)
+        return self._idle_config
+
+    def _start(self, request):
+        self.starts += 1
+        self.config = json.loads(request.body)
+        return 200, {}, "{}"
+
+    def _kill(self, request):
+        self.kills += 1
+        self.config = None
+        return 200, {}, "{}"
+
+
+class TestRestartEndToEnd:
+    """Two runs of the sync loop on one state file, against kotekans that
+    answer over HTTP: what a restart of choco does to a cluster."""
+
+    def _run(self, configs_dir, state_file):
+        orch = Orchestrator(Registry(configs_dir), poll_interval=0.02,
+                            restart_timeout=0.1, state_file=lambda: state_file)
+        return orch, gevent.spawn(orch.run)
+
+    def _until(self, condition, what):
+        deadline = time.time() + 5.0
+        while not condition():
+            assert time.time() < deadline, f"timed out waiting until {what}"
+            gevent.sleep(0.01)
+
+    # An idle kotekan's /config: an error status, or an empty config.
+    @pytest.mark.parametrize("idle_config", [(404, {}, ""), (200, {}, "{}")])
+    @responses.activate
+    def test_a_restart_of_choco(self, configs_dir, tmp_path, idle_config):
+        state_file = tmp_path / "state" / "server" / "node_state.json"
+        fakes = {name: FakeKotekan(f"{name}.example", idle_config)
+                 for name in ("cx1", "cx2", "recv1")}
+
+        # The first run: an operator lifts maintenance and starts two nodes.
+        orch, greenlet = self._run(configs_dir, state_file)
+        self._until(lambda: len(orch._workers) == 3, "the workers run")
+        nodes = orch.registry.nodes
+        orch.lift(list(nodes.values()))
+        orch.set_flag([nodes["cx/cx1"], nodes["recv/recv1"]], "started", True)
+        self._until(lambda: fakes["cx1"].config and fakes["recv1"].config,
+                    "choco has started cx1 and recv1")
+        assert fakes["cx2"].starts == 0
+        orch.stop()
+        greenlet.join(timeout=3)
+
+        # While choco is down: recv1's kotekan exits and waits for /start
+        # (2026-12-10), and someone starts their own on cx2.
+        fakes["recv1"].config = None
+        fakes["cx2"].config = {"num_elements": 64}
+
+        orch, greenlet = self._run(configs_dir, state_file)
+        nodes = orch.registry.nodes
+        self._until(lambda: fakes["recv1"].config is not None, "choco starts recv1 again")
+        self._until(lambda: nodes["cx/cx2"].maintenance, "cx2 is held")
+        self._until(lambda: not nodes["cx/cx1"].restored, "cx1 is seen as wanted")
+        gevent.sleep(0.1)       # a few more cycles change nothing
+        orch.stop()
+        greenlet.join(timeout=3)
+
+        assert [fakes[n].kills for n in ("cx1", "cx2", "recv1")] == [0, 0, 0]
+        assert [fakes[n].starts for n in ("cx1", "cx2", "recv1")] == [1, 0, 2]
+        assert fakes["cx2"].config == {"num_elements": 64}
+        assert nodes["cx/cx1"].mode is Mode.NORMAL and nodes["recv/recv1"].mode is Mode.NORMAL
+        assert nodes["cx/cx2"].hold == "after a restart of choco, it runs, and was last set idle"
+        saved = json.loads(state_file.read_text())["nodes"]
+        assert saved["cx/cx2"]["mode"] == "maintenance" and saved["cx/cx2"]["hold"]

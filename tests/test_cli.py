@@ -72,6 +72,14 @@ def test_status_is_pretty_json(run):
     assert "\n  " in out  # indented, not a single line
 
 
+def test_nodes_table_names_a_hold(run, app):
+    cx1 = app.config["registry"].get_node("cx/cx1")
+    app.config["orchestrator"].hold(cx1, "after a restart of choco, it runs, and was last set idle")
+    code, out, _ = run("nodes")
+    row = next(r for r in out.splitlines() if r.startswith("cx/cx1"))
+    assert code == 0 and row.endswith("held: after a restart of choco, it runs, and was last set idle")
+
+
 def test_nodes_table_and_raw_json(run):
     code, out, err = run("nodes")
     assert code == 0 and err == ""

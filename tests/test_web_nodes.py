@@ -849,6 +849,20 @@ class TestNodeStatesOnPages:
         assert by_key["cx/cx1"]["updatable_state"]["state"] == "none"
         assert by_key["cx/cx2"]["config_state"]["state"] == "none"
 
+    def test_a_hold_is_shown_with_its_reason(self, client, app):
+        login(client)
+        orch = app.config["orchestrator"]
+        cx1 = app.config["registry"].get_node("cx/cx1")
+        orch.hold(cx1, "after a restart of choco, it runs, and was last set idle")
+        held = "held: after a restart of choco, it runs, and was last set idle</small>"
+        assert client.get("/partials/dashboard-table").data.decode().count(held) == 1
+        assert held in client.get("/nodes/partials/node-status/cx/cx1").data.decode()
+        by_key = {n["key"]: n for n in client.get("/api/nodes/status").get_json()["nodes"]}
+        assert by_key["cx/cx1"]["hold"].startswith("after a restart of choco")
+        assert by_key["cx/cx2"]["hold"] is None
+        orch.lift([cx1])
+        assert "held:" not in client.get("/partials/dashboard-table").data.decode()
+
     def test_a_bad_file_is_the_config_state(self, client, app, configs_dir):
         login(client)
         node = app.config["registry"].get_node("cx/cx1")

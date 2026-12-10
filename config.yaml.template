@@ -71,8 +71,10 @@ upstream:
 # systemd's StateDirectory=choco/<job> creates for them.  choco reads each
 # job's files from there by name (state.json, run.json, the bffs manual
 # overrides, the sky-map PNGs) and nothing names those paths one by one,
-# so the two sides cannot drift.  Change only for a dev instance
-# (./choco.sh develop does).
+# so the two sides cannot drift.  choco's own state is in
+# <state_dir>/server/: the node modes it restores when it starts, and the
+# record of baseband triggers.  Two instances must never share it.
+# Change only for a dev instance (./choco.sh develop does).
 state_dir: /var/lib/choco
 
 # kotekan connection settings.
