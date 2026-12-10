@@ -330,7 +330,8 @@ class TestWiring:
         fpga = direct.config["fpga_monitor"]
         assert (fpga.port, fpga.via_service) == (54321, False)
         via = create_app(configs_dir=configs_dir, config={
-            **_DEFAULT_CONFIG, "fpga_master": fpga_master, "fengine_service": {"host": HOST, "port": PORT}})
+            **_DEFAULT_CONFIG, "state_dir": str(configs_dir / "state-via"),     # an instance of its own
+            "fpga_master": fpga_master, "fengine_service": {"host": HOST, "port": PORT}})
         fpga = via.config["fpga_monitor"]
         assert (fpga.host, fpga.port, fpga.via_service) == (HOST, PORT, True)
         assert via.config["gain_archive"].base_url == BASE

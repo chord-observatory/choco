@@ -5,12 +5,28 @@
 defines its own fixture of the same name, which overrides these.
 """
 
+import tempfile
+
 import pytest
 import yaml
 
-from choco.app import create_app
+from choco.app import _DEFAULT_CONFIG, create_app
 from choco.auth import _users
 from tests.helpers import JOB_STUB
+
+# No app a test creates keeps its state in the host's /var/lib/choco: the
+# sync loop reads the node modes there when it starts, and writes them.
+# Set here for an app created while the tests are collected
+# (test_route_auth), and per test below.
+_COLLECTION_STATE = tempfile.TemporaryDirectory(prefix="choco-test-state-")
+_DEFAULT_CONFIG["state_dir"] = _COLLECTION_STATE.name
+
+
+@pytest.fixture(autouse=True)
+def scratch_state_dir(tmp_path, monkeypatch):
+    """The default ``state_dir`` is this test's own scratch directory, so
+    one test's node modes are never another's to restore."""
+    monkeypatch.setitem(_DEFAULT_CONFIG, "state_dir", str(tmp_path / "default-state"))
 
 
 @pytest.fixture(autouse=True)
