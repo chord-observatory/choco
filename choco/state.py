@@ -278,17 +278,23 @@ class Node:
         self.port = port
         self.timeout = timeout
         self.started = started
-        # The mode (see ``Mode``) is ephemeral, never persisted to
-        # nodes.yaml.  The ``Registry`` always constructs nodes in
-        # maintenance for production, so a freshly-started choco never
-        # writes before the operator has reviewed the cluster state; the
-        # default here is normal so direct ``Node()`` construction in
-        # tests stays in normal mode unless explicitly set.
+        # The mode (see ``Mode``) is never written to nodes.yaml.  The
+        # ``Registry`` always constructs nodes in maintenance for
+        # production, so a registry edit is a pause; at startup the
+        # orchestrator then returns each node to the mode it was last in
+        # (``Orchestrator.restore_node_state``).  The default here is
+        # normal so direct ``Node()`` construction in tests stays in
+        # normal mode unless explicitly set.
         # ``development`` is nodes.yaml's declaration that the node is a
         # developer's: lifting maintenance returns it to development,
         # not to normal (see ``rest_mode``).
         self.mode = mode
         self.development = development
+        # Normal mode restored at startup, not yet seen in the state
+        # choco wants: until then the worker puts the node in maintenance
+        # where it would otherwise kill a running kotekan (see
+        # ``NodeWorker._hold_restored``).
+        self.restored = False
         self._base_url = f"http://{host}:{port}"
 
         # Config state (loaded from disk by load_config / load_updatable)
@@ -1083,8 +1089,8 @@ class Registry:
                     node_name, group_name, host, port,
                     timeout=self.kotekan_timeout,
                     started=started,
-                    # Always start in maintenance mode at the registry
-                    # level — choco should observe before pushing.
+                    # Always maintenance at the registry level: a
+                    # rebuild is a pause.  Startup restores the modes.
                     mode=Mode.MAINTENANCE,
                     development=bool(node_info.get("development", False)),
                     configs_dir=self.configs_dir,

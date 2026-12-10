@@ -1,6 +1,7 @@
 """Tests for the queue-based sync system."""
 
 import copy
+import json
 import os
 import time
 
@@ -921,6 +922,184 @@ class TestSetMode:
         cx2._queue.clear()
         assert orchestrator.lift([cx1, cx2]) == []
         assert cx2.mode is Mode.DEVELOPMENT and cx2.queue_empty
+
+
+class TestModesAcrossRestart:
+    """The modes and ``started`` are saved at each change and restored
+    when choco starts; a restored normal node is paused, not killed."""
+
+    @pytest.fixture
+    def state_file(self, tmp_path):
+        return tmp_path / "state" / "server" / "node_state.json"
+
+    def _fresh(self, configs_dir, state_file):
+        """A choco that has just started: the registry as built (every
+        node in maintenance), the modes restored, discovery run."""
+        orch = Orchestrator(Registry(configs_dir), poll_interval=1,
+                            state_file=lambda: state_file)
+        orch.restore_node_state()
+        return orch
+
+    def _write(self, state_file, **entries):
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_text(json.dumps(
+            {key.replace("_", "/"): {"mode": mode, "started": started}
+             for key, (mode, started) in entries.items()}))
+
+    def _probe(self, node, status, config=None):
+        node.get_status = MagicMock(return_value=status)
+        node.get_config = MagicMock(return_value=config)
+        node.get_version_info = MagicMock(return_value={"kotekan_version": "x"})
+        node.kill = MagicMock(return_value=True)
+        node.start = MagicMock(return_value=True)
+        node.push_updatable = MagicMock(return_value=True)
+
+    def test_each_change_is_saved(self, configs_dir, state_file):
+        orch = self._fresh(configs_dir, state_file)
+        reg = orch.registry
+        cx1, cx2, recv1 = (reg.get_node(k) for k in ("cx/cx1", "cx/cx2", "recv/recv1"))
+        assert not state_file.exists()
+        orch.lift([cx1, recv1])
+        orch.set_mode([cx2], Mode.DEVELOPMENT)
+        orch.set_flag([recv1], "started", True)
+        assert json.loads(state_file.read_text()) == {
+            "cx/cx1": {"mode": "normal", "started": False},
+            "cx/cx2": {"mode": "development", "started": False},
+            "recv/recv1": {"mode": "normal", "started": True},
+        }
+
+    def test_modes_come_back(self, configs_dir, state_file):
+        self._write(state_file, cx_cx1=("normal", True),
+                    cx_cx2=("development", True))
+        reg = self._fresh(configs_dir, state_file).registry
+        cx1, cx2, recv1 = (reg.get_node(k) for k in ("cx/cx1", "cx/cx2", "recv/recv1"))
+        assert cx1.mode is Mode.NORMAL and cx1.started and cx1.restored
+        # Development: the mode only; ``started`` is discovery's.
+        assert cx2.mode is Mode.DEVELOPMENT and not cx2.started and not cx2.restored
+        # A node the file does not know stays paused.
+        assert recv1.maintenance and not recv1.restored
+
+    def test_an_idle_node_that_was_started_is_started(self, configs_dir, state_file):
+        """kotekan exited just before choco restarted (2026-12-10): the
+        probe finds it idle, and the stored ``started`` starts it."""
+        self._write(state_file, recv_recv1=("normal", True))
+        orch = self._fresh(configs_dir, state_file)
+        recv1 = orch.registry.get_node("recv/recv1")
+        self._probe(recv1, NodeStatus.IDLE)
+        orch.discover_node_states()
+        assert recv1.started is True
+        NodeWorker(recv1, orch).process()
+        recv1.start.assert_called_once()
+        recv1.kill.assert_not_called()
+
+    def test_a_restored_node_on_another_config_is_paused(self, configs_dir, state_file):
+        self._write(state_file, cx_cx1=("normal", True))
+        orch = self._fresh(configs_dir, state_file)
+        cx1 = orch.registry.get_node("cx/cx1")
+        self._probe(cx1, NodeStatus.STARTED, {"num_elements": 64})
+        NodeWorker(cx1, orch).process()
+        cx1.kill.assert_not_called()
+        cx1.start.assert_not_called()
+        assert cx1.maintenance and not cx1.restored
+        assert cx1.status == NodeStatus.STARTED
+        assert json.loads(state_file.read_text())["cx/cx1"]["mode"] == "maintenance"
+
+    def test_a_restored_idle_node_that_runs_is_paused(self, configs_dir, state_file):
+        self._write(state_file, cx_cx1=("normal", False))
+        orch = self._fresh(configs_dir, state_file)
+        cx1 = orch.registry.get_node("cx/cx1")
+        self._probe(cx1, NodeStatus.STARTED, cx1.rendered_config)
+        NodeWorker(cx1, orch).process()
+        cx1.kill.assert_not_called()
+        assert cx1.maintenance and cx1.status == NodeStatus.STARTED
+
+    def test_once_seen_as_wanted_the_node_is_normal_again(self, configs_dir, state_file):
+        self._write(state_file, cx_cx1=("normal", True))
+        orch = self._fresh(configs_dir, state_file)
+        cx1 = orch.registry.get_node("cx/cx1")
+        self._probe(cx1, NodeStatus.STARTED, cx1.rendered_config)
+        NodeWorker(cx1, orch).process()
+        assert cx1.mode is Mode.NORMAL and not cx1.restored
+        cx1.kill.assert_not_called()
+        # Drift from here on is restarted, as in normal mode.
+        cx1.get_config.return_value = {"num_elements": 64}
+        cx1.get_status.side_effect = [NodeStatus.STARTED, NodeStatus.STARTED,
+                                      NodeStatus.IDLE, NodeStatus.IDLE]
+        NodeWorker(cx1, orch).process()
+        cx1.kill.assert_called_once()
+        cx1.start.assert_called_once()
+
+    def test_an_operator_step_ends_the_guard(self, configs_dir, state_file):
+        self._write(state_file, cx_cx1=("normal", True), cx_cx2=("normal", True))
+        orch = self._fresh(configs_dir, state_file)
+        cx1, cx2 = orch.registry.get_node("cx/cx1"), orch.registry.get_node("cx/cx2")
+        orch.set_flag([cx1], "started", False)
+        orch.set_mode([cx2], Mode.MAINTENANCE)
+        assert not cx1.restored and not cx2.restored
+        self._probe(cx1, NodeStatus.STARTED, cx1.rendered_config)
+        NodeWorker(cx1, orch).process()
+        cx1.kill.assert_called_once()
+
+    def test_a_declared_development_node_is_not_made_normal(self, configs_dir, state_file):
+        path = configs_dir / "nodes.yaml"
+        data = yaml.safe_load(path.read_text())
+        data["groups"]["cx"]["cx1"]["development"] = True
+        path.write_text(yaml.safe_dump(data))
+        self._write(state_file, cx_cx1=("normal", True))
+        cx1 = self._fresh(configs_dir, state_file).registry.get_node("cx/cx1")
+        assert cx1.maintenance and not cx1.restored
+
+    @pytest.mark.parametrize("text", [
+        "{not json", "[]", '{"cx/cx1": "normal"}',
+        '{"cx/cx1": {"mode": "paused", "started": true}}',
+        '{"cx/cx1": {"mode": "normal", "started": "yes"}}',
+        '{"cx/cx1": {"mode": "normal"}}',
+    ])
+    def test_a_file_that_cannot_be_used_leaves_maintenance(self, configs_dir,
+                                                           state_file, text):
+        state_file.parent.mkdir(parents=True)
+        state_file.write_text(text)
+        reg = self._fresh(configs_dir, state_file).registry
+        assert all(n.maintenance and not n.restored for n in reg.nodes.values())
+
+    def test_a_registry_rebuild_is_saved_as_a_pause(self, configs_dir, state_file,
+                                                    monkeypatch):
+        monkeypatch.setattr(Node, "get_status", lambda self: NodeStatus.STARTED)
+        self._write(state_file, cx_cx1=("normal", True))
+        orch = self._fresh(configs_dir, state_file)
+        orch.apply_nodes_update()
+        saved = json.loads(state_file.read_text())
+        assert {entry["mode"] for entry in saved.values()} == {"maintenance"}
+        assert set(saved) == set(orch.registry.nodes)
+
+    def test_startup_starts_it_and_leaves_the_paused_nodes(self, configs_dir,
+                                                           state_file, monkeypatch):
+        """The whole of ``run``: restore, discovery, then the workers."""
+        self._write(state_file, recv_recv1=("normal", True))
+        started = []
+        monkeypatch.setattr(Node, "get_status", lambda self: NodeStatus.IDLE)
+        monkeypatch.setattr(Node, "get_config", lambda self: None)
+        monkeypatch.setattr(Node, "get_version_info", lambda self: None)
+        monkeypatch.setattr(Node, "start",
+                            lambda self, config, **kw: started.append(self.key) or True)
+        orch = Orchestrator(Registry(configs_dir), poll_interval=1,
+                            state_file=lambda: state_file)
+        greenlet = gevent.spawn(orch.run)
+        deadline = time.time() + 2.0
+        while not started and time.time() < deadline:
+            gevent.sleep(0.01)
+        gevent.sleep(0.05)
+        orch.stop()
+        greenlet.join(timeout=3)
+        assert started == ["recv/recv1"]
+
+    def test_a_failed_write_is_not_an_error(self, configs_dir, tmp_path):
+        blocker = tmp_path / "blocker"
+        blocker.write_text("")
+        orch = self._fresh(configs_dir, blocker / "server" / "node_state.json")
+        cx1 = orch.registry.get_node("cx/cx1")
+        assert orch.lift([cx1]) == [cx1]
+        assert cx1.mode is Mode.NORMAL
 
 
 class TestConfigFileScan:

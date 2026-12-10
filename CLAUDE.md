@@ -109,8 +109,10 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   **rendered_config** (rendered and parsed, no overrides), **desired_config**
   (rendered + updatable overrides; what is pushed), **updatable_config**
   (blocks marked `kotekan_update_endpoint`, stored in `.updatable/*.json`).
-- No database.  Desired state is the YAML on disk; runtime state (status,
-  started, the mode) is ephemeral and rebuilt by polling.
+- No database.  Desired state is the YAML on disk; a node's status is
+  ephemeral and rebuilt by polling.  Its mode and `started` are kept in
+  one file of the server's own (`<state_dir>/server/node_state.json`,
+  written whole at each change) and restored at startup.
 - A node renders the file nodes.yaml's `config:` names (a library file,
   typically shared), else its legacy `<group>/<node>.{yaml,yml,j2}`.
   Includes resolve against the file's own directory first, then the configs
@@ -135,8 +137,11 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
 - Each `Node` has exactly one owner, its `NodeWorker`.  Only the worker
   writes `status`, `last_seen`, `version`, `error`, `live_updatable`,
   `live_base`.  Request handlers set the
-  desired flags (`started`, the mode) and enqueue a `POLL`; they never
-  probe kotekan to write status themselves.  `updatable.node_states` is
+  desired flags (`started`, the mode) through the `Orchestrator`
+  (`set_flag`, `set_mode`, `lift`: the only writers, because they save
+  the state file) and enqueue a `POLL`; they never
+  probe kotekan to write status themselves.  The worker's one write to
+  the mode is the hold of a restored node, below.  `updatable.node_states` is
   the one summary of a node's config and updatable states (the dashboard,
   the node page, `/api/nodes/status`, the CLI, `/metrics`); the sync loop
   restarts on the same `live_differs`.
@@ -161,8 +166,17 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   updatable values, to the endpoints the running config has, with the
   stored fields fitting the running block (`Node.desired_updatable`, the
   one definition of what is pushed, per mode, for the worker and the
-  panel).  Every registry build (startup and every `nodes.yaml` reload)
-  puts the whole cluster in maintenance.
+  panel).  Every `nodes.yaml` reload puts the whole cluster in
+  maintenance.  A start of choco returns each node to the mode it was
+  last in (`Orchestrator.restore_node_state`); a node the state file
+  does not know stays in maintenance.
+- A restart of choco never restarts a running kotekan.  A node restored
+  to normal is marked `Node.restored` until the worker has seen it as
+  choco wants it (running its file's config, or idle when set idle) or
+  an operator has set its mode or `started`; while marked, the worker
+  puts it in maintenance where it would otherwise `/kill`
+  (`NodeWorker._hold_restored`).  It still starts an idle kotekan that
+  was `started`.
 - Lifting maintenance returns a node to its resting mode
   (`Node.rest_mode`: development when `nodes.yaml` says `development:
   true`, else normal).  Normal is refused from development, and to a
@@ -179,7 +193,10 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   one-off start (`web._run_oneshot`, which requires maintenance).  The
   sync loop never passes it.
 - `started` is discovered from kotekan at startup and after each registry
-  rebuild; `nodes.yaml`'s value is only the pre-discovery default.
+  rebuild; `nodes.yaml`'s value is only the pre-discovery default.  The
+  exception is a node restored to normal, which takes the stored
+  `started`: a probe that finds a kotekan idle between an exit and its
+  `/start` must not leave it idle (2026-12-10).
 - Stopping is always `/kill`; kotekan's `/stop` is unreliable.  There is no
   `Node.stop()`.
 - Drift detection is the delivery guarantee for job pushes: a node that was

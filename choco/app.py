@@ -26,7 +26,7 @@ from .powerdb import PdbMonitor
 from .gnss import TransitMonitor
 from .jobstatus import read_state_json
 from .state import Registry
-from .sync import Orchestrator
+from .sync import NODE_STATE_NAME, Orchestrator
 from .trigger import TriggerLog, parse_config as parse_trigger_config
 from .upstream import DEFAULTS as _UPSTREAM_DEFAULTS, Upstream
 from .web import _JOBS, bp
@@ -277,6 +277,9 @@ def create_app(
         restart_timeout=int(sync_cfg["restart_timeout"]),
         max_concurrent_pushes=int(sync_cfg["max_concurrent_pushes"]),
         max_retry_interval=int(sync_cfg["max_retry_interval"]),
+        # The server's own state (StateDirectory=choco/server), read when
+        # used: a state_dir set later (tests) takes effect.
+        state_file=lambda: Path(app.config["state_dir"]) / "server" / NODE_STATE_NAME,
     )
 
     # Hardware service monitors: separate concern from kotekan polling,

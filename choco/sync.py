@@ -27,6 +27,7 @@ the config directory are picked up within one poll interval (no inotify
 machinery; a stat scan also works on NFS).
 """
 
+import json
 import logging
 import time
 from dataclasses import dataclass
@@ -37,6 +38,7 @@ import gevent
 from gevent.event import Event
 from gevent.lock import BoundedSemaphore
 
+from .jobclient import write_json_atomic
 from .state import (
     Mode, Node, Registry, NodeStatus,
     strip_updatable_values, find_updatable_blocks, runs_value,
@@ -50,6 +52,10 @@ logger = logging.getLogger(__name__)
 #: Nothing is pushed then, so the read is only for the X-engine page's
 #: updatable panel; in the other modes the sync reads it every cycle.
 LIVE_READ_MAINTENANCE_S = 30
+
+#: The file, in the server's own state directory, that keeps each node's
+#: mode and ``started`` across a restart of choco.
+NODE_STATE_NAME = "node_state.json"
 
 
 # --- Queue data types ---
@@ -309,6 +315,9 @@ class NodeWorker:
         # If the node's desired state is not started, ensure kotekan is not running.
         if not node.started:
             if probe == NodeStatus.STARTED and node.mode is Mode.NORMAL:
+                if self._hold_restored("it runs, and was last set idle"):
+                    node.status = probe
+                    return
                 logger.info(f"Node {node.key} should be idle; sending /kill")
                 if node.kill():
                     node.status = NodeStatus.IDLE
@@ -319,6 +328,8 @@ class NodeWorker:
                     node.error = "Failed to send /kill"
             else:
                 node.status = probe
+                if probe == NodeStatus.IDLE:
+                    node.restored = False
             return
 
         desired = node.desired_config
@@ -359,11 +370,35 @@ class NodeWorker:
             self._indeterminate()
             return
 
+        if had_base_change:
+            node.restored = False
         if had_base_change or node.live_differs:
+            if self._hold_restored("it runs another config than its file renders"):
+                node.status = NodeStatus.STARTED
+                return
             self._push_config(desired)
         else:
             node.status = NodeStatus.STARTED
+            node.restored = False
             self._sync_updatable()
+
+    def _hold_restored(self, why: str) -> bool:
+        """Put the node in maintenance instead of killing its kotekan,
+        when its normal mode was restored at startup and it has not yet
+        been seen as choco wants it (``Node.restored``).  Whatever changed
+        while choco was away (a deploy that renders the file differently,
+        a kotekan started by hand), a restart of choco is never what
+        restarts a running pipeline; the operator lifts maintenance
+        knowing what that does.  Returns whether it held the node."""
+        node = self.node
+        if not node.restored:
+            return False
+        logger.warning(f"Node {node.key} put in maintenance, not restarted: "
+                       f"its mode was restored at startup and {why}")
+        node.mode = Mode.MAINTENANCE
+        node.restored = False
+        self.orch.save_node_state()
+        return True
 
     def _sync_development(self, probe: NodeStatus) -> None:
         """Development: the node runs a config choco did not render.
@@ -495,8 +530,13 @@ class Orchestrator:
     def __init__(self, registry: Registry,
                  poll_interval: int = 5, restart_timeout: int = 10,
                  max_concurrent_pushes: int = 4,
-                 max_retry_interval: int = 60):
+                 max_retry_interval: int = 60,
+                 state_file=None):
         self.registry = registry
+        # Where each node's mode and ``started`` are kept across a restart
+        # of choco: a callable returning the path (the state root is only
+        # final once the app is configured), or None to keep nothing.
+        self._state_file = state_file
         self.poll_interval = poll_interval
         self.restart_timeout = restart_timeout
         self.max_concurrent_pushes = max_concurrent_pushes
@@ -556,7 +596,9 @@ class Orchestrator:
         node is up to ``max_retry_interval`` away)."""
         for node in nodes:
             setattr(node, attr, value)
+            node.restored = False
             self.submit_node(node.key, ChangeItem(ChangeType.POLL))
+        self.save_node_state()
 
     def set_mode(self, nodes, mode: Mode) -> list[Node]:
         """Put *nodes* in *mode* and wake their workers as ``set_flag``
@@ -568,7 +610,9 @@ class Orchestrator:
             return refused
         for node in nodes:
             node.mode = mode
+            node.restored = False
             self.submit_node(node.key, ChangeItem(ChangeType.POLL))
+        self.save_node_state()
         return []
 
     def lift(self, nodes) -> list[Node]:
@@ -578,8 +622,79 @@ class Orchestrator:
         lifted = [n for n in nodes if n.mode is Mode.MAINTENANCE]
         for node in lifted:
             node.mode = node.rest_mode
+            node.restored = False
             self.submit_node(node.key, ChangeItem(ChangeType.POLL))
+        self.save_node_state()
         return lifted
+
+    # --- The modes across a restart of choco ---
+
+    def save_node_state(self) -> None:
+        """Write every node's mode and ``started`` to the state file.
+        Called at each change of either.  A failed write is logged, never
+        raised: the cost is only that the next start of choco restores
+        an older state, or none."""
+        if self._state_file is None:
+            return
+        state = {node.key: {"mode": node.mode.value, "started": bool(node.started)}
+                 for node in self.registry.nodes.values()}
+        try:
+            path = Path(self._state_file())
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_json_atomic(path, state)
+        except OSError as e:
+            logger.error(f"Could not save the node modes: {e}")
+
+    def restore_node_state(self) -> None:
+        """Return each node to the mode the state file has for it.
+
+        Called once, at startup, before discovery and before anything
+        yields to the hub: a request that changed a mode first would
+        save the registry's all-maintenance state over the file.
+
+        A node the file does not know (the first start, a new node), or
+        whose entry is not usable, stays in maintenance, and so does one
+        the mode is now refused to (``Node.refusal``: nodes.yaml has
+        since declared it a developer's).  A node restored to normal also
+        takes the stored ``started``, which is what the operator asked
+        for, and discovery leaves it: a probe sees only what kotekan is
+        doing at that instant, and a kotekan that had just exited would
+        be left idle for good.  The node is marked ``restored`` so that
+        the worker pauses it rather than kill a running kotekan
+        (``NodeWorker._hold_restored``).  In the other modes ``started``
+        is not enforced, and discovery sets it.
+        """
+        if self._state_file is None:
+            return
+        try:
+            saved = json.loads(Path(self._state_file()).read_text())
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as e:
+            logger.error(f"Could not read the node modes ({e}); "
+                         f"every node stays in maintenance")
+            return
+        if not isinstance(saved, dict):
+            logger.error("The node modes file is not a mapping; "
+                         "every node stays in maintenance")
+            return
+        for node in self.registry.nodes.values():
+            entry = saved.get(node.key)
+            try:
+                mode = Mode(entry["mode"])
+                started = entry["started"]
+            except (TypeError, KeyError, ValueError):
+                continue
+            if not isinstance(started, bool) or node.refusal(mode) is not None:
+                continue
+            node.mode = mode
+            if mode is Mode.NORMAL:
+                node.started = started
+                node.restored = True
+        counts = {m: sum(1 for n in self.registry.nodes.values() if n.mode is m)
+                  for m in Mode}
+        logger.info("Modes restored: " + ", ".join(
+            f"{counts[m]} {m.value}" for m in Mode))
 
     # --- Config-directory change detection ---
 
@@ -701,7 +816,9 @@ class Orchestrator:
         status = node.get_status()
         # A node still building its pipeline was told to start; counting it
         # as stopped would have the first poll after it runs /kill it.
-        node.started = status in (NodeStatus.STARTED, NodeStatus.STARTING)
+        # A node restored to normal keeps the ``started`` it was given.
+        if not node.restored:
+            node.started = status in (NodeStatus.STARTED, NodeStatus.STARTING)
         node.status = status
         if status in (NodeStatus.STARTED, NodeStatus.STARTING, NodeStatus.IDLE):
             node.last_seen = time.time()
@@ -709,11 +826,13 @@ class Orchestrator:
     def discover_node_states(self):
         """Probe every node once and set ``node.started`` from reality.
 
-        Called at startup so the runtime ``started`` desired state
-        reflects what kotekan is actually doing rather than overwriting
-        it with a default.  Probes happen in parallel via gevent
-        greenlets.  Unreachable / indeterminate nodes fall back to
-        ``started=False`` (idle).
+        Called at startup and after a registry rebuild so the runtime
+        ``started`` desired state reflects what kotekan is actually
+        doing rather than overwriting it with a default; a node whose
+        normal mode was just restored keeps its stored ``started``
+        (:meth:`restore_node_state`).  Probes happen in parallel via
+        gevent greenlets.  Unreachable / indeterminate nodes fall back
+        to ``started=False`` (idle).
         """
         if not self.registry.nodes:
             return
@@ -722,7 +841,8 @@ class Orchestrator:
                      for n in list(self.registry.nodes.values())]
         gevent.joinall(greenlets)
 
-        running = sum(1 for n in self.registry.nodes.values() if n.started)
+        running = sum(1 for n in self.registry.nodes.values()
+                      if n.status in (NodeStatus.STARTED, NodeStatus.STARTING))
         logger.info(
             f"State discovery: {running}/{len(self.registry.nodes)} "
             f"nodes running"
@@ -736,10 +856,12 @@ class Orchestrator:
         # the current on-disk state, so only *subsequent* edits count.
         self._file_mtimes = self._config_file_mtimes()
 
-        # Set node.started from each node's actual runtime state before
-        # any worker acts on it.  All nodes start in maintenance, so
-        # this is purely an observation pass; no pushes occur until the
-        # operator lifts it.
+        # Return each node to the mode (and, in normal mode, the
+        # ``started``) it had when choco last ran, then set the other
+        # nodes' ``started`` from their actual runtime state, before any
+        # worker acts on either.  A node with no stored mode stays in
+        # maintenance.
+        self.restore_node_state()
         self.discover_node_states()
 
         with self._submit_lock:
@@ -810,7 +932,8 @@ class Orchestrator:
         choco won't push anything until the operator lifts it, each node
         then returning to its resting mode.  After the rebuild we run state discovery
         so each new :class:`Node`'s ``started`` flag matches the actual
-        kotekan runtime state rather than the cold default.
+        kotekan runtime state rather than the cold default.  The pause is
+        saved like any mode change: a restart of choco does not lift it.
         """
         with self._submit_lock:
             if new_data is not None:
@@ -831,5 +954,6 @@ class Orchestrator:
         # submissions landing in the gap stay queued on the new Node
         # objects and are drained by the fresh workers' first check.
         self.discover_node_states()
+        self.save_node_state()
         with self._submit_lock:
             self._respawn_workers()
