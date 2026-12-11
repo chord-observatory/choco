@@ -95,6 +95,13 @@ class TestEdits:
             {"name": "fence 0", "kind": "fixed", "ha_deg": 0.0, "dec_deg": 22.0, "enabled": True}]
         page = client.get("/beams").data.decode()
         assert "HA +0.0000" in page and ">fixed<" in page
+        # the row's Edit button carries what fills the form of its kind
+        assert 'data-form="fix-form" data-ha="0.0" data-dec="22.0"' in page and 'id="fix-form"' in page
+        post(client, "set", name="Crab", ra="05:34:31.9", dec="22", half_window_min="30")
+        page = client.get("/beams").data.decode()
+        assert ('data-name="Crab" data-form="set-form" data-ra="83.632917" data-dec="22.0" '
+                'data-half_window_min="30.0"') in page and 'id="set-form"' in page
+        post(client, "delete", name="Crab")
         assert "not saved" in post(client, "fix", name="low", ha="0", dec="-45").data.decode()
         assert "fence 0 deleted" in post(client, "delete", name="fence 0").data.decode()
 

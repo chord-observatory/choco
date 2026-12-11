@@ -55,7 +55,7 @@ table.targets form { display: inline; margin: 0; }
 </div>
 
 <h3>Add or replace a target</h3>
-<form method="post" action="{{ request.script_root }}/beams/set" class="action-row target-form">
+<form method="post" action="{{ request.script_root }}/beams/set" class="action-row target-form" id="set-form">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
     <input type="text" name="name" placeholder="name" required maxlength="32" class="mono">
     <input type="text" name="ra" placeholder="RA (ICRS)" required class="mono">
@@ -67,10 +67,10 @@ table.targets form { display: inline; margin: 0; }
 <p class="note">ICRS (J2000) coordinates: degrees (<code>83.6331 22.0145</code>), or sexagesimal with the
     right ascension in hours (<code>05:34:31.9 +22:00:52</code>). choco converts them to the apparent
     (CIRS) position kotekan takes when the window opens. A name that is in the list replaces that
-    target. A window of &plusmn;{{ '%g' % max_half_window }} min never closes.</p>
+    target; Edit on a row fills this form with it. A window of &plusmn;{{ '%g' % max_half_window }} min never closes.</p>
 
 <h3>Add or replace a fixed pointing</h3>
-<form method="post" action="{{ request.script_root }}/beams/fix" class="action-row target-form">
+<form method="post" action="{{ request.script_root }}/beams/fix" class="action-row target-form" id="fix-form">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
     <input type="text" name="name" placeholder="name" required maxlength="32" class="mono">
     <label title="Hour angle in degrees: 0 is the meridian, positive is west of it">hour angle
@@ -101,4 +101,23 @@ table.targets form { display: inline; margin: 0; }
 {% set lines_href = request.script_root ~ '/beams' %}{% set lines_anchor = '#job' %}
 {% include "_service_tail.html" %}
 </section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// A row's Edit button fills the form of its kind with the row's values;
+// Save then replaces the row, since the name is the same.  The table is
+// swapped every 30 s, so the click is caught on the document.
+document.addEventListener('click', function (ev) {
+    var btn = ev.target.closest('.beam-edit');
+    if (!btn) return;
+    var form = document.getElementById(btn.dataset.form);
+    if (!form) return;
+    Array.prototype.forEach.call(form.elements, function (el) {
+        if (el.name && el.name in btn.dataset) el.value = btn.dataset[el.name];
+    });
+    form.scrollIntoView({block: 'center'});
+    form.elements.name.focus();
+});
+</script>
 {% endblock %}

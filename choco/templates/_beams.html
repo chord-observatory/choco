@@ -37,6 +37,10 @@
         {% endif %}
         <td>{% if not t.enabled %}{{ tag('off', 'disabled') }}{% elif t.open %}{{ tag('ok', 'on') }}{% if t.slot is not none %} beam {{ t.slot }}{% endif %}{% endif %}</td>
         <td>
+            {# Fills the form below for this row (beams.html's script) #}
+            <button type="button" class="btn-sm secondary outline write-control beam-edit" data-name="{{ t.name }}"
+                    {%- if t.fixed %} data-form="fix-form" data-ha="{{ t.ha_deg }}" data-dec="{{ t.dec_deg }}"
+                    {%- else %} data-form="set-form" data-ra="{{ t.ra_deg }}" data-dec="{{ t.dec_deg }}" data-half_window_min="{{ t.half_window_min }}"{% endif %}>Edit</button>
             <form method="post" action="{{ request.script_root }}/beams/{{ 'disable' if t.enabled else 'enable' }}">
                 <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="name" value="{{ t.name }}">
