@@ -113,7 +113,8 @@ class TestTriggerLog:
         assert log.claim(7, NOW, 0) is None and log.claim(7, NOW, 0) == "duplicate"
         log.record("forwarded", sender="chime", event_id=7)
         log.record("malformed", sender="chime")
-        assert log.counts == {"forwarded": 1, "malformed": 1}
+        assert log.counts == {**dict.fromkeys(trigger.RESULTS, 0),
+                              "forwarded": 1, "malformed": 1}
         again = trigger.TriggerLog(tmp_path / "t" / "log.jsonl")
         # whoever sends it: kotekan's receiver names the files by the id alone
         assert again.claim(7, NOW, 0) == "duplicate" and again.claim(8, NOW, 0) is None
@@ -215,6 +216,7 @@ class TestRoute:
     def test_absent_without_the_block(self, configs_dir):
         client = create_app(configs_dir=configs_dir).test_client()
         assert _post(client).status_code == 404
+        assert "choco_baseband_triggers_total" not in client.get("/metrics").get_data(as_text=True)
 
     @pytest.mark.parametrize("headers, addr", [
         (HEADERS, "10.222.0.54"),                                  # right secret, wrong peer
@@ -289,6 +291,25 @@ class TestRoute:
         _post(client)
         text = client.get("/metrics").get_data(as_text=True)
         assert 'choco_baseband_triggers_total{result="forwarded"} 1' in text
+
+    def test_every_result_counts_from_zero(self, client):
+        """So a rule on the counter's increase sees the first trigger
+        after a start."""
+        text = client.get("/metrics").get_data(as_text=True)
+        for result in trigger.RESULTS:
+            assert f'choco_baseband_triggers_total{{result="{result}"}} 0' in text
+
+    @responses.activate
+    def test_no_result_is_outside_the_counted_ones(self, app, client):
+        _kotekan(app)
+        _post(client)                                              # forwarded
+        _post(client)                                              # duplicate
+        _post(client, body={**BODY, "event_id": 123457})           # too_soon
+        _post(client, body={**BODY, "file_path": "../../etc"})     # malformed
+        _post(client, body={**BODY, "dm": 1e9})                    # out_of_range
+        _post(client, body={**BODY, "start_unix_seconds": 1})      # outside_window
+        _post(client, headers={**HEADERS, trigger.SENDER_HEADER: "nobody"})
+        assert {r["result"] for r in _records(app)} == set(trigger.RESULTS)
 
 
 def test_load_config_checks_the_block(tmp_path):

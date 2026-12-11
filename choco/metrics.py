@@ -120,7 +120,8 @@ def render(*, started_at: float, services: dict, nodes, workers, job_dirs: dict[
     _nodes(g, list(nodes), list(workers))
     for result, count in sorted((triggers or {}).items()):
         g.add("choco_baseband_triggers_total", "Baseband dump triggers received since "
-              "choco started, by what became of them (forwarded, or why refused).",
+              "choco started, by what became of them (forwarded, or why refused); "
+              "only where the relay is configured.",
               count, kind="counter", result=result)
     for name, root in job_dirs.items():
         _job(g, name, root, services.get(name))

@@ -3580,7 +3580,8 @@ def metrics():
         nodes=registry.nodes.values(),
         workers=filter(None, (orchestrator.worker_status(key) for key in registry.nodes)),
         job_dirs={name: root / name for name in _JOBS},
-        triggers=dict(_trigger_log().counts),
+        triggers=(dict(_trigger_log().counts)
+                  if current_app.config.get("trigger_cfg") else None),
         state_unsaved=orchestrator.state_unsaved,
     )
     return Response(text, mimetype="text/plain; version=0.0.4")

@@ -408,6 +408,10 @@ and provisions the **CHOCO** Grafana dashboard and the `Choco*` alerts from it.
   `choco_nodes_config_error`, `choco_nodes_error`,
   `choco_kotekan_versions` (distinct versions the nodes report), `choco_queued_changes`,
   `choco_workers{phase}`, `choco_workers_failing` — the cluster as the sync loop sees it
+- `choco_baseband_triggers_total{result}` — the baseband dump triggers received since
+  choco started: `forwarded`, or the reason choco refused one (`malformed`,
+  `out_of_range`, `unknown_sender`, `outside_window`, `duplicate`, `too_soon`). Every
+  result counts from zero; the metric is there only when `baseband_trigger` is configured
 - `choco_job_running{job}`, `choco_job_state_timestamp_seconds{job}` (the state file's
   mtime), `choco_job_run_timestamp_seconds{job}` and `choco_job_run_seconds{job}` (from
   the run file), `choco_job_degraded_reasons{job}`

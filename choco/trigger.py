@@ -43,6 +43,12 @@ MAX_BODY_BYTES = 2048
 FIELDS = ("event_id", "start_unix_seconds", "start_unix_nano", "duration_nano",
           "dm", "dm_error", "file_path")
 
+#: What becomes of a trigger: ``forwarded``, or why it was refused.
+#: ``/metrics`` counts each from zero, so the first one after a start is
+#: an increase and not a new series (a rule on ``increase()`` sees it).
+RESULTS = ("forwarded", "malformed", "out_of_range", "unknown_sender",
+           "outside_window", "duplicate", "too_soon")
+
 DEFAULTS = {
     "peer": None,
     "secret": None,
@@ -231,7 +237,8 @@ class TriggerLog:
     It is also the memory of which ``event_id`` were forwarded and of
     how long the nodes are busy with the last one, read back at start so
     a restart does not let a repeat through, and the counts ``/metrics``
-    shows (since this process started).  The ``event_id`` alone, whoever sent it: kotekan's receiver
+    shows (since this process started, one for each of ``RESULTS``).
+    The ``event_id`` alone, whoever sent it: kotekan's receiver
     names an event's files by it and appends to a file that exists.
     ``recent`` is the newest records in brief (:func:`summarize`), for
     the Triggered dumps page, and ``forwards`` every forwarded event's by
@@ -241,7 +248,7 @@ class TriggerLog:
 
     def __init__(self, path: Path):
         self.path = Path(path)
-        self.counts: dict[str, int] = {}
+        self.counts: dict[str, int] = dict.fromkeys(RESULTS, 0)
         self._forwarded: set[int] = set()
         self.recent: deque[dict] = deque(maxlen=RECENT_RECORDS)
         self.forwards: dict[int, dict] = {}
