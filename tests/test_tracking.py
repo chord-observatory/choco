@@ -9,9 +9,10 @@ from choco.tracking import SIDEREAL_DAY_S, TICK_S
 NOW = 1796100000.0          # 2026-12-01
 
 
-def target(name="Tau A", ra=83.63308, dec=22.0145, half=10.0, enabled=True):
+def target(name="Tau A", ra=83.63308, dec=22.0145, half=10.0, enabled=True, write=True,
+           sum_bins=1, truncation=0.1):
     return {"name": name, "ra_deg": ra, "dec_deg": dec, "half_window_min": half,
-            "enabled": enabled}
+            "enabled": enabled, "write": write, "sum_bins": sum_bins, "truncation": truncation}
 
 
 def spaced(n, minutes, half=10.0, ra0=100.0):
@@ -38,7 +39,8 @@ class TestTargets:
         t = tracking.check_target({"name": " Crab ", "ra_deg": "05:34:31.9",
                                    "dec_deg": "+22:00:52", "half_window_min": "15"})
         assert t == {"name": "Crab", "ra_deg": 83.632917, "dec_deg": 22.014444,
-                     "half_window_min": 15.0, "enabled": True}
+                     "half_window_min": 15.0, "enabled": True, "write": True, "sum_bins": 1,
+                     "truncation": 0.1}
 
     @pytest.mark.parametrize("change", [
         {"name": ""}, {"name": "a/b"}, {"name": "x" * 33}, {"name": "<b>"},
@@ -182,8 +184,32 @@ class TestPage:
         assert any(u["kind"] == "full" for u in full["use"])
 
 
-def fixed(name="fence 0", ha=0.0, dec=22.0, enabled=True):
-    return {"name": name, "kind": "fixed", "ha_deg": ha, "dec_deg": dec, "enabled": enabled}
+class TestOutput:
+    def test_defaults_and_refusals(self):
+        raw = {"name": "A", "ra_deg": 1, "dec_deg": 2}
+        assert tracking.check_target({**raw, "sum_bins": "32", "truncation": "0"})["sum_bins"] == 32
+        for bad in ({"sum_bins": 0}, {"sum_bins": 65537}, {"sum_bins": "x"},
+                    {"truncation": -0.1}, {"truncation": 3}, {"write": "yes"}):
+            with pytest.raises(ValueError):
+                tracking.check_target({**raw, **bad})
+
+    def test_rate(self):
+        # 7424 channels, 4 products, int32, every 1.31072 ms
+        sent, disk = tracking.output_rate(target())
+        assert sent == pytest.approx(7424 * 16 / 1.31072e-3)
+        assert 0.1 * sent < disk < 0.3 * sent
+        slow, slow_disk = tracking.output_rate(target(sum_bins=32))
+        assert slow == pytest.approx(sent / 32) and slow_disk < slow
+        # a coarser truncation is smaller, and nothing is written with write off
+        assert tracking.output_rate(target(sum_bins=32, truncation=1.0))[1] < slow_disk
+        assert tracking.output_rate(target(write=False)) == (0.0, 0.0)
+        assert tracking.fmt_cadence(tracking.cadence_s(target(sum_bins=32))) == "41.9 ms"
+        assert tracking.fmt_per_min(sent) == "5.44 GB/min"
+
+
+def fixed(name="fence 0", ha=0.0, dec=22.0, enabled=True, write=True):
+    return {"name": name, "kind": "fixed", "ha_deg": ha, "dec_deg": dec, "enabled": enabled,
+            "write": write, "sum_bins": 32, "truncation": 0.1}
 
 
 class TestFixedPointings:

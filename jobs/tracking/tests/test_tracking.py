@@ -15,9 +15,14 @@ from choco.observatory import SITE_LON_DEG
 NOW = 1796100000.0
 
 
-def target(name="Tau A", ra=83.63308, dec=22.0145, half=10.0, enabled=True):
+def target(name="Tau A", ra=83.63308, dec=22.0145, half=10.0, enabled=True, write=True,
+           sum_bins=1, truncation=0.1):
     return {"name": name, "ra_deg": ra, "dec_deg": dec, "half_window_min": half,
-            "enabled": enabled}
+            "enabled": enabled, "write": write, "sum_bins": sum_bins, "truncation": truncation}
+
+
+#: The output of a target with the defaults, as kotekan takes it
+OUTPUT = {"write": True, "num_times_per_output": 1, "truncation": 0.1}
 
 
 def fake_cirs(ra, dec, unix):
@@ -70,11 +75,19 @@ class TestBeams:
 
     def test_a_held_target_keeps_its_beam_and_pointing(self):
         ts = [target("A", half=720), target("B", 200.0, half=720)]
-        held = {"B": {"slot": 0, "icrs": [200.0, 22.0145], "cirs": [1.0, 2.0]}}
+        held = {"B": {"slot": 0, "icrs": [200.0, 22.0145], "cirs": [1.0, 2.0], "output": OUTPUT}}
         beams, left = job.beams_now(ts, held, NOW, fake_cirs)
         assert not left
         assert beams["B"] == held["B"]
-        assert beams["A"] == {"slot": 1, "icrs": [83.63308, 22.0145], "cirs": [83.73308, 22.0245]}
+        assert beams["A"] == {"slot": 1, "icrs": [83.63308, 22.0145], "cirs": [83.73308, 22.0245],
+                              "output": OUTPUT}
+
+    def test_outputs_block_has_every_beam(self):
+        slow = {"write": True, "num_times_per_output": 32, "truncation": 0.5}
+        block = job.outputs_block({"A": {"slot": 2, "output": slow}})
+        rows = block["beam_outputs"]
+        assert len(rows) == tracking.NUM_BEAMS and rows[2] == slow
+        assert all(r == job.NOT_WRITTEN for i, r in enumerate(rows) if i != 2)
 
     def test_an_edited_position_is_pointed_again(self):
         held = {"A": {"slot": 3, "icrs": [1.0, 2.0], "cirs": [1.1, 2.01]}}
@@ -89,11 +102,11 @@ class TestBeams:
 class TestRun:
     def test_no_targets_sends_every_beam_off_once(self, state_dir, pushes):
         rc, facts = run_at(state_dir, NOW)
-        assert rc == 0 and facts["beams"] == {} and facts["writing"] is False
-        # a first run records the off state: beams, then the switch
+        assert rc == 0 and facts["beams"] == {} and facts["written"] == []
+        # a first run records the off state: beams, then their outputs
         assert [(g, e) for g, e, _ in pushes] == [
-            ("cx", "updatable_config/bb_tracking_beams"), ("cx", "bb_write_enabled")]
-        assert pushes[1][2] == {"enabled": False}
+            ("cx", "updatable_config/bb_tracking_beams"), ("cx", "updatable_config/bb_beam_outputs")]
+        assert pushes[1][2] == {"beam_outputs": [job.NOT_WRITTEN] * tracking.NUM_BEAMS}
         assert not any(r["active"] for r in pushes[0][2]["tracking_beams"])
         del pushes[:]
         run_at(state_dir, NOW + 60)
@@ -106,15 +119,17 @@ class TestRun:
         run_at(state_dir, transit - 3600)
         del pushes[:]
 
-        # the run before the window opens switches the power on, then the beam
+        # the run before the window opens switches the beam on, and its output
         rc, facts = run_at(state_dir, transit - 600 - 30)
-        assert rc == 0 and facts["beams"] == {"0": "Tau A"} and facts["writing"] is True
-        assert [e for _, e, _ in pushes] == ["bb_write_enabled", "updatable_config/bb_tracking_beams"]
-        assert pushes[0][2] == {"enabled": True}
-        assert pushes[1][2]["tracking_beams"][0] == {
+        assert rc == 0 and facts["beams"] == {"0": "Tau A"} and facts["written"] == ["0"]
+        assert [e for _, e, _ in pushes] == ["updatable_config/bb_tracking_beams",
+                                             "updatable_config/bb_beam_outputs"]
+        assert pushes[0][2]["tracking_beams"][0] == {
             "id": 0, "ra_cirs_deg": 83.73308, "dec_cirs_deg": 22.0245, "active": True}
+        assert pushes[1][2]["beam_outputs"][0] == OUTPUT
+        assert pushes[1][2]["beam_outputs"][1] == job.NOT_WRITTEN
         state = json.loads((state_dir / "state.json").read_text())
-        assert state["beams"]["Tau A"]["slot"] == 0 and state["writing"] is True
+        assert state["beams"]["Tau A"]["slot"] == 0 and state["written"] == ["0"]
         mtime = (state_dir / "state.json").stat().st_mtime_ns
 
         # nothing is sent or written while the window stays open
@@ -123,15 +138,17 @@ class TestRun:
             run_at(state_dir, transit + dt)
         assert pushes == [] and (state_dir / "state.json").stat().st_mtime_ns == mtime
 
-        # at its end the beam goes off, then the power
+        # at its end the beam goes off, and its output
         rc, facts = run_at(state_dir, transit + 601)
-        assert facts["beams"] == {} and facts["writing"] is False
-        assert [e for _, e, _ in pushes] == ["updatable_config/bb_tracking_beams", "bb_write_enabled"]
-        assert pushes[1][2] == {"enabled": False}
+        assert facts["beams"] == {} and facts["written"] == []
+        assert [e for _, e, _ in pushes] == ["updatable_config/bb_tracking_beams",
+                                             "updatable_config/bb_beam_outputs"]
+        assert pushes[1][2]["beam_outputs"][0] == job.NOT_WRITTEN
         history = [json.loads(line) for line in
                    (state_dir / job.HISTORY_NAME).read_text().splitlines()]
         assert [h["beams"] for h in history] == [{}, {"0": "Tau A"}, {}]
-        assert [h["writing"] for h in history] == [False, True, False]
+        assert [h["written"] for h in history] == [[], ["0"], []]
+        assert history[1]["outputs"] == {"0": OUTPUT}
 
     def test_a_failed_push_is_sent_again(self, state_dir):
         tracking.write_targets(state_dir / tracking.TARGETS_NAME, [target(half=720)])
@@ -143,7 +160,7 @@ class TestRun:
         with patch.object(job, "push_updatable",
                           side_effect=lambda u, g, e, v, timeout: sent.append(e)):
             run_at(state_dir, NOW + 60)
-        assert sent == ["bb_write_enabled", "updatable_config/bb_tracking_beams"]
+        assert sent == ["updatable_config/bb_tracking_beams", "updatable_config/bb_beam_outputs"]
 
     def test_dry_run_sends_and_writes_nothing(self, state_dir, pushes):
         tracking.write_targets(state_dir / tracking.TARGETS_NAME, [target(half=720)])
@@ -156,7 +173,7 @@ class TestRun:
         (state_dir / tracking.TARGETS_NAME).write_text(yaml.safe_dump({"targets": ts}))
         with pytest.raises(Degraded, match="no beam left for t16"):
             run_at(state_dir, NOW)
-        assert sum(r["active"] for r in pushes[1][2]["tracking_beams"]) == 16
+        assert sum(r["active"] for r in pushes[0][2]["tracking_beams"]) == 16
 
     def test_a_bad_targets_file_changes_nothing(self, state_dir, pushes):
         (state_dir / tracking.TARGETS_NAME).write_text("targets: [{name: x}]\n")
@@ -170,7 +187,7 @@ class TestMain:
         with patch.object(job, "cirs_of_date", fake_cirs):
             assert job.main([]) == 0
         run = json.loads((state_dir / "run.json").read_text())
-        assert run["status"] == "ok" and run["beams"] == {} and run["writing"] is False
+        assert run["status"] == "ok" and run["beams"] == {} and run["written"] == []
 
     def test_bad_targets_is_failed_and_bad_config_too(self, state_dir, tmp_path, pushes):
         (state_dir / tracking.TARGETS_NAME).write_text("- nope\n")
@@ -191,8 +208,9 @@ class TestMain:
         assert cfg == job.DEFAULTS
 
 
-def fixed(name="fence 0", ha=0.0, dec=22.0):
-    return {"name": name, "kind": "fixed", "ha_deg": ha, "dec_deg": dec, "enabled": True}
+def fixed(name="fence 0", ha=0.0, dec=22.0, write=True):
+    return {"name": name, "kind": "fixed", "ha_deg": ha, "dec_deg": dec, "enabled": True,
+            "write": write, "sum_bins": 32, "truncation": 0.1}
 
 
 class TestFixedPointings:
@@ -210,29 +228,45 @@ class TestFixedPointings:
         assert all("az_deg" not in r for r in pushes[0][2]["tracking_beams"])
         assert not any(r["active"] for r in pushes[0][2]["tracking_beams"])
 
-    def test_on_all_the_time_without_the_writing(self, state_dir, pushes):
+    def test_on_and_written_all_the_time(self, state_dir, pushes):
         t = target()
-        tracking.write_targets(state_dir / tracking.TARGETS_NAME, [fixed(), t])
+        tracking.write_targets(state_dir / tracking.TARGETS_NAME,
+                               [fixed(), fixed("fence 1", dec=30.0, write=False), t])
         cfg = {**job.DEFAULTS, "fixed_pointings": True}
         transit = tracking.next_transit(t, NOW)
         rc, facts = job.run(cfg, state_dir, transit - 3600, to_cirs=fake_cirs)
-        assert rc == 0 and facts["beams"] == {"0": "fence 0"} and facts["writing"] is False
+        assert rc == 0 and facts["beams"] == {"0": "fence 0", "1": "fence 1"}
+        # a fixed pointing is written unless its row says not
+        assert facts["written"] == ["0"]
         beams = next(v for _, e, v in pushes if e.endswith("bb_tracking_beams"))
         az, el = tracking.az_el(fixed())
         assert beams["tracking_beams"][0] == {"id": 0, "az_deg": az, "el_deg": el, "active": True}
-        assert not any(v == {"enabled": True} for _, _, v in pushes)
+        outputs = next(v for _, e, v in pushes if e.endswith("bb_beam_outputs"))["beam_outputs"]
+        assert outputs[0] == {"write": True, "num_times_per_output": 32, "truncation": 0.1}
+        assert outputs[1] == {"write": False, "num_times_per_output": 32, "truncation": 0.1}
         del pushes[:]
 
-        # a window opens beside it: the target takes the next beam and the writing goes on
+        # a window opens beside them: the target takes the next beam, at its own cadence
         rc, facts = job.run(cfg, state_dir, transit, to_cirs=fake_cirs)
-        assert facts["beams"] == {"0": "fence 0", "1": "Tau A"} and facts["writing"] is True
-        assert pushes[0][2] == {"enabled": True}
+        assert facts["beams"] == {"0": "fence 0", "1": "fence 1", "2": "Tau A"}
+        assert facts["written"] == ["0", "2"]
+        assert pushes[-1][2]["beam_outputs"][2] == OUTPUT
         del pushes[:]
 
-        # and closes: the fixed pointing keeps its beam, the writing goes off
+        # and closes: the fixed pointings keep their beams
         rc, facts = job.run(cfg, state_dir, transit + 3600, to_cirs=fake_cirs)
-        assert facts["beams"] == {"0": "fence 0"} and facts["writing"] is False
-        assert pushes[-1][2] == {"enabled": False}
+        assert facts["beams"] == {"0": "fence 0", "1": "fence 1"} and facts["written"] == ["0"]
         del pushes[:]
         job.run(cfg, state_dir, transit + 3660, to_cirs=fake_cirs)
         assert pushes == []
+
+    def test_an_edited_output_is_sent_while_the_window_is_open(self, state_dir, pushes):
+        path = state_dir / tracking.TARGETS_NAME
+        tracking.write_targets(path, [target(half=720)])
+        run_at(state_dir, NOW)
+        del pushes[:]
+        tracking.write_targets(path, [target(half=720, sum_bins=32, truncation=0.5)])
+        run_at(state_dir, NOW + 60)
+        assert [e for _, e, _ in pushes] == ["updatable_config/bb_beam_outputs"]
+        assert pushes[0][2]["beam_outputs"][0] == {
+            "write": True, "num_times_per_output": 32, "truncation": 0.5}

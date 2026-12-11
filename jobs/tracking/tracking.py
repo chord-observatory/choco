@@ -5,11 +5,13 @@ state directory) and gives every target whose window around transit is
 open one of kotekan's tracking beams (``choco.tracking``, the rule the
 page shares).  What it publishes are two updatable endpoints of the
 X-engines, through choco: the list of beams (each one's pointing, as CIRS
-coordinates of date, and whether it is on) and the switch that sends the
-beams' power to the receiver node, on while a beam follows a target.
+coordinates of date, and whether it is on) and the list of their outputs
+(whether a beam's power is sent to the receiver node, how many time bins
+an output sample sums, and its truncation).  A beam is written while it
+has a target, unless the target has ``write: false``.
 
-A fixed pointing holds a beam all the time, at an azimuth and elevation,
-and does not turn the switch on.  kotekan takes such a beam only from
+A fixed pointing holds a beam all the time, at an azimuth and elevation.
+kotekan takes such a beam only from
 the build that has them and stops on a list it refuses, so the job sends
 them only with ``fixed_pointings: true`` in its config; without it they
 are left off and the run is degraded.
@@ -39,7 +41,7 @@ DEFAULTS = {
     "choco_url": "https://localhost:5000",
     "group": "cx",
     "beams_endpoint": "updatable_config/bb_tracking_beams",
-    "write_endpoint": "bb_write_enabled",
+    "outputs_endpoint": "updatable_config/bb_beam_outputs",
     "timeout_s": 10,
     "fixed_pointings": False,
 }
@@ -81,13 +83,15 @@ def beams_now(targets: list[dict], held: dict, now: float,
     beams = {}
     for name, slot in slots.items():
         t = by_name[name]
+        output = {"write": t["write"], "num_times_per_output": t["sum_bins"],
+                  "truncation": t["truncation"]}
         if tracking.is_fixed(t):
-            beams[name] = {"slot": slot, "fixed": list(tracking.az_el(t))}
+            beams[name] = {"slot": slot, "fixed": list(tracking.az_el(t)), "output": output}
             continue
         icrs = [t["ra_deg"], t["dec_deg"]]
         old = held.get(name) or {}
         cirs = old["cirs"] if old.get("icrs") == icrs and "cirs" in old else to_cirs(*icrs, now)
-        beams[name] = {"slot": slot, "icrs": icrs, "cirs": cirs}
+        beams[name] = {"slot": slot, "icrs": icrs, "cirs": cirs, "output": output}
     return beams, left
 
 
@@ -107,6 +111,17 @@ def beams_block(beams: dict) -> dict:
     return {"tracking_beams": rows}
 
 
+#: The output of a beam with no target.
+NOT_WRITTEN = {"write": False, "num_times_per_output": 1, "truncation": 0.0}
+
+
+def outputs_block(beams: dict) -> dict:
+    """The value of kotekan's beam-output endpoint: every beam, in order."""
+    by_slot = {b["slot"]: b["output"] for b in beams.values()}
+    return {"beam_outputs": [by_slot.get(slot, NOT_WRITTEN)
+                             for slot in range(tracking.NUM_BEAMS)]}
+
+
 def load_config(path) -> dict:
     cfg = dict(DEFAULTS)
     if path:
@@ -118,7 +133,7 @@ def load_config(path) -> dict:
         if unknown:
             raise ValueError(f"{path}: unknown key {', '.join(unknown)}")
         cfg.update({k: v for k, v in loaded.items() if v is not None})
-    for key in ("choco_url", "group", "beams_endpoint", "write_endpoint"):
+    for key in ("choco_url", "group", "beams_endpoint", "outputs_endpoint"):
         if not isinstance(cfg[key], str) or not cfg[key]:
             raise ValueError(f"{key} must be a non-empty string")
     if not isinstance(cfg["timeout_s"], (int, float)) or cfg["timeout_s"] <= 0:
@@ -148,13 +163,13 @@ def run(cfg: dict, state_dir, now: float, dry_run: bool = False,
         targets = [t for t in targets if not tracking.is_fixed(t)]
     beams, left = beams_now(targets, held, now, to_cirs)
     block = beams_block(beams)
-    # Fixed pointings are on all the time: only a followed target is written
-    writing = any("fixed" not in b for b in beams.values())
+    outputs = outputs_block(beams)
     by_slot = {str(b["slot"]): name for name, b in sorted(beams.items())}
+    written = sorted(slot for slot, name in by_slot.items() if beams[name]["output"]["write"])
     facts = {"targets": len(targets), "enabled": sum(t["enabled"] for t in targets),
-             "beams": by_slot, "writing": writing}
+             "beams": by_slot, "written": written}
     new_block = block != state.get("block")
-    new_writing = writing != state.get("writing")
+    new_outputs = outputs != state.get("outputs")
 
     for name in sorted(set(beams) - set(held)):
         b = beams[name]
@@ -165,24 +180,25 @@ def run(cfg: dict, state_dir, now: float, dry_run: bool = False,
     for name in sorted(set(held) - set(beams)):
         log.warning("beam %s off (%s)", held[name].get("slot"), name)
 
-    if not dry_run and (new_block or new_writing):
-        def push(endpoint, values):
-            push_updatable(cfg["choco_url"], cfg["group"], endpoint, values,
-                           timeout=cfg["timeout_s"])
-        # The switch opens before the first beam and closes after the last
-        if new_writing and writing:
-            push(cfg["write_endpoint"], {"enabled": True})
+    if not dry_run:
+        # A beam that is off gives zeros, which kotekan leaves out of a sum,
+        # so the order of the two does not matter
         if new_block:
-            push(cfg["beams_endpoint"], block)
-        if new_writing and not writing:
-            push(cfg["write_endpoint"], {"enabled": False})
-    if not dry_run and (new_block or new_writing or beams != held):
+            push_updatable(cfg["choco_url"], cfg["group"], cfg["beams_endpoint"], block,
+                           timeout=cfg["timeout_s"])
+        if new_outputs:
+            push_updatable(cfg["choco_url"], cfg["group"], cfg["outputs_endpoint"], outputs,
+                           timeout=cfg["timeout_s"])
+    if not dry_run and (new_block or new_outputs or beams != held):
         # After the pushes: a push that failed is sent again by the next run
         write_json_atomic(state_dir / STATE_NAME,
-                          {"time": now, "beams": beams, "writing": writing, "block": block})
-        if new_block or new_writing:
+                          {"time": now, "beams": beams, "written": written, "block": block,
+                           "outputs": outputs})
+        if new_block or new_outputs:
             with open(state_dir / HISTORY_NAME, "a") as f:
-                f.write(json.dumps({"time": now, "beams": by_slot, "writing": writing}) + "\n")
+                f.write(json.dumps({"time": now, "beams": by_slot, "written": written,
+                                    "outputs": {slot: beams[name]["output"]
+                                                for slot, name in by_slot.items()}}) + "\n")
     if withheld:
         raise Degraded(f"fixed pointings are not sent (fixed_pointings is off in the job's "
                        f"config): {', '.join(withheld)}")

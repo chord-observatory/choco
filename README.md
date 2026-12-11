@@ -576,6 +576,8 @@ The dishes do not move, so a target transits once each sidereal day, 3 min 56 s 
 
 **A fixed pointing** is a direction of the telescope and not a point on the sky: an hour angle and a declination, in degrees. The beam stays there and the sky drifts through it; with the hour angle 0, a source at that declination crosses the beam when it transits. A row of fixed pointings along the meridian is a fence that shows what passes overhead. Add one with the second form of the page. A fixed pointing holds a beam all the time, so each one leaves one beam less for the targets. It must be at least 5° above the horizon.
 
+**Each row has its output.** The cadence is the time between two output samples: kotekan's time bins of 1.31 ms, summed (the default is 1 bin for a target and 32 bins, 41.9 ms, for a fixed pointing). The truncation is the largest rounding error of a written value, as a fraction of its noise (the default is 0.1; 0 keeps every bit). A row that is set to "not written" keeps its beam, but the receiver node writes nothing for it. The page shows the estimated size on disk for each row, per minute, and the total for the beams that are written now. The sizes are estimates until files are measured.
+
 **At most 16 windows can be open together**, because there are 16 beams. A fixed pointing counts as a window that is always open. The page refuses an edit that needs more and names the targets that would be open together. The windows do not move against each other from day to day, so a list that the page accepts is correct for every day.
 
 **The [tracking job](jobs/tracking/)** (`choco-tracking.timer`, every minute) reads the list and does the work:
@@ -584,9 +586,9 @@ The dishes do not move, so a target transits once each sidereal day, 3 min 56 s 
 - It switches a beam on up to one minute before its window starts, and off at the end of the window. A beam that is off has zero power.
 - It converts the position to the apparent (CIRS) position of date, which is what kotekan takes, when the window opens.
 - It gives each fixed pointing a beam all the time, and sends kotekan its azimuth and elevation.
-- It turns the writing on while one beam or more follows a target, and off when none does. Thus the receiver node writes nothing between windows. A fixed pointing does not turn the writing on: its beam is written only while a window is open.
+- It sends kotekan the output of each beam: if the beam is written, the cadence, and the truncation. A beam is written only while it has a target or a fixed pointing. Thus the receiver node writes nothing for a target between its windows. A fixed pointing is written all the time, unless its row is set to "not written".
 - It sends fixed pointings only if `fixed_pointings: true` is in `/etc/choco/tracking.yaml`. kotekan stops on a list of beams that it cannot read, and only a build with fixed pointings in `setBBBeams` can read them. Set the key when every X-engine runs such a build. Without it, the job leaves the fixed pointings off and reports it (yellow tag).
-- It sends to kotekan only when something changes, through choco (the `cx` group; endpoints `updatable_config/bb_tracking_beams` and `bb_write_enabled`). choco stores the values and sends them again to a node that restarts. A node whose config has no beams ignores them.
+- It sends to kotekan only when something changes, through choco (the `cx` group; endpoints `updatable_config/bb_tracking_beams` and `updatable_config/bb_beam_outputs`). choco stores the values and sends them again to a node that restarts. A node whose config has no beams ignores them.
 
 The job's files are in `/var/lib/choco/tracking`: `targets.yaml` (the list; the page writes it), `state.json` (the beams that are on now), `history.jsonl` (one line for each change: the target of each beam and the time) and `run.json`. To find which target a beam followed at a given time, read `history.jsonl`, or compare the `bb_pointing` record with the CIRS positions.
 

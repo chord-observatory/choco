@@ -43,7 +43,7 @@ class TestPage:
                "half_window_min": 10.0, "enabled": False}
         tracking.write_targets(targets_file, [tau, off])
         (job_dir(app, "tracking") / "state.json").write_text(json.dumps(
-            {"beams": {"Tau A": {"slot": 4}}, "writing": True}))
+            {"beams": {"Tau A": {"slot": 4}}, "written": ["4"]}))
         login(client)
         for url in ("/beams", "/partials/beams"):
             body = client.get(url).data.decode()
@@ -74,15 +74,24 @@ class TestEdits:
         assert "Crab set to" in body and "within a minute" in body
         assert tracking.read_targets(targets_file) == [
             {"name": "Crab", "ra_deg": 83.632917, "dec_deg": 22.014444,
-             "half_window_min": 10.0, "enabled": True}]
+             "half_window_min": 10.0, "enabled": True, "write": True, "sum_bins": 1,
+             "truncation": 0.1}]
+        assert "written every 1.31 ms with truncation 0.1" in body
         assert "requested by tester" in caplog.text
 
         assert "Crab disabled" in post(client, "disable", name="Crab").data.decode()
         # a replacement keeps the switch
-        post(client, "set", name="Crab", ra="83.6", dec="22", half_window_min="30")
+        body = post(client, "set", name="Crab", ra="83.6", dec="22", half_window_min="30",
+                    sum_bins="32", truncation="0", write="off").data.decode()
+        assert "not written" in body
         assert tracking.read_targets(targets_file) == [
             {"name": "Crab", "ra_deg": 83.6, "dec_deg": 22.0,
-             "half_window_min": 30.0, "enabled": False}]
+             "half_window_min": 30.0, "enabled": False, "write": False, "sum_bins": 32,
+             "truncation": 0.0}]
+        assert "not saved" in post(client, "set", name="Crab", ra="83.6", dec="22",
+                                   sum_bins="0").data.decode()
+        assert "not saved" in post(client, "set", name="Crab", ra="83.6", dec="22",
+                                   truncation="-1").data.decode()
         assert "Crab enabled" in post(client, "enable", name="Crab").data.decode()
         assert "Crab deleted" in post(client, "delete", name="Crab").data.decode()
         assert tracking.read_targets(targets_file) == []
@@ -92,9 +101,13 @@ class TestEdits:
         body = post(client, "fix", name="fence 0", ha="", dec="22").data.decode()
         assert "fence 0 fixed at hour angle +0, declination +22" in body
         assert tracking.read_targets(targets_file) == [
-            {"name": "fence 0", "kind": "fixed", "ha_deg": 0.0, "dec_deg": 22.0, "enabled": True}]
+            {"name": "fence 0", "kind": "fixed", "ha_deg": 0.0, "dec_deg": 22.0, "enabled": True,
+             "write": True, "sum_bins": 32, "truncation": 0.1}]
         page = client.get("/beams").data.decode()
         assert "HA +0.0000" in page and ">fixed<" in page
+        # written all the time at one sample per 42 ms frame
+        assert "41.9 ms" in page and "GB a day" in page
+        assert 'data-write="on" data-sum_bins="32" data-truncation="0.1"' in page
         # the row's Edit button carries what fills the form of its kind
         assert 'data-form="fix-form" data-ha="0.0" data-dec="22.0"' in page and 'id="fix-form"' in page
         post(client, "set", name="Crab", ra="05:34:31.9", dec="22", half_window_min="30")

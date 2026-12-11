@@ -30,6 +30,7 @@ table.targets tr.disabled td { color: var(--pico-muted-color); }
 table.targets form { display: inline; margin: 0; }
 .target-form input[type="text"] { flex: 1 1 9em; }
 .target-form label input[type="text"] { flex: 0 0 5em; width: 5em; }
+.target-form select { flex: 0 0 auto; width: auto; }
 {% endblock %}
 
 {% block content %}
@@ -40,12 +41,16 @@ table.targets form { display: inline; margin: 0; }
     </h2>
 </div>
 <p class="note">kotekan forms {{ num_beams }} tracking beams on the X-engines. Each target here gets one
-    of them while its window around transit is open, and the receiver node writes the beams' power
-    (<code>bb_power</code>, with the pointings in <code>bb_pointing</code>) only while a beam is on.
+    of them while its window around transit is open, and the receiver node writes a beam's four
+    polarization products (<code>bb_power</code>, with the pointings in <code>bb_pointing</code>) only
+    while the beam is on. Each beam has its own output: the cadence (kotekan's 1.31 ms time bins,
+    summed), a truncation of the values relative to their noise, and whether it is written at all.
     A target keeps its beam for the whole window; a window that opens takes the lowest free beam, so
     the beam of a target can differ from day to day. At most {{ num_beams }} windows may be open
     together: an edit that needs more is refused. A fixed pointing is a direction of the telescope
-    that the sky drifts through: it holds a beam all the time and does not turn the writing on.</p>
+    that the sky drifts through: it holds a beam all the time, and is written all the time unless
+    it is set to not written. The sizes on disk are estimates (truncation, then compression), to be
+    replaced by measured ones; what is sent to the receiver node is exact.</p>
 
 <div id="beams"
      hx-get="{{ request.script_root }}/partials/beams"
@@ -62,6 +67,15 @@ table.targets form { display: inline; margin: 0; }
     <input type="text" name="dec" placeholder="Dec (ICRS)" required class="mono">
     <label title="Half the window around transit, in minutes">window &plusmn;
         <input type="text" name="half_window_min" value="{{ '%g' % default_half_window }}" class="mono" size="4"> min</label>
+    <label title="The time between two output samples: kotekan's 1.31 ms bins summed">every
+        <select name="sum_bins" class="mono">
+            {% for k, label in sum_bins_choices %}<option value="{{ k }}"{{ ' selected' if k == default_sum_bins }}>{{ label }}</option>{% endfor %}
+        </select></label>
+    <label title="Largest rounding error of a written value over its noise; 0 keeps every bit">truncation
+        <input type="text" name="truncation" value="{{ '%g' % default_truncation }}" class="mono" size="4"></label>
+    <select name="write" title="Whether the beam's power is written" class="mono">
+        <option value="on">written</option><option value="off">not written</option>
+    </select>
     <button type="submit" class="btn-inline">Save</button>
 </form>
 <p class="note">ICRS (J2000) coordinates: degrees (<code>83.6331 22.0145</code>), or sexagesimal with the
@@ -76,6 +90,15 @@ table.targets form { display: inline; margin: 0; }
     <label title="Hour angle in degrees: 0 is the meridian, positive is west of it">hour angle
         <input type="text" name="ha" value="0" class="mono" size="6"> &deg;</label>
     <input type="text" name="dec" placeholder="Dec" required class="mono">
+    <label title="The time between two output samples: kotekan's 1.31 ms bins summed">every
+        <select name="sum_bins" class="mono">
+            {% for k, label in sum_bins_choices %}<option value="{{ k }}"{{ ' selected' if k == default_fixed_sum_bins }}>{{ label }}</option>{% endfor %}
+        </select></label>
+    <label title="Largest rounding error of a written value over its noise; 0 keeps every bit">truncation
+        <input type="text" name="truncation" value="{{ '%g' % default_truncation }}" class="mono" size="4"></label>
+    <select name="write" title="Whether the beam's power is written" class="mono">
+        <option value="on">written</option><option value="off">not written</option>
+    </select>
     <button type="submit" class="btn-inline">Save</button>
 </form>
 <p class="note">A fixed pointing has an hour angle and a declination, in degrees: the beam stays at that

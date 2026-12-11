@@ -6,7 +6,10 @@ point on the sky and a window around its transit; while the window is
 open the job gives the target one of the beams and the beam's power is
 written.  A fixed pointing (``kind: fixed``) is a direction of the
 telescope, an hour angle and a declination, that the sky drifts through:
-it holds a beam all the time and opens no window.  The dishes do not move, so a target transits once a sidereal
+it holds a beam all the time and opens no window.  Each has its
+output: whether the beam is written, how many of kotekan's 1.31 ms bins
+one output sample sums, and a truncation.  The dishes do not move, so a
+target transits once a sidereal
 day and its window stands still in sidereal time: whether more targets
 than beams are ever open together is one question about the list
 (``occupancy``), asked when the list is edited, never while it runs.
@@ -49,6 +52,29 @@ DEFAULT_HALF_WINDOW_MIN = 10.0
 #: Half a sidereal day and more is a beam that never goes off.
 MAX_HALF_WINDOW_MIN = 720.0
 MAX_TARGETS = 200
+#: What a beam's output sums: kotekan's baseband beam power has one time
+#: bin per 256 samples of 5.12 us, in int32 for each of FREQUENCIES
+#: channels and 4 polarization products.
+INPUT_BIN_S = 256 * 5.12e-6
+FREQUENCIES = 7424
+BYTES_PER_SAMPLE = FREQUENCIES * 4 * 4
+#: The most bins one output sample sums (kotekan's sumBBBeamPower).
+MAX_SUM_BINS = 65536
+#: Bins per output sample when none is given: every bin for a target,
+#: one sample per 42 ms frame for a fixed pointing.
+DEFAULT_SUM_BINS = 1
+DEFAULT_FIXED_SUM_BINS = 32
+#: The largest rounding error of a written value, as a fraction of its
+#: noise; 0 keeps every bit.  At 0.1 the rounding adds under 0.4 % to the
+#: variance.
+DEFAULT_TRUNCATION = 0.1
+MAX_TRUNCATION = 2.0
+#: For the size on disk, an estimate until files are measured: the mean
+#: |J|^2 of a bin in counts, and the bits a compressed value takes beyond
+#: the entropy of its noise.
+MEAN_BIN_COUNTS = 32.0
+OVERHEAD_BITS = 2.0
+
 #: The lowest a fixed pointing may be.  kotekan refuses one at the horizon,
 #: and stops on what it refuses.
 MIN_FIXED_EL_DEG = 5.0
@@ -58,7 +84,9 @@ NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 +._*-]{0,31}$")
 TARGETS_HEADER = (
     "# The tracking beams' targets: ICRS positions in degrees and half the\n"
     "# window around transit in minutes; kind: fixed is a fixed pointing, an\n"
-    "# hour angle and a declination.  Edited by choco's Beams page, which\n"
+    "# hour angle and a declination.  write, sum_bins (1.31 ms bins summed\n"
+    "# per output sample) and truncation (rounding error over the noise)\n"
+    "# are the beam's output.  Edited by choco's Beams page, which\n"
     "# refuses a list that needs more beams than kotekan forms; an edit by\n"
     "# hand is checked by the job, which then leaves the latest windows off.\n"
 )
@@ -87,10 +115,34 @@ def parse_angle(text, *, hours: bool) -> float:
     return value
 
 
+def check_output(raw: dict, name: str, fixed: bool) -> dict:
+    """The output keys of a target: ``write``, ``sum_bins`` and
+    ``truncation``, each with its default when *raw* has none."""
+    write = raw.get("write", True)
+    if not isinstance(write, bool):
+        raise ValueError(f"{name}: write must be true or false")
+    default = DEFAULT_FIXED_SUM_BINS if fixed else DEFAULT_SUM_BINS
+    try:
+        sum_bins = int(str(raw.get("sum_bins", default)).strip() or default)
+    except ValueError:
+        raise ValueError(f"{name}: the bins summed must be a whole number") from None
+    if not 1 <= sum_bins <= MAX_SUM_BINS:
+        raise ValueError(f"{name}: the bins summed must be 1 to {MAX_SUM_BINS}")
+    try:
+        truncation = float(str(raw.get("truncation", DEFAULT_TRUNCATION)).strip()
+                           or DEFAULT_TRUNCATION)
+    except ValueError:
+        raise ValueError(f"{name}: the truncation must be a number") from None
+    if not 0 <= truncation <= MAX_TRUNCATION:
+        raise ValueError(f"{name}: the truncation must be 0 to {MAX_TRUNCATION:g}")
+    return {"write": write, "sum_bins": sum_bins, "truncation": truncation}
+
+
 def check_target(raw) -> dict:
     """*raw* as a target: ``name``, ``ra_deg``, ``dec_deg``,
     ``half_window_min``, ``enabled``; or, with ``kind: fixed``, ``name``,
-    ``ha_deg``, ``dec_deg``, ``enabled``.  ``ValueError`` names what is wrong."""
+    ``ha_deg``, ``dec_deg``, ``enabled``; and the output keys of
+    ``check_output``.  ``ValueError`` names what is wrong."""
     if not isinstance(raw, dict):
         raise ValueError("a target must be a mapping")
     name = str(raw.get("name", "")).strip()
@@ -109,7 +161,8 @@ def check_target(raw) -> dict:
         if not -90 <= dec <= 90:
             raise ValueError(f"{name}: declination {dec:g} is not in [-90, 90] degrees")
         fixed = {"name": name, "kind": "fixed", "ha_deg": round(ha, 6),
-                 "dec_deg": round(dec, 6), "enabled": enabled}
+                 "dec_deg": round(dec, 6), "enabled": enabled,
+                 **check_output(raw, name, True)}
         if az_el(fixed)[1] < MIN_FIXED_EL_DEG:
             raise ValueError(f"{name}: that pointing is {az_el(fixed)[1]:.1f} degrees above the "
                              f"horizon; a fixed pointing must be at least {MIN_FIXED_EL_DEG:g}")
@@ -130,7 +183,7 @@ def check_target(raw) -> dict:
         raise ValueError(f"{name}: the window must be more than 0 and at most "
                          f"±{MAX_HALF_WINDOW_MIN:g} min")
     return {"name": name, "ra_deg": round(ra, 6), "dec_deg": round(dec, 6),
-            "half_window_min": half, "enabled": enabled}
+            "half_window_min": half, "enabled": enabled, **check_output(raw, name, False)}
 
 
 def check_targets(raw) -> list[dict]:
@@ -172,6 +225,42 @@ def write_targets(path: Path | str, targets: list[dict]) -> None:
     reads it every run and never sees a torn one."""
     write_text_atomic(path, TARGETS_HEADER + yaml.safe_dump(
         {"targets": check_targets(targets)}, default_flow_style=False, sort_keys=False))
+
+
+# --- what a beam writes ------------------------------------------------------
+
+def cadence_s(target: dict) -> float:
+    """The time between two output samples of *target*'s beam."""
+    return target["sum_bins"] * INPUT_BIN_S
+
+
+def output_rate(target: dict) -> tuple[float, float]:
+    """``(sent, on disk)`` in bytes a second while *target*'s beam is
+    written, over the whole array; ``(0, 0)`` for one that is not written.
+
+    What is sent is exact.  The size on disk is an estimate: a value
+    compresses to about the entropy of its noise in units of the rounding
+    step, ``log2(4.13 sigma / step)`` bits, and ``OVERHEAD_BITS``.  The
+    noise of a sum of k bins of mean m, each the mean of 256 samples, is
+    ``m sqrt(k) / 16``; kotekan rounds to a power of two between the
+    truncation times the noise and twice that.
+    """
+    if not target["write"]:
+        return 0.0, 0.0
+    sent = BYTES_PER_SAMPLE / cadence_s(target)
+    sigma = MEAN_BIN_COUNTS * math.sqrt(target["sum_bins"]) / 16
+    step = max(1.0, 1.5 * target["truncation"] * sigma)
+    bits = min(32.0, max(1.0, math.log2(4.13 * sigma / step)) + OVERHEAD_BITS)
+    return sent, sent * bits / 32
+
+
+def fmt_cadence(seconds: float) -> str:
+    return f"{seconds * 1e3:.3g} ms" if seconds < 1 else f"{seconds:.3g} s"
+
+
+def fmt_per_min(bytes_per_s: float) -> str:
+    per_min = bytes_per_s * 60
+    return f"{per_min / 1e9:.2f} GB/min" if per_min >= 1e9 else f"{per_min / 1e6:.3g} MB/min"
 
 
 # --- when a target transits -------------------------------------------------
@@ -366,8 +455,11 @@ def rows(targets: list[dict], now: float, slots: dict[str, int] | None = None,
     for t in targets:
         start, end = window(t, now)
         on = t["enabled"] and is_open(t, now)
+        sent, disk = output_rate(t)
         out.append({
             **t, "open": on, "always": always_on(t), "fixed": is_fixed(t),
+            "cadence_fmt": fmt_cadence(cadence_s(t)), "sent": sent, "disk": disk,
+            "sent_fmt": fmt_per_min(sent), "disk_fmt": fmt_per_min(disk),
             "az_el": az_el(t) if is_fixed(t) else None,
             "slot": (slots or {}).get(t["name"]) if on else None,
             "transit": (start + end) / 2, "start": start, "end": end,

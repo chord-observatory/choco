@@ -18,11 +18,12 @@ timeout_s: 10
 group: cx
 
 # kotekan's updatable endpoints (config/chord/pathfinder.j2 and bb.j2):
-# the list of tracking beams, and the switch that sends their power to
-# the receiver node.  A node whose config has neither (bb_enabled off)
-# ignores them.
+# the list of tracking beams, and the list of their outputs (whether a
+# beam's power is sent to the receiver node, the time bins summed and the
+# truncation).  A node whose config has neither (bb_enabled off) ignores
+# them.
 beams_endpoint: updatable_config/bb_tracking_beams
-write_endpoint: bb_write_enabled
+outputs_endpoint: updatable_config/bb_beam_outputs
 
 # Send the fixed pointings of the list (an azimuth and elevation in place
 # of a position on the sky).  kotekan takes them from the build that has

@@ -385,8 +385,10 @@ fringestopping uses them has not been checked.
 
 kotekan's 16 tracking beams (PR #1970: ``setBBBeams`` takes its beams from
 the updatable block ``updatable_config/bb_tracking_beams``, a beam with
-``active: false`` has zero phases and so zero power, and a ``bufferSwitch``
-on ``bb_write_enabled`` gates the power sent to recv1) record a target
+``active: false`` has zero phases and so zero power, and, since 12-11,
+``sumBBBeamPower`` sends recv1 each beam on its own with the output the
+block ``updatable_config/bb_beam_outputs`` gives it, in place of a
+``bufferSwitch`` on ``bb_write_enabled`` for all beams) record a target
 only around its transit: 16 beams written all day are 15.7 TB, a 20 minute
 window per target about 220 GB.  The decisions, the user's on 12-01:
 
@@ -411,6 +413,16 @@ window per target about 220 GB.  The decisions, the user's on 12-01:
 - **The gate is on the X-engines**, beside the beams, as the DTV products'
   ``dtv_write_enabled`` is: one group gets both endpoints, nothing crosses
   the 1 GbE link between windows, and recv1's config does not change.
+- **The output is the row's, not the array's** (user, 12-11).  A fence of
+  fixed pointings is written all the time at a slow cadence while the
+  targets are written at 1.31 ms in their windows, so the cadence, the
+  truncation and whether a beam is written are per row, and the job sends
+  them with the beams.  The sum is made on the X-engines: averaging in
+  recv1's writer would have every node send all 16 beams at 1.31 ms all
+  the time (728 MB/s) to keep a fence that needs under 1 % of that.  The
+  page gives the size per minute, since most windows are minutes; the
+  size on disk is ``tracking.output_rate``'s estimate (the noise entropy
+  of a truncated value and two bits) until files are measured.
 - **CIRS in the job, arithmetic in the page.**  kotekan takes CIRS of
   date; astropy converts when a window opens (the position is then kept
   for the window, so the block does not change every run).  The web

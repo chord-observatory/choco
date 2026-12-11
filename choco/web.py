@@ -1764,7 +1764,7 @@ _JOBS: dict[str, dict] = {
         "label": "Tracking beams", "unit": "choco-tracking.service",
         "state": STATE_NAME, "run": RUN_NAME, "mtime_label": "last change",
         "page": "/beams",
-        "pushes": ("updatable_config/bb_tracking_beams", "bb_write_enabled"),
+        "pushes": ("updatable_config/bb_tracking_beams", "updatable_config/bb_beam_outputs"),
     },
     # eventmap redraws its map twice a day and rewrites its state file
     # with it, so the mtime is "last map"; a state older than a day
@@ -3804,7 +3804,13 @@ def _beams_context() -> dict:
         "default_half_window": tracking.DEFAULT_HALF_WINDOW_MIN,
         "max_half_window": tracking.MAX_HALF_WINDOW_MIN,
         "min_fixed_el": tracking.MIN_FIXED_EL_DEG,
-        "writing": bool(state.get("writing")),
+        "written": state.get("written") if isinstance(state.get("written"), list) else [],
+        "fmt_per_min": tracking.fmt_per_min,
+        "default_sum_bins": tracking.DEFAULT_SUM_BINS,
+        "default_fixed_sum_bins": tracking.DEFAULT_FIXED_SUM_BINS,
+        "default_truncation": tracking.DEFAULT_TRUNCATION,
+        "sum_bins_choices": [(k, tracking.fmt_cadence(k * tracking.INPUT_BIN_S))
+                             for k in (1, 2, 4, 8, 16, 32, 64, 128, 256, 1024, 4096)],
         **_service_page_context("tracking", svc),
     }
 
@@ -3854,11 +3860,15 @@ def beams_edit(action):
     names = [t["name"] for t in targets]
     try:
         if action in ("set", "fix"):
+            output = {"write": request.form.get("write", "on") == "on",
+                      "sum_bins": request.form.get("sum_bins", ""),
+                      "truncation": request.form.get("truncation", "")}
+            output = {k: v for k, v in output.items() if v != ""}
             if action == "fix":
                 target = tracking.check_target({
                     "name": name, "kind": "fixed",
                     "ha_deg": request.form.get("ha") or 0,
-                    "dec_deg": request.form.get("dec", ""), "enabled": True})
+                    "dec_deg": request.form.get("dec", ""), "enabled": True, **output})
                 what = f"{target['name']} fixed at hour angle {target['ha_deg']:+g}, " \
                        f"declination {target['dec_deg']:+g}"
             else:
@@ -3867,9 +3877,12 @@ def beams_edit(action):
                     "dec_deg": request.form.get("dec", ""),
                     "half_window_min": request.form.get("half_window_min")
                     or tracking.DEFAULT_HALF_WINDOW_MIN,
-                    "enabled": True})
+                    "enabled": True, **output})
                 what = f"{target['name']} set to {target['ra_deg']:g} {target['dec_deg']:+g}, " \
                        f"±{target['half_window_min']:g} min"
+            what += (f", written every {tracking.fmt_cadence(tracking.cadence_s(target))} "
+                     f"with truncation {target['truncation']:g}" if target["write"]
+                     else ", not written")
             if name in names:
                 target["enabled"] = targets[names.index(name)]["enabled"]
                 targets[names.index(name)] = target

@@ -12,16 +12,23 @@
     <dd>{% if on %}{{ tag('ok', 'on') }} {{ on | length }} of {{ num_beams }} beams:
         {% for t in on %}{{ t.name }}{% if t.slot is not none %} (beam {{ t.slot }}){% endif %}{{ '' if loop.last else ', ' }}{% endfor %}
         {% else %}{{ tag('off', 'off') }} no window is open{% endif %}
-        {%- if writing != (on | rejectattr('fixed') | list | length > 0) %} <small class="muted">&middot; the job has not run since this changed</small>{% endif %}</dd>
+        {%- if written | length != (on | selectattr('write') | list | length) %} <small class="muted">&middot; the job has not run since this changed</small>{% endif %}</dd>
     <dt>Most at once</dt>
     <dd>{{ most_open }} of {{ num_beams }} beams, over a day</dd>
+    <dt>Written now</dt>
+    <dd>{% set now_written = on | selectattr('write') | list %}{{ now_written | length }} beams,
+        about {{ fmt_per_min(now_written | sum(attribute='disk')) }} on disk
+        ({{ fmt_per_min(now_written | sum(attribute='sent')) }} sent to the receiver node)
+        {%- set always_written = targets | selectattr('enabled') | selectattr('always') | selectattr('write') | list %}
+        {%- if always_written %}; the {{ always_written | length }} that are always on write about
+        {{ '%.3g' % (always_written | sum(attribute='disk') * 86400 / 1e9) }} GB a day{% endif %}</dd>
 </dl>
 
 <h3>Targets</h3>
 {% if targets %}
 <figure class="scroll-x">
 <table class="targets">
-    <thead><tr><th>Target</th><th>RA</th><th>Dec</th><th>Window</th><th>Transit (UTC)</th>{% if timeline.tz_name %}<th class="muted">{{ timeline.tz_name }}</th>{% endif %}<th></th><th></th></tr></thead>
+    <thead><tr><th>Target</th><th>RA</th><th>Dec</th><th>Window</th><th>Transit (UTC)</th>{% if timeline.tz_name %}<th class="muted">{{ timeline.tz_name }}</th>{% endif %}<th title="The time between two output samples">Cadence</th><th title="Largest rounding error over the noise; 0 keeps every bit">Truncation</th><th title="Estimated size on disk while the beam is written, after truncation and compression">On disk</th><th></th><th></th></tr></thead>
     <tbody>
     {% for t in targets %}
     <tr class="{{ '' if t.enabled else 'disabled' }}">
@@ -35,12 +42,18 @@
         <td class="num">{% if t.always %}always{% else %}&plusmn;{{ '%g' % t.half_window_min }} min{% endif %}</td>
         <td>{{ t.transit_fmt }}</td>{% if timeline.tz_name %}<td class="muted">{{ t.transit_local }}</td>{% endif %}
         {% endif %}
+        {% if t.write %}
+        <td class="num">{{ t.cadence_fmt }}</td><td class="num">{{ '%g' % t.truncation }}</td>
+        <td class="num" title="{{ t.sent_fmt }} sent to the receiver node">{{ t.disk_fmt }}</td>
+        {% else %}
+        <td class="muted" colspan="3">not written</td>
+        {% endif %}
         <td>{% if not t.enabled %}{{ tag('off', 'disabled') }}{% elif t.open %}{{ tag('ok', 'on') }}{% if t.slot is not none %} beam {{ t.slot }}{% endif %}{% endif %}</td>
         <td>
             {# Fills the form below for this row (beams.html's script) #}
             <button type="button" class="btn-sm secondary outline write-control beam-edit" data-name="{{ t.name }}"
                     {%- if t.fixed %} data-form="fix-form" data-ha="{{ t.ha_deg }}" data-dec="{{ t.dec_deg }}"
-                    {%- else %} data-form="set-form" data-ra="{{ t.ra_deg }}" data-dec="{{ t.dec_deg }}" data-half_window_min="{{ t.half_window_min }}"{% endif %}>Edit</button>
+                    {%- else %} data-form="set-form" data-ra="{{ t.ra_deg }}" data-dec="{{ t.dec_deg }}" data-half_window_min="{{ t.half_window_min }}"{% endif %} data-write="{{ 'on' if t.write else 'off' }}" data-sum_bins="{{ t.sum_bins }}" data-truncation="{{ '%g' % t.truncation }}">Edit</button>
             <form method="post" action="{{ request.script_root }}/beams/{{ 'disable' if t.enabled else 'enable' }}">
                 <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="name" value="{{ t.name }}">
