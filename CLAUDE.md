@@ -465,7 +465,11 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   degraded.  A target keeps its beam while its window is open (the job's
   `state.json`); never re-pack the beams mid-window.  The job sends only
   on change, the switch before the first beam and after the last, and
-  writes its state after the pushes so a failed one is sent again.  The
+  writes its state after the pushes so a failed one is sent again.  A
+  fixed pointing (`kind: fixed`) is always open, never turns the switch
+  on, and is sent only with the job's `fixed_pointings: true`: kotekan
+  stops on a list it cannot read, and a build without `az_deg`/`el_deg`
+  cannot read one.  The
   pointing is astropy's CIRS in the job; the web process only does the
   transit arithmetic, stdlib, good to a few seconds
   ([jobs.md](docs/design/jobs.md)).

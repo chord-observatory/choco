@@ -44,7 +44,8 @@ table.targets form { display: inline; margin: 0; }
     (<code>bb_power</code>, with the pointings in <code>bb_pointing</code>) only while a beam is on.
     A target keeps its beam for the whole window; a window that opens takes the lowest free beam, so
     the beam of a target can differ from day to day. At most {{ num_beams }} windows may be open
-    together: an edit that needs more is refused.</p>
+    together: an edit that needs more is refused. A fixed pointing is a direction of the telescope
+    that the sky drifts through: it holds a beam all the time and does not turn the writing on.</p>
 
 <div id="beams"
      hx-get="{{ request.script_root }}/partials/beams"
@@ -67,6 +68,21 @@ table.targets form { display: inline; margin: 0; }
     right ascension in hours (<code>05:34:31.9 +22:00:52</code>). choco converts them to the apparent
     (CIRS) position kotekan takes when the window opens. A name that is in the list replaces that
     target. A window of &plusmn;{{ '%g' % max_half_window }} min never closes.</p>
+
+<h3>Add or replace a fixed pointing</h3>
+<form method="post" action="{{ request.script_root }}/beams/fix" class="action-row target-form">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <input type="text" name="name" placeholder="name" required maxlength="32" class="mono">
+    <label title="Hour angle in degrees: 0 is the meridian, positive is west of it">hour angle
+        <input type="text" name="ha" value="0" class="mono" size="6"> &deg;</label>
+    <input type="text" name="dec" placeholder="Dec" required class="mono">
+    <button type="submit" class="btn-inline">Save</button>
+</form>
+<p class="note">A fixed pointing has an hour angle and a declination, in degrees: the beam stays at that
+    direction and a source at that declination drifts through it once a sidereal day, on the meridian
+    when the hour angle is 0. choco sends kotekan its azimuth and elevation. It must be at least
+    {{ '%g' % min_fixed_el }}&deg; above the horizon. The job sends fixed pointings only when
+    <code>fixed_pointings</code> is on in its config, which needs a kotekan build that takes them.</p>
 
 <section id="job">
 <div class="section-head">

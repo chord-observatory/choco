@@ -12,7 +12,7 @@
     <dd>{% if on %}{{ tag('ok', 'on') }} {{ on | length }} of {{ num_beams }} beams:
         {% for t in on %}{{ t.name }}{% if t.slot is not none %} (beam {{ t.slot }}){% endif %}{{ '' if loop.last else ', ' }}{% endfor %}
         {% else %}{{ tag('off', 'off') }} no window is open{% endif %}
-        {%- if writing != (on | length > 0) %} <small class="muted">&middot; the job has not run since this changed</small>{% endif %}</dd>
+        {%- if writing != (on | rejectattr('fixed') | list | length > 0) %} <small class="muted">&middot; the job has not run since this changed</small>{% endif %}</dd>
     <dt>Most at once</dt>
     <dd>{{ most_open }} of {{ num_beams }} beams, over a day</dd>
 </dl>
@@ -26,9 +26,15 @@
     {% for t in targets %}
     <tr class="{{ '' if t.enabled else 'disabled' }}">
         <td class="mono">{{ t.name }}</td>
+        {% if t.fixed %}
+        <td class="num" title="Hour angle; azimuth {{ '%.2f' % t.az_el[0] }}, elevation {{ '%.2f' % t.az_el[1] }}">HA {{ '%+.4f' % t.ha_deg }}&deg;</td><td class="num">{{ '%+.4f' % t.dec_deg }}&deg;</td>
+        <td class="num">fixed</td>
+        <td>&ndash;</td>{% if timeline.tz_name %}<td class="muted">&ndash;</td>{% endif %}
+        {% else %}
         <td class="num">{{ '%.4f' % t.ra_deg }}&deg;</td><td class="num">{{ '%+.4f' % t.dec_deg }}&deg;</td>
         <td class="num">{% if t.always %}always{% else %}&plusmn;{{ '%g' % t.half_window_min }} min{% endif %}</td>
         <td>{{ t.transit_fmt }}</td>{% if timeline.tz_name %}<td class="muted">{{ t.transit_local }}</td>{% endif %}
+        {% endif %}
         <td>{% if not t.enabled %}{{ tag('off', 'disabled') }}{% elif t.open %}{{ tag('ok', 'on') }}{% if t.slot is not none %} beam {{ t.slot }}{% endif %}{% endif %}</td>
         <td>
             <form method="post" action="{{ request.script_root }}/beams/{{ 'disable' if t.enabled else 'enable' }}">

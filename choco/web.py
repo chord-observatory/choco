@@ -3803,6 +3803,7 @@ def _beams_context() -> dict:
         "most_open": count, "num_beams": tracking.NUM_BEAMS,
         "default_half_window": tracking.DEFAULT_HALF_WINDOW_MIN,
         "max_half_window": tracking.MAX_HALF_WINDOW_MIN,
+        "min_fixed_el": tracking.MIN_FIXED_EL_DEG,
         "writing": bool(state.get("writing")),
         **_service_page_context("tracking", svc),
     }
@@ -3826,8 +3827,9 @@ def partial_beams():
 @bp.route("/beams/<action>", methods=["POST"])
 @login_required
 def beams_edit(action):
-    """Add or replace a target (``set``), switch one on or off
-    (``enable``, ``disable``) or take one out (``delete``).
+    """Add or replace a target (``set``) or a fixed pointing (``fix``),
+    switch one on or off (``enable``, ``disable``) or take one out
+    (``delete``).
 
     The whole list is rewritten in the job's state directory, where the
     job reads it on its next run.  A name is accepted for the last three
@@ -3836,7 +3838,7 @@ def beams_edit(action):
     audit line naming the operator, like the bffs flags.
     """
     _check_csrf()
-    if action not in ("set", "enable", "disable", "delete"):
+    if action not in ("set", "fix", "enable", "disable", "delete"):
         abort(404)
     path = _targets_file()
 
@@ -3851,20 +3853,28 @@ def beams_edit(action):
     name = request.form.get("name", "").strip()
     names = [t["name"] for t in targets]
     try:
-        if action == "set":
-            target = tracking.check_target({
-                "name": name, "ra_deg": request.form.get("ra", ""),
-                "dec_deg": request.form.get("dec", ""),
-                "half_window_min": request.form.get("half_window_min")
-                or tracking.DEFAULT_HALF_WINDOW_MIN,
-                "enabled": True})
+        if action in ("set", "fix"):
+            if action == "fix":
+                target = tracking.check_target({
+                    "name": name, "kind": "fixed",
+                    "ha_deg": request.form.get("ha") or 0,
+                    "dec_deg": request.form.get("dec", ""), "enabled": True})
+                what = f"{target['name']} fixed at hour angle {target['ha_deg']:+g}, " \
+                       f"declination {target['dec_deg']:+g}"
+            else:
+                target = tracking.check_target({
+                    "name": name, "ra_deg": request.form.get("ra", ""),
+                    "dec_deg": request.form.get("dec", ""),
+                    "half_window_min": request.form.get("half_window_min")
+                    or tracking.DEFAULT_HALF_WINDOW_MIN,
+                    "enabled": True})
+                what = f"{target['name']} set to {target['ra_deg']:g} {target['dec_deg']:+g}, " \
+                       f"±{target['half_window_min']:g} min"
             if name in names:
                 target["enabled"] = targets[names.index(name)]["enabled"]
                 targets[names.index(name)] = target
             else:
                 targets.append(target)
-            what = f"{target['name']} set to {target['ra_deg']:g} {target['dec_deg']:+g}, " \
-                   f"±{target['half_window_min']:g} min"
         elif name not in names:
             abort(400)
         elif action == "delete":

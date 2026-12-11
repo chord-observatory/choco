@@ -87,6 +87,17 @@ class TestEdits:
         assert "Crab deleted" in post(client, "delete", name="Crab").data.decode()
         assert tracking.read_targets(targets_file) == []
 
+    def test_a_fixed_pointing(self, client, jobs, targets_file):
+        login(client)
+        body = post(client, "fix", name="fence 0", ha="", dec="22").data.decode()
+        assert "fence 0 fixed at hour angle +0, declination +22" in body
+        assert tracking.read_targets(targets_file) == [
+            {"name": "fence 0", "kind": "fixed", "ha_deg": 0.0, "dec_deg": 22.0, "enabled": True}]
+        page = client.get("/beams").data.decode()
+        assert "HA +0.0000" in page and ">fixed<" in page
+        assert "not saved" in post(client, "fix", name="low", ha="0", dec="-45").data.decode()
+        assert "fence 0 deleted" in post(client, "delete", name="fence 0").data.decode()
+
     @pytest.mark.parametrize("form", [
         {"name": "a/b", "ra": "1", "dec": "2"}, {"name": "A", "ra": "400", "dec": "2"},
         {"name": "A", "ra": "1", "dec": "north"},

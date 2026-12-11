@@ -6,7 +6,13 @@ open one of kotekan's tracking beams (``choco.tracking``, the rule the
 page shares).  What it publishes are two updatable endpoints of the
 X-engines, through choco: the list of beams (each one's pointing, as CIRS
 coordinates of date, and whether it is on) and the switch that sends the
-beams' power to the receiver node, on while any beam is.
+beams' power to the receiver node, on while a beam follows a target.
+
+A fixed pointing holds a beam all the time, at an azimuth and elevation,
+and does not turn the switch on.  kotekan takes such a beam only from
+the build that has them and stops on a list it refuses, so the job sends
+them only with ``fixed_pointings: true`` in its config; without it they
+are left off and the run is degraded.
 
 A target keeps its beam for the whole window; a new window takes the
 lowest free beam.  The job sends only when something changes: choco stores
@@ -35,6 +41,7 @@ DEFAULTS = {
     "beams_endpoint": "updatable_config/bb_tracking_beams",
     "write_endpoint": "bb_write_enabled",
     "timeout_s": 10,
+    "fixed_pointings": False,
 }
 HISTORY_NAME = "history.jsonl"
 
@@ -74,6 +81,9 @@ def beams_now(targets: list[dict], held: dict, now: float,
     beams = {}
     for name, slot in slots.items():
         t = by_name[name]
+        if tracking.is_fixed(t):
+            beams[name] = {"slot": slot, "fixed": list(tracking.az_el(t))}
+            continue
         icrs = [t["ra_deg"], t["dec_deg"]]
         old = held.get(name) or {}
         cirs = old["cirs"] if old.get("icrs") == icrs and "cirs" in old else to_cirs(*icrs, now)
@@ -87,6 +97,10 @@ def beams_block(beams: dict) -> dict:
     by_slot = {b["slot"]: b for b in beams.values()}
     rows = []
     for slot in range(tracking.NUM_BEAMS):
+        if "fixed" in by_slot.get(slot, {}):
+            az, el = by_slot[slot]["fixed"]
+            rows.append({"id": slot, "az_deg": az, "el_deg": el, "active": True})
+            continue
         ra, dec = by_slot[slot]["cirs"] if slot in by_slot else IDLE
         rows.append({"id": slot, "ra_cirs_deg": ra, "dec_cirs_deg": dec,
                      "active": slot in by_slot})
@@ -109,6 +123,8 @@ def load_config(path) -> dict:
             raise ValueError(f"{key} must be a non-empty string")
     if not isinstance(cfg["timeout_s"], (int, float)) or cfg["timeout_s"] <= 0:
         raise ValueError("timeout_s must be a positive number")
+    if not isinstance(cfg["fixed_pointings"], bool):
+        raise ValueError("fixed_pointings must be true or false")
     return cfg
 
 
@@ -126,9 +142,14 @@ def run(cfg: dict, state_dir, now: float, dry_run: bool = False,
     targets = tracking.read_targets(state_dir / tracking.TARGETS_NAME)
     state = read_state(state_dir / STATE_NAME)
     held = state.get("beams", {})
+    withheld = []
+    if not cfg["fixed_pointings"]:
+        withheld = sorted(t["name"] for t in targets if t["enabled"] and tracking.is_fixed(t))
+        targets = [t for t in targets if not tracking.is_fixed(t)]
     beams, left = beams_now(targets, held, now, to_cirs)
     block = beams_block(beams)
-    writing = bool(beams)
+    # Fixed pointings are on all the time: only a followed target is written
+    writing = any("fixed" not in b for b in beams.values())
     by_slot = {str(b["slot"]): name for name, b in sorted(beams.items())}
     facts = {"targets": len(targets), "enabled": sum(t["enabled"] for t in targets),
              "beams": by_slot, "writing": writing}
@@ -137,7 +158,10 @@ def run(cfg: dict, state_dir, now: float, dry_run: bool = False,
 
     for name in sorted(set(beams) - set(held)):
         b = beams[name]
-        log.warning("beam %d on %s (CIRS %.5f %+.5f)", b["slot"], name, *b["cirs"])
+        if "fixed" in b:
+            log.warning("beam %d on %s (fixed, az %.4f el %.4f)", b["slot"], name, *b["fixed"])
+        else:
+            log.warning("beam %d on %s (CIRS %.5f %+.5f)", b["slot"], name, *b["cirs"])
     for name in sorted(set(held) - set(beams)):
         log.warning("beam %s off (%s)", held[name].get("slot"), name)
 
@@ -159,6 +183,9 @@ def run(cfg: dict, state_dir, now: float, dry_run: bool = False,
         if new_block or new_writing:
             with open(state_dir / HISTORY_NAME, "a") as f:
                 f.write(json.dumps({"time": now, "beams": by_slot, "writing": writing}) + "\n")
+    if withheld:
+        raise Degraded(f"fixed pointings are not sent (fixed_pointings is off in the job's "
+                       f"config): {', '.join(withheld)}")
     if left:
         # Only a list edited past the page's check gets here
         raise Degraded(f"no beam left for {', '.join(left)}: more than "

@@ -180,3 +180,51 @@ class TestPage:
         assert tracking.timeline([], NOW)["lanes"] == []
         full = tracking.timeline(spaced(3, 5), NOW, num=3)
         assert any(u["kind"] == "full" for u in full["use"])
+
+
+def fixed(name="fence 0", ha=0.0, dec=22.0, enabled=True):
+    return {"name": name, "kind": "fixed", "ha_deg": ha, "dec_deg": dec, "enabled": enabled}
+
+
+class TestFixedPointings:
+    def test_a_form_row_is_normalised(self):
+        t = tracking.check_target({"name": " fence 0 ", "kind": "fixed", "ha_deg": "0",
+                                   "dec_deg": "+22:00:00"})
+        assert t == fixed()
+        assert tracking.check_targets([t, target()])[0] == t
+
+    @pytest.mark.parametrize("raw", [
+        {"ha_deg": 200, "dec_deg": 22}, {"ha_deg": 0, "dec_deg": 95},
+        {"ha_deg": 0, "dec_deg": -45},            # below the site's horizon
+        {"ha_deg": 120, "dec_deg": 0},
+        {"ha_deg": 0}, {"kind": "drift", "ha_deg": 0, "dec_deg": 22}])
+    def test_refuses(self, raw):
+        with pytest.raises(ValueError):
+            tracking.check_target({"name": "F", "kind": "fixed", **raw})
+
+    def test_azimuth_and_elevation(self):
+        lat = tracking.SITE_LAT_DEG
+        # on the meridian: due south below the zenith's declination, due north above it
+        assert tracking.az_el(fixed(dec=22.0)) == pytest.approx((180.0, 90 - lat + 22.0), abs=1e-5)
+        assert tracking.az_el(fixed(dec=80.0)) == pytest.approx((0.0, 90 + lat - 80.0), abs=1e-5)
+        assert tracking.az_el(fixed(dec=lat))[1] == pytest.approx(90.0, abs=1e-4)
+        # west of the meridian the azimuth is past south, and lower
+        az, el = tracking.az_el(fixed(ha=15.0, dec=22.0))
+        assert 180 < az < 270 and el < 90 - lat + 22.0
+        east = tracking.az_el(fixed(ha=-15.0, dec=22.0))
+        assert east == pytest.approx((360 - az, el), abs=1e-5)
+
+    def test_it_holds_a_beam_all_the_time(self):
+        f = fixed()
+        assert tracking.always_on(f) and tracking.is_open(f, NOW)
+        assert tracking.windows(f, NOW, NOW + 100) == [(NOW, NOW + 100)]
+        count, names = tracking.occupancy([f, fixed("fence 1", dec=30.0), target()], NOW)
+        assert count == 3 and "fence 0" in names
+        assert tracking.refusal([fixed(f"f{i}", dec=10.0 + i) for i in range(17)], NOW)
+
+    def test_the_page_rows_and_timeline(self):
+        row = tracking.rows([fixed(), target()], NOW, {"fence 0": 3})[0]
+        assert row["fixed"] and row["open"] and row["slot"] == 3
+        assert row["az_el"] == tracking.az_el(fixed())
+        lanes = tracking.timeline([fixed(), target()], NOW)["lanes"]
+        assert {lane["label"] for lane in lanes} == {"fence 0", "Tau A"}

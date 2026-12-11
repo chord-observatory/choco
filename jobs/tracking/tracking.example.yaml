@@ -23,3 +23,10 @@ group: cx
 # ignores them.
 beams_endpoint: updatable_config/bb_tracking_beams
 write_endpoint: bb_write_enabled
+
+# Send the fixed pointings of the list (an azimuth and elevation in place
+# of a position on the sky).  kotekan takes them from the build that has
+# setBBBeams' az_deg / el_deg and stops on a list it refuses, so turn this
+# on only when every node of the group runs such a build.  While it is
+# off the fixed pointings are left off and the run is degraded.
+fixed_pointings: false

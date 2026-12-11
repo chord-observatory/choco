@@ -4,7 +4,9 @@ edits and draws and the tracking job runs, by one rule on both sides.
 kotekan forms ``NUM_BEAMS`` tracking beams on the X-engines.  A target is a
 point on the sky and a window around its transit; while the window is
 open the job gives the target one of the beams and the beam's power is
-written.  The dishes do not move, so a target transits once a sidereal
+written.  A fixed pointing (``kind: fixed``) is a direction of the
+telescope, an hour angle and a declination, that the sky drifts through:
+it holds a beam all the time and opens no window.  The dishes do not move, so a target transits once a sidereal
 day and its window stands still in sidereal time: whether more targets
 than beams are ever open together is one question about the list
 (``occupancy``), asked when the list is edited, never while it runs.
@@ -25,7 +27,7 @@ from pathlib import Path
 import yaml
 
 from .jobclient import write_text_atomic
-from .observatory import SITE_LON_DEG
+from .observatory import SITE_LAT_DEG, SITE_LON_DEG
 
 #: The tracking beams kotekan forms (``bb_num_beams`` in its
 #: ``telescope.j2``: the count the generated beamformer kernel is built
@@ -47,12 +49,16 @@ DEFAULT_HALF_WINDOW_MIN = 10.0
 #: Half a sidereal day and more is a beam that never goes off.
 MAX_HALF_WINDOW_MIN = 720.0
 MAX_TARGETS = 200
+#: The lowest a fixed pointing may be.  kotekan refuses one at the horizon,
+#: and stops on what it refuses.
+MIN_FIXED_EL_DEG = 5.0
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 +._*-]{0,31}$")
 
 TARGETS_HEADER = (
     "# The tracking beams' targets: ICRS positions in degrees and half the\n"
-    "# window around transit in minutes.  Edited by choco's Beams page, which\n"
+    "# window around transit in minutes; kind: fixed is a fixed pointing, an\n"
+    "# hour angle and a declination.  Edited by choco's Beams page, which\n"
     "# refuses a list that needs more beams than kotekan forms; an edit by\n"
     "# hand is checked by the job, which then leaves the latest windows off.\n"
 )
@@ -83,13 +89,33 @@ def parse_angle(text, *, hours: bool) -> float:
 
 def check_target(raw) -> dict:
     """*raw* as a target: ``name``, ``ra_deg``, ``dec_deg``,
-    ``half_window_min``, ``enabled``.  ``ValueError`` names what is wrong."""
+    ``half_window_min``, ``enabled``; or, with ``kind: fixed``, ``name``,
+    ``ha_deg``, ``dec_deg``, ``enabled``.  ``ValueError`` names what is wrong."""
     if not isinstance(raw, dict):
         raise ValueError("a target must be a mapping")
     name = str(raw.get("name", "")).strip()
     if not NAME_RE.match(name):
         raise ValueError(f"name {name!r}: 1 to 32 letters, digits, spaces and + . _ * -, "
                          "starting with a letter or digit")
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ValueError(f"{name}: enabled must be true or false")
+    kind = raw.get("kind", "track")
+    if kind == "fixed":
+        ha = parse_angle(raw.get("ha_deg", ""), hours=False)
+        dec = parse_angle(raw.get("dec_deg", ""), hours=False)
+        if not -180 <= ha <= 180:
+            raise ValueError(f"{name}: hour angle {ha:g} is not in [-180, 180] degrees")
+        if not -90 <= dec <= 90:
+            raise ValueError(f"{name}: declination {dec:g} is not in [-90, 90] degrees")
+        fixed = {"name": name, "kind": "fixed", "ha_deg": round(ha, 6),
+                 "dec_deg": round(dec, 6), "enabled": enabled}
+        if az_el(fixed)[1] < MIN_FIXED_EL_DEG:
+            raise ValueError(f"{name}: that pointing is {az_el(fixed)[1]:.1f} degrees above the "
+                             f"horizon; a fixed pointing must be at least {MIN_FIXED_EL_DEG:g}")
+        return fixed
+    if kind != "track":
+        raise ValueError(f"{name}: kind must be track or fixed")
     ra = parse_angle(raw.get("ra_deg", ""), hours=True)
     dec = parse_angle(raw.get("dec_deg", ""), hours=False)
     if not 0 <= ra < 360:
@@ -103,9 +129,6 @@ def check_target(raw) -> dict:
     if not 0 < half <= MAX_HALF_WINDOW_MIN:
         raise ValueError(f"{name}: the window must be more than 0 and at most "
                          f"±{MAX_HALF_WINDOW_MIN:g} min")
-    enabled = raw.get("enabled", True)
-    if not isinstance(enabled, bool):
-        raise ValueError(f"{name}: enabled must be true or false")
     return {"name": name, "ra_deg": round(ra, 6), "dec_deg": round(dec, 6),
             "half_window_min": half, "enabled": enabled}
 
@@ -191,18 +214,37 @@ def next_transit(target: dict, after: float, lon_deg: float = SITE_LON_DEG) -> f
     return after + (360 - hour_angle) % 360 / 360 * SIDEREAL_DAY_S
 
 
+def is_fixed(target: dict) -> bool:
+    """Whether *target* is a fixed pointing and not a point on the sky."""
+    return target.get("kind") == "fixed"
+
+
+def az_el(target: dict, lat_deg: float = SITE_LAT_DEG) -> tuple[float, float]:
+    """The azimuth (from north through east) and elevation of a fixed
+    pointing, in degrees: what kotekan takes."""
+    h, dec, lat = (math.radians(v) for v in (target["ha_deg"], target["dec_deg"], lat_deg))
+    up = math.sin(dec) * math.sin(lat) + math.cos(dec) * math.cos(lat) * math.cos(h)
+    east = -math.cos(dec) * math.sin(h)
+    north = math.sin(dec) * math.cos(lat) - math.cos(dec) * math.sin(lat) * math.cos(h)
+    return (round(math.degrees(math.atan2(east, north)) % 360, 6),
+            round(math.degrees(math.asin(max(-1.0, min(1.0, up)))), 6))
+
+
 def _half_s(target: dict) -> float:
     return target["half_window_min"] * 60
 
 
 def always_on(target: dict) -> bool:
-    """A window that, with its lead, leaves no gap in the sidereal day."""
-    return 2 * _half_s(target) + TICK_S >= SIDEREAL_DAY_S
+    """A fixed pointing, or a window that, with its lead, leaves no gap in
+    the sidereal day."""
+    return is_fixed(target) or 2 * _half_s(target) + TICK_S >= SIDEREAL_DAY_S
 
 
 def window(target: dict, now: float) -> tuple[float, float]:
     """``(start, end)`` of the window of *target* that is open at *now*,
-    else of its next one."""
+    else of its next one.  A fixed pointing has none: ``(now, now)``."""
+    if is_fixed(target):
+        return now, now
     half = _half_s(target)
     transit = next_transit(target, now - half)
     return transit - half, transit + half
@@ -325,7 +367,8 @@ def rows(targets: list[dict], now: float, slots: dict[str, int] | None = None,
         start, end = window(t, now)
         on = t["enabled"] and is_open(t, now)
         out.append({
-            **t, "open": on, "always": always_on(t),
+            **t, "open": on, "always": always_on(t), "fixed": is_fixed(t),
+            "az_el": az_el(t) if is_fixed(t) else None,
             "slot": (slots or {}).get(t["name"]) if on else None,
             "transit": (start + end) / 2, "start": start, "end": end,
             "transit_fmt": fmt_hm((start + end) / 2),
@@ -348,7 +391,7 @@ def timeline(targets: list[dict], now: float, tz=None, num: int = NUM_BEAMS) -> 
 
     lanes, edges = [], []
     enabled = sorted((t for t in targets if t["enabled"]),
-                     key=lambda t: (window(t, t0)[0] + _half_s(t), t["name"]))
+                     key=lambda t: (sum(window(t, t0)) / 2, t["name"]))
     for t in enabled:
         bars = []
         for a, b in windows(t, t0, t1):

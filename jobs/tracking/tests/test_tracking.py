@@ -189,3 +189,50 @@ class TestMain:
     def test_the_example_config_loads(self):
         cfg = job.load_config("tracking.example.yaml")
         assert cfg == job.DEFAULTS
+
+
+def fixed(name="fence 0", ha=0.0, dec=22.0):
+    return {"name": name, "kind": "fixed", "ha_deg": ha, "dec_deg": dec, "enabled": True}
+
+
+class TestFixedPointings:
+    def test_block_has_the_azimuth_and_elevation(self):
+        block = job.beams_block({"F": {"slot": 1, "fixed": [180.0, 62.7]},
+                                 "A": {"slot": 0, "cirs": [10.0, 20.0]}})
+        rows = block["tracking_beams"]
+        assert rows[1] == {"id": 1, "az_deg": 180.0, "el_deg": 62.7, "active": True}
+        assert rows[0]["ra_cirs_deg"] == 10.0 and len(rows) == tracking.NUM_BEAMS
+
+    def test_not_sent_unless_the_config_says_so(self, state_dir, pushes):
+        tracking.write_targets(state_dir / tracking.TARGETS_NAME, [fixed()])
+        with pytest.raises(Degraded, match="fence 0"):
+            run_at(state_dir, NOW)
+        assert all("az_deg" not in r for r in pushes[0][2]["tracking_beams"])
+        assert not any(r["active"] for r in pushes[0][2]["tracking_beams"])
+
+    def test_on_all_the_time_without_the_writing(self, state_dir, pushes):
+        t = target()
+        tracking.write_targets(state_dir / tracking.TARGETS_NAME, [fixed(), t])
+        cfg = {**job.DEFAULTS, "fixed_pointings": True}
+        transit = tracking.next_transit(t, NOW)
+        rc, facts = job.run(cfg, state_dir, transit - 3600, to_cirs=fake_cirs)
+        assert rc == 0 and facts["beams"] == {"0": "fence 0"} and facts["writing"] is False
+        beams = next(v for _, e, v in pushes if e.endswith("bb_tracking_beams"))
+        az, el = tracking.az_el(fixed())
+        assert beams["tracking_beams"][0] == {"id": 0, "az_deg": az, "el_deg": el, "active": True}
+        assert not any(v == {"enabled": True} for _, _, v in pushes)
+        del pushes[:]
+
+        # a window opens beside it: the target takes the next beam and the writing goes on
+        rc, facts = job.run(cfg, state_dir, transit, to_cirs=fake_cirs)
+        assert facts["beams"] == {"0": "fence 0", "1": "Tau A"} and facts["writing"] is True
+        assert pushes[0][2] == {"enabled": True}
+        del pushes[:]
+
+        # and closes: the fixed pointing keeps its beam, the writing goes off
+        rc, facts = job.run(cfg, state_dir, transit + 3600, to_cirs=fake_cirs)
+        assert facts["beams"] == {"0": "fence 0"} and facts["writing"] is False
+        assert pushes[-1][2] == {"enabled": False}
+        del pushes[:]
+        job.run(cfg, state_dir, transit + 3660, to_cirs=fake_cirs)
+        assert pushes == []
