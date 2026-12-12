@@ -241,16 +241,24 @@ class TestFixedPointings:
         beams = next(v for _, e, v in pushes if e.endswith("bb_tracking_beams"))
         az, el = tracking.az_el(fixed())
         assert beams["tracking_beams"][0] == {"id": 0, "az_deg": az, "el_deg": el, "active": True}
-        outputs = next(v for _, e, v in pushes if e.endswith("bb_beam_outputs"))["beam_outputs"]
+        # their outputs are in the second list, and not written in the first
+        outputs = next(v for _, e, v in pushes if e.endswith("bb_fixed_outputs"))["beam_outputs"]
         assert outputs[0] == {"write": True, "num_times_per_output": 32, "truncation": 0.1}
         assert outputs[1] == {"write": False, "num_times_per_output": 32, "truncation": 0.1}
+        assert outputs[2] == job.NOT_WRITTEN
+        first = next(v for _, e, v in pushes if e.endswith("bb_beam_outputs"))["beam_outputs"]
+        assert first == [job.NOT_WRITTEN] * tracking.NUM_BEAMS
         del pushes[:]
 
         # a window opens beside them: the target takes the next beam, at its own cadence
         rc, facts = job.run(cfg, state_dir, transit, to_cirs=fake_cirs)
         assert facts["beams"] == {"0": "fence 0", "1": "fence 1", "2": "Tau A"}
         assert facts["written"] == ["0", "2"]
+        # the target's output is in the first list; the second does not change
+        assert [e for _, e, _ in pushes] == ["updatable_config/bb_tracking_beams",
+                                             "updatable_config/bb_beam_outputs"]
         assert pushes[-1][2]["beam_outputs"][2] == OUTPUT
+        assert pushes[-1][2]["beam_outputs"][0] == job.NOT_WRITTEN
         del pushes[:]
 
         # and closes: the fixed pointings keep their beams

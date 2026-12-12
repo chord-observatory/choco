@@ -42,14 +42,14 @@ table.targets form { display: inline; margin: 0; }
 </div>
 <p class="note">kotekan forms {{ num_beams }} tracking beams on the X-engines. Each target here gets one
     of them while its window around transit is open, and the receiver node writes a beam's four
-    polarization products (<code>bb_power</code>, with the pointings in <code>bb_pointing</code>) only
-    while the beam is on. Each beam has its own output: the cadence (kotekan's 1.31 ms time bins,
+    polarization products (<code>bb_power</code> files in <code>beams/tracking</code>, with the
+    pointings in <code>beams/pointing</code>) only while the beam is on. Each beam has its own output: the cadence (kotekan's 1.31 ms time bins,
     summed), a truncation of the values relative to their noise, and whether it is written at all.
     A target keeps its beam for the whole window; a window that opens takes the lowest free beam, so
     the beam of a target can differ from day to day. At most {{ num_beams }} windows may be open
     together: an edit that needs more is refused. A fixed pointing is a direction of the telescope
-    that the sky drifts through: it holds a beam all the time, and is written all the time unless
-    it is set to not written. The sizes on disk are estimates (truncation, then compression), to be
+    that the sky drifts through: it holds a beam all the time, and is written all the time (to
+    <code>beams/fixed</code>) unless it is set to not written. The sizes on disk are estimates (truncation, then compression), to be
     replaced by measured ones; what is sent to the receiver node is exact.</p>
 
 <div id="beams"

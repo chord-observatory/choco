@@ -7,4 +7,4 @@
 
 # The IncoherentBeamSearch stage's candidate_file (recv.j2), as this host
 # mounts it.
-candidate_file: /mnt/cs00/data/incoherent_beam_search/candidates.jsonl
+candidate_file: /mnt/cs00/data/beams/incoherent_search/candidates.jsonl

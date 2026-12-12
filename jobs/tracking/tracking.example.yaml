@@ -24,6 +24,10 @@ group: cx
 # them.
 beams_endpoint: updatable_config/bb_tracking_beams
 outputs_endpoint: updatable_config/bb_beam_outputs
+# The second list of outputs, for the beams with a fixed pointing: the
+# receiver node writes it to its own directory (beams/fixed, the first
+# to beams/tracking).  It is sent only with fixed_pointings on.
+fixed_outputs_endpoint: updatable_config/bb_fixed_outputs
 
 # Send the fixed pointings of the list (an azimuth and elevation in place
 # of a position on the sky).  kotekan takes them from the build that has

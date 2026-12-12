@@ -1764,7 +1764,8 @@ _JOBS: dict[str, dict] = {
         "label": "Tracking beams", "unit": "choco-tracking.service",
         "state": STATE_NAME, "run": RUN_NAME, "mtime_label": "last change",
         "page": "/beams",
-        "pushes": ("updatable_config/bb_tracking_beams", "updatable_config/bb_beam_outputs"),
+        "pushes": ("updatable_config/bb_tracking_beams", "updatable_config/bb_beam_outputs",
+                   "updatable_config/bb_fixed_outputs"),
     },
     # eventmap redraws its map twice a day and rewrites its state file
     # with it, so the mtime is "last map"; a state older than a day

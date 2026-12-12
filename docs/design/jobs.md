@@ -388,7 +388,11 @@ the updatable block ``updatable_config/bb_tracking_beams``, a beam with
 ``active: false`` has zero phases and so zero power, and, since 12-11,
 ``sumBBBeamPower`` sends recv1 each beam on its own with the output the
 block ``updatable_config/bb_beam_outputs`` gives it, in place of a
-``bufferSwitch`` on ``bb_write_enabled`` for all beams) record a target
+``bufferSwitch`` on ``bb_write_enabled`` for all beams; since 12-12 a
+second ``sumBBBeamPower`` with the block ``updatable_config/bb_fixed_outputs``
+sends the beams with a fixed pointing to a second port, so that recv1
+writes them to ``beams/fixed`` and the windows to ``beams/tracking`` and
+the two can be kept for different times) record a target
 only around its transit: 16 beams written all day are 15.7 TB, a 20 minute
 window per target about 220 GB.  The decisions, the user's on 12-01:
 
