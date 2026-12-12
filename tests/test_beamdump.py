@@ -1,0 +1,90 @@
+"""choco.beamdump: a triggered dump of kotekan's baseband beams (jobs only)."""
+import pytest
+
+np = pytest.importorskip("numpy")
+
+from choco import beamdump  # noqa: E402
+
+S = beamdump.SAMPLES
+SEQ0 = 1_000_000
+
+
+def sample(seq, beam, pol, c):
+    return ((3 * seq + 7 * beam + 13 * pol + 5 * c) % 200 - 100).astype(np.int8)
+
+
+def frame(seq, valid_to, beam, freq_id=2048, event_id=7, num_elements=4, start=SEQ0,
+          end=SEQ0 + 3 * S):
+    """One frame as BasebandWriter appends it: the metadata, then int8
+    [P][T][C] with 0 past valid_to."""
+    h = np.zeros(1, beamdump.HDR)
+    h["event_id"], h["freq_id"] = event_id, freq_id
+    h["event_start_fpga"], h["event_end_fpga"] = start, end
+    h["time0_fpga"], h["time0_ctime"] = SEQ0, 1.8e9
+    h["frame_fpga_seq"], h["valid_to"] = seq, valid_to
+    h["num_elements"], h["beam_plus_one"] = num_elements, beam + 1
+    data = np.zeros((2, S, 2), np.int8)
+    t = seq + np.arange(valid_to)
+    for pol in range(2):
+        for c in range(2):
+            data[pol, :valid_to, c] = sample(t, beam, pol, c)
+    return h.tobytes() + data.tobytes()
+
+
+def test_read_file_puts_the_beams_on_one_sample_axis(tmp_path):
+    """The beams' frames are interleaved; a beam that lost its middle
+    frame to the ring has the samples marked not valid."""
+    path = tmp_path / "baseband_7_2048.data"
+    path.write_bytes(
+        frame(SEQ0 + 10, S - 10, 0) + frame(SEQ0 + 10, S - 10, 2)
+        + frame(SEQ0 + S, S, 0)                                 # beam 2 has no second frame
+        + frame(SEQ0 + 2 * S, 100, 2) + frame(SEQ0 + 2 * S, 100, 0))
+    dump = beamdump.read_file(path)
+    assert (dump["freq_id"], dump["event_id"], dump["beams"]) == (2048, 7, [0, 2])
+    assert dump["freq_mhz"] == 400.0
+    assert dump["seq0"] == SEQ0 + 10
+    assert dump["t0_unix"] == pytest.approx(1.8e9 + 10 * beamdump.SEQ_S)
+    nt = 2 * S + 100 - 10
+    assert dump["voltage"].shape == (2, 2, nt) and dump["valid"].shape == (2, nt)
+    assert dump["valid"][0].all()
+    gap = slice(S - 10, 2 * S - 10)
+    assert not dump["valid"][1, gap].any() and dump["valid"][1].sum() == nt - S
+    assert not dump["voltage"][1, :, gap].any()
+    t = SEQ0 + 10 + np.arange(nt)
+    for row, beam in enumerate(dump["beams"]):
+        ok = dump["valid"][row]
+        for pol in range(2):
+            want = sample(t, beam, pol, 0) + 1j * sample(t, beam, pol, 1)
+            assert np.array_equal(dump["voltage"][row, pol, ok], want[ok])
+
+    summary = beamdump.summarize(dump)
+    assert summary[0]["complete"] == pytest.approx(nt / (3 * S))
+    assert summary[2]["complete"] == pytest.approx((nt - S) / (3 * S))
+    assert summary[0]["clipped"] == 0.0 and summary[0]["rms"][0] > 0
+
+
+def test_read_file_refuses_what_is_not_a_beam_dump(tmp_path):
+    path = tmp_path / "baseband_7_2048.data"
+    path.write_bytes(b"\0" * 100)
+    with pytest.raises(ValueError, match="no whole frame"):
+        beamdump.read_file(path)
+    # A raw dump's frame: num_elements inputs, no beam.
+    path.write_bytes(frame(SEQ0, S, -1, num_elements=128))
+    with pytest.raises(ValueError, match="not a dump of beams"):
+        beamdump.read_file(path)
+    path.write_bytes(frame(SEQ0, S, 0) + frame(SEQ0 + S, S, 0, freq_id=2049))
+    with pytest.raises(ValueError, match="more than one freq_id"):
+        beamdump.read_file(path)
+
+
+def test_main_lists_a_dump(tmp_path, capsys):
+    d = tmp_path / "baseband_raw_7"
+    d.mkdir()
+    (d / "baseband_7_2048.data").write_bytes(frame(SEQ0, S, 1) + frame(SEQ0 + S, S, 1))
+    (d / "baseband_7_2049.data").write_bytes(b"\0" * 10)
+    (d / "notes.txt").write_text("not a dump file")
+    assert beamdump.main([str(d)]) == 2                 # one file cannot be read
+    out = capsys.readouterr().out
+    assert "2 files" in out and "freq_id 2048 (400.00 MHz)" in out
+    assert "beam  1:  66.7 % there" in out and "no whole frame" in out
+    assert beamdump.main([str(tmp_path / "baseband_raw_7" / "..")]) == 2    # no dump files

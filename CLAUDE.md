@@ -79,6 +79,7 @@ choco/
 ├── observatory.py  # the site and the bright sources, once (stdlib; jobs only)
 ├── healpix.py      # 408 MHz HEALPix map: FITS reader + RING lookup (numpy; jobs only, never the web)
 ├── n2file.py       # kotekan N² file axes: element labels, freq, prod (h5py; jobs only, never the web)
+├── beamdump.py     # a triggered dump of kotekan's baseband beams read back: every beam of a frequency's file on one sample axis; `python -m choco.beamdump <dir>` lists a dump (numpy; jobs only, never the web)
 ├── jobclient.py    # loopback JSON client, state dirs, atomic writes, run plumbing (stdlib; jobs + CLI)
 ├── trigger.py      # baseband dump triggers relayed by the site proxy: the gate, the strict request check, the record (no Flask)
 ├── auth.py         # login sessions (signed cookie + in-memory users), proxy sign-in and roles, trusted hosts, localhost bypass decorator
@@ -368,7 +369,7 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
 
 **Process hygiene**
 - The web process never imports numpy, h5py, astropy or matplotlib (nor
-  `choco.n2file` / `choco.healpix`; `tests/test_n2file.py` checks).  HDF5 is
+  `choco.n2file` / `choco.healpix` / `choco.beamdump`; `tests/test_n2file.py` checks).  HDF5 is
   read by `choco.h5read` as a subprocess; the scientific stack lives in the
   `[jobs]` extra.
 - Blocking filesystem work on NFS (`datafiles.py`, `waterfalls.py`) runs in

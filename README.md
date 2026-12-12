@@ -675,6 +675,7 @@ choco/
 ├── observatory.py  # the site and the bright sources, once (stdlib; jobs only)
 ├── healpix.py      # 408 MHz HEALPix map: FITS reader + RING lookup (numpy; jobs only, never the web)
 ├── n2file.py       # kotekan N² file axes: element labels, freq, prod (h5py; jobs only, never the web)
+├── beamdump.py     # a triggered dump of kotekan's baseband beams read back: every beam of a frequency's file on one sample axis; `python -m choco.beamdump <dir>` lists a dump (numpy; jobs only, never the web)
 ├── jobclient.py    # loopback JSON client, state dirs, atomic writes, run plumbing (stdlib; jobs + CLI)
 ├── trigger.py      # baseband dump triggers relayed by the site proxy: the gate, the strict request check, the record (no Flask)
 ├── auth.py         # login sessions (signed cookie + in-memory users), proxy sign-in and roles, trusted hosts, localhost bypass decorator

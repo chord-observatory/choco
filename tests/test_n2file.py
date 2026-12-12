@@ -59,7 +59,7 @@ def test_the_web_process_imports_no_scientific_stack():
         [sys.executable, "-c",
          "import sys, choco.app, choco.web; "
          "print(sorted(m for m in ('numpy', 'h5py', 'astropy', 'matplotlib', "
-         "'choco.n2file', 'choco.healpix') if m in sys.modules))"],
+         "'choco.n2file', 'choco.healpix', 'choco.beamdump') if m in sys.modules))"],
         capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "[]"
 
