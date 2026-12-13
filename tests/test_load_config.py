@@ -36,6 +36,8 @@ class TestRetiredKeys:
         ("bffs:\n  state_file: /var/lib/choco/bffs/state.json\n", "state_dir"),
         ("bffs:\n  run_file: /var/lib/choco/bffs/run.json\n", "state_dir"),
         ("bffs:\n  manual_file: /x/manual.yaml\n", "state_dir"),
+        # 2026-12: the trigger relay's fixed hold-off gave way to a data budget
+        ("baseband_trigger:\n  min_interval_s: 600\n", "max_backlog_gb"),
         # 2026-12: the eigencal job is retired, block and all
         ("eigencal:\n  service_unit: choco-eigencal.service\n", "eigencal job is retired"),
         ("waterfall:\n  state_file: /x/state.json\n", "state_dir"),

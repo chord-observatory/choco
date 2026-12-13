@@ -7,6 +7,8 @@ request from strictly parsed values, and sends it to the running nodes.
 
 import copy
 import json
+import math
+import time
 
 import pytest
 import responses
@@ -27,6 +29,10 @@ HEADERS = {trigger.SECRET_HEADER: SECRET, trigger.SENDER_HEADER: "chime"}
 FROM_PROXY = {"environ_base": {"REMOTE_ADDR": PROXY}}
 
 
+def _claim(log, event_id, now, size=0, raw=False, dm=0.0, cfg=CFG):
+    return log.claim(event_id, now, cfg, size, raw, dm)[0]
+
+
 def _parse(body=None, sender="chime", **changes):
     data = body if body is not None else json.dumps({**BODY, **changes}).encode()
     return trigger.parse_request(data, CFG, sender, NOW)
@@ -43,7 +49,10 @@ class TestParseConfig:
         ({"senders": []}, "senders"),
         ({"senders": ["Bad Name"]}, "senders"),
         ({"max_duration_s": 0}, "max_duration_s"),
-        ({"min_interval_s": -1}, "min_interval_s"),
+        ({"min_interval_s": 600}, "min_interval_s"),
+        ({"write_mb_s": 0}, "write_mb_s"),
+        ({"sweep_s_per_dm": -1}, "sweep_s_per_dm"),
+        ({"channels": 7424.0}, "channels"),
         ({"typo": 1}, "unknown key"),
     ])
     def test_a_bad_block_is_refused(self, change, word):
@@ -126,18 +135,46 @@ class TestParseRequest:
             _parse(sender="../etc")
         assert e.value.reason == "unknown_sender"
 
+    def test_a_dump_larger_than_choco_ever_forwards_is_refused(self):
+        _parse(duration_nano=10 ** 10, beamformed=True)          # every beam, 1.5 s: 144 GB
+        cfg = trigger.parse_config({**BLOCK, "max_backlog_gb": 100})
+        with pytest.raises(trigger.Refused, match="144 GB") as e:
+            trigger.parse_request(json.dumps({**BODY, "duration_nano": 10 ** 10,
+                                              "beamformed": True}).encode(), cfg, "chime", NOW)
+        assert e.value.reason == "out_of_range"
+        cfg = trigger.parse_config({**BLOCK, "max_gb_per_day": 10})
+        with pytest.raises(trigger.Refused) as e:
+            trigger.parse_request(json.dumps(BODY).encode(), cfg, "chime", NOW)
+        assert e.value.reason == "out_of_range"
+
+
+class TestDumpBytes:
+    def test_the_measured_beam_dump(self):
+        """2026-12-13: two beams, 0.5 s, 13 frames of every frequency, 6.34 GB."""
+        req = {"duration_nano": 500_000_000, "beamformed": True, "beams": [0, 1]}
+        assert trigger.dump_bytes(CFG, req) == 7424 * 2 * 13 * 32768
+
+    def test_the_longest_dumps(self):
+        long = {"duration_nano": 10 ** 10}
+        assert trigger.dump_bytes(CFG, long) == 7424 * 73 * 4096 * 128
+        assert trigger.dump_bytes(CFG, {**long, "beamformed": True}) == 274688 * 16 * 32768
+
+    def test_a_beam_the_nodes_lack_is_not_counted(self):
+        req = {"duration_nano": 1000, "beamformed": True, "beams": list(range(20))}
+        assert trigger.dump_bytes(CFG, req) == 7424 * 16 * 2 * 32768
+
 
 class TestTriggerLog:
     def test_a_forwarded_event_is_remembered_across_a_restart(self, tmp_path):
         log = trigger.TriggerLog(tmp_path / "t" / "log.jsonl")
-        assert log.claim(7, NOW, 0) is None and log.claim(7, NOW, 0) == "duplicate"
+        assert _claim(log, 7, NOW) is None and _claim(log, 7, NOW) == "duplicate"
         log.record("forwarded", sender="chime", event_id=7)
         log.record("malformed", sender="chime")
         assert log.counts == {**dict.fromkeys(trigger.RESULTS, 0),
                               "forwarded": 1, "malformed": 1}
         again = trigger.TriggerLog(tmp_path / "t" / "log.jsonl")
         # whoever sends it: kotekan's receiver names the files by the id alone
-        assert again.claim(7, NOW, 0) == "duplicate" and again.claim(8, NOW, 0) is None
+        assert _claim(again, 7, NOW) == "duplicate" and _claim(again, 8, NOW) is None
 
     def test_forwards_are_summarized_across_a_restart(self, tmp_path):
         path = tmp_path / "log.jsonl"
@@ -183,23 +220,51 @@ class TestTriggerLog:
             assert got[1]["event_id"] is None and got[1]["asked"] is None
             assert again.forwards[10106] is fwd
 
-    def test_a_trigger_while_the_nodes_are_busy_is_refused(self, tmp_path):
+    def test_beam_dumps_fill_the_backlog_and_it_drains(self, tmp_path):
         log = trigger.TriggerLog(tmp_path / "log.jsonl")
-        assert log.claim(1, NOW, 600) is None
-        assert log.claim(2, NOW + 599, 600) == "too_soon"
-        assert log.claim(2, NOW + 600, 600) is None
+        gb = 10 ** 9
+        assert _claim(log, 1, NOW, 100 * gb) is None
+        reason, fields = log.claim(2, NOW, CFG, 50 * gb, False, 0.0)
+        assert reason == "too_soon" and fields["retry_after_s"] == pytest.approx(5 * gb / 300e6)
+        assert _claim(log, 2, NOW + 17, 50 * gb) is None        # 5.1 GB written by then
+        assert _claim(log, 3, NOW + 17, 1 * gb) == "too_soon"
 
-    def test_the_hold_off_survives_a_restart(self, tmp_path):
+    def test_a_dump_of_the_inputs_waits_for_the_last_one_and_the_backlog(self, tmp_path):
         log = trigger.TriggerLog(tmp_path / "log.jsonl")
-        log.record("forwarded", sender="chime", event_id=1, busy_until=NOW + 600)
-        again = trigger.TriggerLog(tmp_path / "log.jsonl")
-        assert again.claim(2, NOW + 599, 0) == "too_soon"
-        assert again.claim(2, NOW + 600, 0) is None
+        gb = 10 ** 9
+        assert _claim(log, 1, NOW, 30 * gb) is None              # beams
+        reason, fields = log.claim(2, NOW, CFG, 60 * gb, True, 100.0)
+        assert reason is None and fields["bytes"] == 60 * gb
+        # read out for 15.8 s, then written behind the beams: 90 GB at 300 MB/s
+        assert fields["busy_until"] == pytest.approx(NOW + 15.8 + 300)
+        assert _claim(log, 3, NOW + 315, 1 * gb, raw=True) == "too_soon"
+        assert _claim(log, 3, NOW + 316, 1 * gb, raw=True) is None
 
-    def test_the_hold_off_grows_with_the_dm(self):
-        assert trigger.busy_s(CFG, 0.0) == 600.0
-        assert trigger.busy_s(CFG, 1000.0) == pytest.approx(758.0)
-        assert trigger.busy_s(trigger.parse_config({**BLOCK, "min_interval_s": 0}), 1000.0) == 0.0
+    def test_a_dump_of_the_inputs_is_not_held_to_the_beam_backlog(self, tmp_path):
+        log = trigger.TriggerLog(tmp_path / "log.jsonl")
+        assert _claim(log, 1, NOW, 284 * 10 ** 9, raw=True) is None
+        assert _claim(log, 2, NOW, 10 ** 9) == "too_soon"        # but beams wait behind it
+
+    def test_the_daily_limit(self, tmp_path):
+        log = trigger.TriggerLog(tmp_path / "log.jsonl")
+        cfg = trigger.parse_config({**BLOCK, "max_gb_per_day": 2, "write_mb_s": 1e6})
+        gb = 10 ** 9
+        assert _claim(log, 1, NOW, gb, cfg=cfg) is None
+        assert _claim(log, 2, NOW + 100, gb, cfg=cfg) is None
+        reason, fields = log.claim(3, NOW + 200, cfg, gb, False, 0.0)
+        assert reason == "daily_limit" and fields["retry_after_s"] == pytest.approx(86200)
+        assert _claim(log, 3, NOW + 86400, gb, cfg=cfg) is None
+
+    def test_the_budget_survives_a_restart(self, tmp_path):
+        path = tmp_path / "log.jsonl"
+        log = trigger.TriggerLog(path)
+        now = time.time()
+        reason, fields = log.claim(1, now, CFG, 100 * 10 ** 9, True, 0.0)
+        log.record("forwarded", sender="chime", event_id=1, **fields)
+        again = trigger.TriggerLog(path)
+        assert _claim(again, 2, now + 1, 50 * 10 ** 9) == "too_soon"
+        assert _claim(again, 2, now + 1, 10 ** 9, raw=True) == "too_soon"
+        assert _claim(again, 2, now + 400, 10 ** 9, raw=True) is None
 
 
 @pytest.fixture
@@ -295,13 +360,26 @@ class TestRoute:
         assert [r["result"] for r in _records(app)] == ["forwarded", "duplicate"]
 
     @responses.activate
-    def test_a_second_event_inside_the_hold_off_is_refused(self, app, client):
+    def test_a_second_dump_of_the_inputs_waits_for_the_first(self, app, client):
         _kotekan(app)
         assert _post(client).status_code == 202
-        assert _post(client, body={**BODY, "event_id": 123457}).status_code == 429
+        resp = _post(client, body={**BODY, "event_id": 123457})
+        size = 7424 * 6 * 4096 * 128                  # 0.1 s of every input: 23 GB
+        busy = 0.158 * BODY["dm"] + size / 300e6
+        assert resp.status_code == 429 and int(resp.headers["Retry-After"]) == math.ceil(busy)
         assert len(_sent()) == 2
         assert [r["result"] for r in _records(app)] == ["forwarded", "too_soon"]
-        assert _records(app)[0]["busy_until"] == pytest.approx(NOW + 600 + 0.158 * BODY["dm"])
+        rec = _records(app)[0]
+        assert (rec["bytes"], rec["backlog_bytes"]) == (size, size)
+        assert rec["busy_until"] == pytest.approx(NOW + busy)
+
+    @responses.activate
+    def test_a_dump_of_the_beams_goes_beside_it(self, app, client):
+        _kotekan(app)
+        assert _post(client).status_code == 202
+        beams = {**BODY, "event_id": 123457, "beamformed": True, "beams": [0, 1]}
+        assert _post(client, body=beams).status_code == 202
+        assert "busy_until" not in _records(app)[1]
 
     @responses.activate
     def test_a_bad_request_is_refused_and_recorded(self, app, client):
@@ -329,9 +407,12 @@ class TestRoute:
     @responses.activate
     def test_no_result_is_outside_the_counted_ones(self, app, client):
         _kotekan(app)
-        _post(client)                                              # forwarded
+        app.config["trigger_cfg"] = trigger.parse_config({**BLOCK, "max_gb_per_day": 25})
+        _post(client)                                              # forwarded, 23 GB
         _post(client)                                              # duplicate
         _post(client, body={**BODY, "event_id": 123457})           # too_soon
+        _post(client, body={**BODY, "event_id": 123458, "duration_nano": 500_000_000,
+                            "beamformed": True, "beams": [0, 1]})  # daily_limit, 6.3 GB
         _post(client, body={**BODY, "file_path": "../../etc"})     # malformed
         _post(client, body={**BODY, "dm": 1e9})                    # out_of_range
         _post(client, body={**BODY, "start_unix_seconds": 1})      # outside_window

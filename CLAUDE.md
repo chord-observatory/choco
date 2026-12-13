@@ -285,9 +285,11 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   and that is not in maintenance: `/baseband` is fatal to an idle
   kotekan.  The reply carries counts, never node names.  An `event_id`
   is forwarded once, whoever sends it (kotekan's receiver names the
-  files by the id alone and appends), and not while the nodes are busy
-  with the last forward (`trigger.busy_s`: they read out one event at a
-  time and hold 1.3 dumps).
+  files by the id alone and appends), and only inside one data budget
+  for both kinds of dump (`TriggerLog.claim`, sized by
+  `trigger.dump_bytes`): the backlog not yet written within the beam
+  buffers, a dump of the inputs one at a time (a node holds 1.3), and a
+  daily volume.  The budget is read back from the `forwarded` records.
 - `/update/*`, `/oneshot/*` and `/api/*` (including the config library's
   `/api/configs`) bypass login for loopback callers
   (`localhost_or_login_required`); the jobs and the CLI use only these.  From

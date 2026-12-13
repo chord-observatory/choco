@@ -53,7 +53,7 @@ MAX_BEAMS = 64
 #: ``/metrics`` counts each from zero, so the first one after a start is
 #: an increase and not a new series (a rule on ``increase()`` sees it).
 RESULTS = ("forwarded", "malformed", "out_of_range", "unknown_sender",
-           "outside_window", "duplicate", "too_soon")
+           "outside_window", "duplicate", "too_soon", "daily_limit")
 
 DEFAULTS = {
     "peer": None,
@@ -65,10 +65,25 @@ DEFAULTS = {
     "max_dm_error": 500.0,
     "max_age_s": 120.0,         # how far in the past the start may be
     "max_ahead_s": 10.0,        # ... and in the future (clock error)
-    "min_interval_s": 600.0,    # hold-off after a forwarded trigger; 0 for none
-    "sweep_s_per_dm": 0.158,    # ... plus this per pc cm^-3 of its DM
+    "write_mb_s": 300.0,        # how fast the dumps of both kinds are written, together
+    "max_backlog_gb": 145.0,    # forwarded and not yet written, for a dump of the beams
+    "max_gb_per_day": 3000.0,   # forwarded in the last 24 h
+    "sweep_s_per_dm": 0.158,    # a dump of the inputs is read out for this per pc cm^-3
     "node_timeout_s": 2.0,
+    # kotekan's dump geometry (config/chord/telescope.j2 and pathfinder.j2)
+    "channels": 7424,
+    "beams": 16,
+    "beam_frame_samples": 8192,
+    "raw_frame_samples": 4096,
+    "raw_bytes_per_sample": 128,
+    "max_dump_samples": 292969,
 }
+
+#: Samples a second of one frequency channel (5.12 us each).
+SAMPLE_RATE_HZ = 195312.5
+#: Bytes of a sample of one beam: two polarizations, int8 real and imaginary.
+BEAM_BYTES_PER_SAMPLE = 4
+DAY_S = 86400.0
 
 _MIN_SECRET_LEN = 32
 _NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
@@ -117,35 +132,47 @@ def parse_config(raw, proxy_secret: str | None = None) -> dict | None:
                              f"(lower case, digits, - and _), got {names!r}")
     out = {"peer": peer, "secret": secret,
            "senders": frozenset(cfg["senders"]), "groups": frozenset(cfg["groups"])}
-    for key in ("max_duration_s", "max_dm", "max_dm_error", "max_age_s",
-                "max_ahead_s", "node_timeout_s"):
+    for key in ("max_duration_s", "max_dm", "max_dm_error", "max_age_s", "max_ahead_s",
+                "node_timeout_s", "write_mb_s", "max_backlog_gb", "max_gb_per_day"):
         value = cfg[key]
         if isinstance(value, bool) or not isinstance(value, (int, float)) \
                 or not math.isfinite(value) or value <= 0:
             raise ValueError(f"baseband_trigger.{key} must be a positive number, got {value!r}")
         out[key] = float(value)
-    for key in ("min_interval_s", "sweep_s_per_dm"):
+    value = cfg["sweep_s_per_dm"]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value) or value < 0:
+        raise ValueError(f"baseband_trigger.sweep_s_per_dm must be 0 or a positive number, "
+                         f"got {value!r}")
+    out["sweep_s_per_dm"] = float(value)
+    for key in ("channels", "beams", "beam_frame_samples", "raw_frame_samples",
+                "raw_bytes_per_sample", "max_dump_samples"):
         value = cfg[key]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) \
-                or not math.isfinite(value) or value < 0:
-            raise ValueError(f"baseband_trigger.{key} must be 0 or a positive number, "
-                             f"got {value!r}")
-        out[key] = float(value)
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"baseband_trigger.{key} must be a positive integer, got {value!r}")
+        out[key] = value
     return out
 
 
-def busy_s(cfg: dict, dm: float) -> float:
-    """How long the nodes are busy with a forwarded trigger of *dm*.
+def dump_bytes(cfg: dict, req: dict) -> int:
+    """The bytes the nodes send for *req*, every node together.
 
-    A node reads an event out one frequency at a time as the signal
-    arrives, so until the bottom of its band has arrived
-    (``sweep_s_per_dm`` after the 400 MHz reference, per unit of DM),
-    and then sends the dump, which is what ``min_interval_s`` covers.
-    Zero when ``min_interval_s`` is: no hold-off.
+    Each frequency's span is cut to ``max_dump_samples``, as kotekan
+    cuts it, and sent in whole frames, padded: a span of n samples
+    touches at most n / frame + 1 of them.  The span's growth with the
+    DM error is not counted.
     """
-    if not cfg["min_interval_s"]:
-        return 0.0
-    return cfg["min_interval_s"] + cfg["sweep_s_per_dm"] * dm
+    samples = min(math.ceil(req["duration_nano"] * 1e-9 * SAMPLE_RATE_HZ),
+                  cfg["max_dump_samples"])
+    if req.get("beamformed"):
+        frame = cfg["beam_frame_samples"]
+        beams = min(len(req["beams"]), cfg["beams"]) if "beams" in req else cfg["beams"]
+        per_sample = BEAM_BYTES_PER_SAMPLE * beams
+    else:
+        frame = cfg["raw_frame_samples"]
+        per_sample = cfg["raw_bytes_per_sample"]
+    frames = -(-samples // frame) + 1
+    return cfg["channels"] * frames * frame * per_sample
 
 
 def authorized(cfg: dict, remote_addr: str | None, supplied: str | None) -> bool:
@@ -202,7 +229,9 @@ def parse_request(data: bytes, cfg: dict, sender: str, now: float) -> dict:
     with it ``beams`` (distinct beam numbers, at most ``MAX_BEAMS``); the start inside the window around *now* (kotekan
     reads a negative start as "now", which a relayed trigger never
     means).  ``file_path`` becomes ``<sender>/YYYY/MM/DD/event_<id>``
-    from the start time.
+    from the start time.  A dump larger than choco would ever forward
+    (:func:`dump_bytes` past ``max_gb_per_day``, or for the beams
+    ``max_backlog_gb``) is ``out_of_range``.
     """
     if sender not in cfg["senders"]:
         raise Refused("unknown_sender", "unknown sender")
@@ -254,6 +283,11 @@ def parse_request(data: bytes, cfg: dict, sender: str, now: float) -> dict:
         req["beamformed"] = True
     if beams is not None:
         req["beams"] = sorted(beams)
+    size_gb = dump_bytes(cfg, req) / 1e9
+    limit_gb = min(cfg["max_gb_per_day"], cfg["max_backlog_gb"] if beamformed else math.inf)
+    if size_gb > limit_gb:
+        raise Refused("out_of_range", f"the dump is {size_gb:.0f} GB, more than the "
+                                      f"{limit_gb:g} GB choco forwards at one time")
     return req
 
 
@@ -261,8 +295,8 @@ class TriggerLog:
     """The record of every trigger: one JSON object per line, appended.
 
     It is also the memory of which ``event_id`` were forwarded and of
-    how long the nodes are busy with the last one, read back at start so
-    a restart does not let a repeat through, and the counts ``/metrics``
+    the data budget (:meth:`claim`), read back at start so a restart
+    does not let a repeat or a burst through, and the counts ``/metrics``
     shows (since this process started, one for each of ``RESULTS``).
     The ``event_id`` alone, whoever sent it: kotekan's receiver
     names an event's files by it and appends to a file that exists.
@@ -278,7 +312,10 @@ class TriggerLog:
         self._forwarded: set[int] = set()
         self.recent: deque[dict] = deque(maxlen=RECENT_RECORDS)
         self.forwards: dict[int, dict] = {}
-        self._busy_until = -math.inf
+        self._busy_until = -math.inf        # of the last dump of the inputs
+        self._backlog = 0.0                 # bytes not yet written ...
+        self._backlog_at = -math.inf        # ... at this time
+        self._sent: deque[tuple[float, int]] = deque()   # (unix, bytes) of each forward
         self._lock = threading.Lock()
         try:
             with open(self.path) as f:
@@ -292,29 +329,68 @@ class TriggerLog:
                     self._remember(rec)
                     if rec.get("result") == "forwarded":
                         self._forwarded.add(rec.get("event_id"))
-                        busy_until = rec.get("busy_until")
-                        if isinstance(busy_until, (int, float)):
-                            self._busy_until = max(self._busy_until, busy_until)
+                        self._restore_budget(rec)
         except OSError:
             pass
 
-    def claim(self, event_id: int, now: float, busy: float) -> str | None:
-        """Mark *event_id* as forwarded at *now*, or say why not:
-        ``duplicate`` when it already was, ``too_soon`` while the nodes
-        are busy with the last forwarded trigger (they read out one event
-        at a time and have no room for a second dump).  The nodes are
-        then busy for *busy* seconds (:func:`busy_s`); the caller puts
-        ``busy_until`` in the ``forwarded`` record.
-        Claimed before the nodes are asked, so a trigger that arrives
-        while the first is still going out is refused too."""
+    def _restore_budget(self, rec: dict) -> None:
+        busy_until = rec.get("busy_until")
+        if isinstance(busy_until, (int, float)):
+            self._busy_until = max(self._busy_until, busy_until)
+        unix = summarize(rec)["unix"]
+        size, backlog = rec.get("bytes"), rec.get("backlog_bytes")
+        if unix is None or not isinstance(size, int) or not isinstance(backlog, (int, float)):
+            return
+        self._sent.append((unix, size))
+        if unix >= self._backlog_at:
+            self._backlog, self._backlog_at = float(backlog), unix
+
+    def claim(self, event_id: int, now: float, cfg: dict, size: int, raw: bool,
+              dm: float) -> tuple[str | None, dict]:
+        """Mark *event_id*, a dump of *size* bytes, as forwarded at *now*,
+        or say why not and in how many seconds to try again.
+
+        - ``duplicate``: it already was.
+        - ``too_soon``: a dump of the inputs while the last one is still
+          read out (``sweep_s_per_dm`` per unit of its DM) or still
+          written: a node reads out one at a time and holds 1.3 of them.
+          A dump of the beams that would take the backlog of dumps not
+          yet written past ``max_backlog_gb``, the nodes' buffers.  The
+          backlog drains at ``write_mb_s``, which both kinds share.
+        - ``daily_limit``: more than ``max_gb_per_day`` in the last 24 h.
+
+        On success the second value holds the fields for the
+        ``forwarded`` record, from which a restart reads the budget back;
+        on refusal, ``retry_after_s``.  Claimed before the nodes are
+        asked, so a trigger that arrives while the first is still going
+        out is refused too.
+        """
+        rate = cfg["write_mb_s"] * 1e6
         with self._lock:
             if event_id in self._forwarded:
-                return "duplicate"
-            if now < self._busy_until:
-                return "too_soon"
+                return "duplicate", {}
+            backlog = max(0.0, self._backlog - rate * max(0.0, now - self._backlog_at))
+            if raw and now < self._busy_until:
+                return "too_soon", {"retry_after_s": self._busy_until - now}
+            excess = backlog + size - cfg["max_backlog_gb"] * 1e9
+            if not raw and excess > 0:
+                return "too_soon", {"retry_after_s": excess / rate}
+            while self._sent and self._sent[0][0] <= now - DAY_S:
+                self._sent.popleft()
+            excess = sum(s for _, s in self._sent) + size - cfg["max_gb_per_day"] * 1e9
+            if excess > 0:
+                for unix, sent in self._sent:
+                    excess -= sent
+                    if excess <= 0:
+                        return "daily_limit", {"retry_after_s": unix + DAY_S - now}
             self._forwarded.add(event_id)
-            self._busy_until = now + busy
-            return None
+            self._backlog, self._backlog_at = backlog + size, now
+            self._sent.append((now, size))
+            fields = {"bytes": size, "backlog_bytes": round(self._backlog)}
+            if raw:
+                self._busy_until = now + cfg["sweep_s_per_dm"] * dm + self._backlog / rate
+                fields["busy_until"] = round(self._busy_until, 3)
+            return None, fields
 
     def _remember(self, rec: dict) -> None:
         summary = summarize(rec)

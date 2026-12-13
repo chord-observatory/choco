@@ -276,8 +276,19 @@ vis_files:
 #   max_dm_error: 500
 #   max_age_s: 120                  # the start may lie this far in the past
 #   max_ahead_s: 10                 # ... and this far ahead (clock error)
-#   min_interval_s: 600             # a trigger this soon after a forwarded one is refused (429):
-#                                   # the nodes are still sending that dump; 0 for no hold-off
-#   sweep_s_per_dm: 0.158           # ... plus this per pc cm^-3 of that trigger's DM: the time
-#                                   # from the 400 MHz reference to the bottom of the band (150 MHz)
+#   write_mb_s: 300                 # how fast the dumps are written to disk, both kinds together
+#   max_backlog_gb: 145             # a dump of the beams that would leave more than this
+#                                   # forwarded and not yet written is refused (429): the
+#                                   # nodes' beam dump buffers
+#   max_gb_per_day: 3000            # ... and one past this in the last 24 h (429)
+#   sweep_s_per_dm: 0.158           # a dump of the inputs is refused (429) while the last one
+#                                   # is read out, for this per pc cm^-3 of its DM (400 MHz to
+#                                   # 150 MHz), and written
 #   node_timeout_s: 2               # one attempt per node; a late trigger is useless
+#   # kotekan's dump geometry, to size a request (config/chord/telescope.j2, pathfinder.j2):
+#   channels: 7424
+#   beams: 16                       # a dump of the beams without `beams` has all of them
+#   beam_frame_samples: 8192        # bb_dump_samples_per_frame
+#   raw_frame_samples: 4096         # baseband_samples_per_frame
+#   raw_bytes_per_sample: 128       # every input, int4 real and imaginary
+#   max_dump_samples: 292969        # a longer span is cut to this

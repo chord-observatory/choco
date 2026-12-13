@@ -348,7 +348,7 @@ Read-only status endpoints:
 - `GET /api/files` — the `/files` scan as JSON (`?refresh=1` bypasses the cache): per root, each directory's count, size, span and `h5`, every counted file's `[bytes, mtime]` by name; the merged baseband dumps under `baseband`, the triggered dumps under `baseband_raw` and those of the beams under `baseband_beams`, the calibrated nights' gain files under `calibration`
 - `GET /api/transits` — the transit forecast as fetched (`forecast`, schema `chord-gnss-transit-windows/0`), what choco reads from it now (`summary`: whether the sky is quiet, the next transit, the quiet windows of at least `gnss.min_quiet_s` still ahead, every pass with its times) and the monitor's health; for anything that times a gain measurement
 - `GET /metrics` — the same overall health in Prometheus exposition format (see below)
-- `POST /trigger/baseband` — a baseband dump trigger from an outside telescope, relayed by the site proxy. The body is kotekan's `/baseband` request, with `beamformed` and `beams` if the sender wants a dump of the formed beams. choco checks it against the limits in `baseband_trigger`, sets `file_path`, and sends it to the running nodes. An `event_id` is sent one time only (a repeat gets 409). A trigger that comes while the nodes are busy with the last one that was sent gets 429. The nodes are busy for `min_interval_s`, plus `sweep_s_per_dm` for each unit of that trigger's DM. Only the proxy can call it (see `config.yaml.template`).
+- `POST /trigger/baseband` — a baseband dump trigger from an outside telescope, relayed by the site proxy. The body is kotekan's `/baseband` request, with `beamformed` and `beams` if the sender wants a dump of the formed beams. choco checks it against the limits in `baseband_trigger`, sets `file_path`, and sends it to the running nodes. An `event_id` is sent one time only (a repeat gets 409). choco limits the data it sends for: it sizes each dump from kotekan's frame geometry, and takes the dumps to be written at `write_mb_s`, both kinds together. A trigger gets 429, with `Retry-After`, if it is a dump of the beams that would leave more than `max_backlog_gb` not yet written, a dump of the inputs while the last one is still read out (`sweep_s_per_dm` for each unit of its DM) or written, or past `max_gb_per_day` in the last 24 h. Only the proxy can call it (see `config.yaml.template`).
 
 One-off configs go the same way: `POST /oneshot/<group>` or `POST /oneshot/<group>/<node>` with `{"config_content": "..."}` starts the supplied config on nodes that are in maintenance and idle, recording nothing (200 with `started`/`skipped` per node, 409 if nothing started, 400 if the text does not render).
 
@@ -410,7 +410,8 @@ and provisions the **CHOCO** Grafana dashboard and the `Choco*` alerts from it.
   `choco_workers{phase}`, `choco_workers_failing` — the cluster as the sync loop sees it
 - `choco_baseband_triggers_total{result}` — the baseband dump triggers received since
   choco started: `forwarded`, or the reason choco refused one (`malformed`,
-  `out_of_range`, `unknown_sender`, `outside_window`, `duplicate`, `too_soon`). Every
+  `out_of_range`, `unknown_sender`, `outside_window`, `duplicate`, `too_soon`,
+  `daily_limit`). Every
   result counts from zero; the metric is there only when `baseband_trigger` is configured
 - `choco_job_running{job}`, `choco_job_state_timestamp_seconds{job}` (the state file's
   mtime), `choco_job_run_timestamp_seconds{job}` and `choco_job_run_seconds{job}` (from

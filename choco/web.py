@@ -3966,13 +3966,17 @@ def trigger_baseband():
         log.record(e.reason, sender=sender, error=str(e))
         return {"error": str(e)}, 400
     now = time.time()
-    busy = trigger.busy_s(cfg, req["dm"])
-    refusal = log.claim(req["event_id"], now, busy)
+    size = trigger.dump_bytes(cfg, req)
+    refusal, fields = log.claim(req["event_id"], now, cfg, size,
+                                raw=not req.get("beamformed"), dm=req["dm"])
     if refusal:
-        log.record(refusal, sender=sender, event_id=req["event_id"])
+        log.record(refusal, sender=sender, event_id=req["event_id"], bytes=size)
         if refusal == "duplicate":
             return {"error": "this event_id was already forwarded"}, 409
-        return {"error": "the nodes are busy with the dump of the last trigger"}, 429
+        retry = math.ceil(fields["retry_after_s"])
+        error = ("the nodes are busy with the dumps of earlier triggers"
+                 if refusal == "too_soon" else "the daily data limit is reached")
+        return {"error": error, "retry_after_s": retry}, 429, {"Retry-After": str(retry)}
 
     nodes = [n for n in _registry().nodes.values() if n.group in cfg["groups"]]
     replies: dict[str, dict | None] = {}
@@ -3985,7 +3989,7 @@ def trigger_baseband():
     logger.info(f"baseband trigger from {sender}: event {req['event_id']}, "
                 f"dm {req['dm']:g}, accepted by {len(accepted)} of {len(nodes)} nodes")
     log.record("forwarded", sender=sender, event_id=req["event_id"], request=req,
-               nodes=replies, busy_until=round(now + busy, 3))
+               nodes=replies, **fields)
     return {"event_id": req["event_id"], "file_path": req["file_path"],
             "nodes": len(nodes), "accepted": len(accepted)}, 202
 

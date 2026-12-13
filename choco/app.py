@@ -130,6 +130,10 @@ _RETIRED_KEYS = (
     (("mapmaker", "state_file"), _STATE_FIX),
     (("mapmaker", "image_file"), _STATE_FIX + "; the job writes mapmaker/sky.png and daily.png"),
     (("mapmaker", "maps_dir"), _STATE_FIX),
+    # 2026-12: the fixed hold-off after each trigger gave way to a data budget.
+    (("baseband_trigger", "min_interval_s"),
+     "remove it: the relay now limits the data it forwards (write_mb_s, max_backlog_gb, "
+     "max_gb_per_day)"),
 )
 
 

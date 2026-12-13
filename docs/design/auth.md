@@ -239,16 +239,37 @@ to a file that exists, so two senders with one id would write one mixed
 set of files.  If two senders ever share an id range, give each a range
 in the config; do not go back to the pair.
 
-A trigger that comes while the nodes are busy with the last forwarded
-one is refused, with a 429 (``trigger.busy_s``).  A node reads an event
-out one frequency at a time, as the signal arrives, so it is busy until
-the bottom of its band has arrived: ``sweep_s_per_dm`` (0.158 s at
-150 MHz) per unit of DM after the 400 MHz reference, 2.6 min at DM 1000.
-Then it sends the dump, about 35 GB, which leaves over its 1 GbE link in
-about 5 min: ``min_interval_s`` (600).  Its output buffer holds 1.3
-events.  A second trigger in that time would lose its low frequencies on
-every node, so it is refused whole.  ``busy_until`` is in the
-``forwarded`` record and read back from it, like the ids.  The DM is not
+choco forwards inside one data budget for both kinds of dump
+(``TriggerLog.claim``), and refuses the rest with a 429 and a
+``Retry-After``.  Until 2026-12 it was a fixed 600 s after every forward,
+which kept out any series of dumps, such as one of a pulsar's pulses.
+
+- The size of a dump is known from the request (``trigger.dump_bytes``):
+  every channel, each frequency's span cut to ``max_dump_samples`` and
+  sent in whole frames, padded.  A beam frame is 8192 samples, 42 ms:
+  even a short pulse costs about 245 MB a beam over the band.  A full
+  dump of the inputs (1.5 s) is 284 GB, of every beam 144 GB.
+- Both kinds go through ``baseband`` to cs00, which writes about
+  500 MB/s (measured 2026-12-13 with a dump of the beams, after kotekan
+  #2024).  The backlog of forwarded bytes drains at ``write_mb_s``
+  (300, room left for the N² files).
+- A dump of the beams is refused if it would take the backlog past
+  ``max_backlog_gb`` (145): the nodes' beam dump buffers hold 144 GB
+  together, the longest dump of every beam, and the frames wait there.
+- A dump of the inputs goes one at a time.  A node reads an event out
+  one frequency at a time, as the signal arrives, so it is busy until
+  the bottom of its band has arrived: ``sweep_s_per_dm`` (0.158 s at
+  150 MHz) per unit of DM after the 400 MHz reference, 2.6 min at DM
+  1000.  Then the dump is written, behind the backlog.  Its output
+  buffer holds 1.3 events: a second trigger in that time would lose
+  its low frequencies on every node, so it is refused whole.  It is not
+  held to ``max_backlog_gb``: its own buffer holds it.
+- ``max_gb_per_day`` (3000, about a tenth of cs00's free space in
+  2026-12) caps the forwards of the last 24 h.
+
+``bytes``, ``backlog_bytes`` and, for a dump of the inputs,
+``busy_until`` are in the ``forwarded`` record and read back from it,
+like the ids.  The DM is not
 capped for this (``max_dm`` stays generous): a trigger sent soon after
 the 400 MHz arrival finds the band above 400 MHz in the nodes' 68 s ring
 up to a DM of about 2500, and the band below has yet to arrive.
