@@ -87,10 +87,30 @@ def test_a_file_of_a_block_of_frequencies_is_read_by_frequency(tmp_path):
         beamdump.read_frequency(opened, 901)
 
 
+def test_a_file_being_written_is_read_without_its_holes(tmp_path):
+    """Over NFS a file being written can show a frame of zeros before a
+    frame written after it; the lock file says the file is not done."""
+    path = tmp_path / "baseband_7_0.data"
+    hole = bytes(beamdump.FRAME.itemsize)
+    path.write_bytes(frame(SEQ0, S, 0) + hole + frame(SEQ0 + 2 * S, S, 0))
+    beamdump.lock_file(path).write_text("1234\n")
+    assert beamdump.lock_file(path).name == ".baseband_7_0.lock"
+    opened = beamdump.open_file(path)
+    assert not opened["complete"] and opened["freq_ids"] == [2048]
+    dump = beamdump.read_frequency(opened, 2048)
+    assert dump["valid"].shape == (1, 3 * S) and dump["valid"].sum() == 2 * S
+    assert not dump["valid"][0, S:2 * S].any()
+    t = SEQ0 + 2 * S + np.arange(S)
+    want = sample(t, 0, 0, 0) + 1j * sample(t, 0, 0, 1)
+    assert np.array_equal(dump["voltage"][0, 0, 2 * S:], want)
+    beamdump.lock_file(path).unlink()
+    assert beamdump.open_file(path)["complete"]
+
+
 def test_open_file_refuses_what_is_not_a_beam_dump(tmp_path):
     path = tmp_path / "baseband_7_2048.data"
     path.write_bytes(b"\0" * 100)
-    with pytest.raises(ValueError, match="no whole frame"):
+    with pytest.raises(ValueError, match="no frame written"):
         beamdump.open_file(path)
     # A raw dump's frame: num_elements inputs, no beam.
     path.write_bytes(frame(SEQ0, S, -1, num_elements=128))
@@ -111,6 +131,6 @@ def test_main_lists_a_dump(tmp_path, capsys):
     assert beamdump.main([str(d)]) == 2                 # one file cannot be read
     out = capsys.readouterr().out
     assert "2 files" in out and "freq_id 2048 (400.00 MHz)" in out
-    assert "beam  1:  66.7 % there" in out and "no whole frame" in out
+    assert "beam  1:  66.7 % there" in out and "no frame written" in out
     assert "freq_id 2050 (400.39 MHz)" in out and "beam  1:  33.3 % there" in out
     assert beamdump.main([str(tmp_path / "baseband_raw_7" / "..")]) == 2    # no dump files

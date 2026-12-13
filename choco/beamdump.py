@@ -17,6 +17,11 @@ A file holds one frequency, or with the writer's
 per event when the block is the whole band.  Its frames are in the
 order the receiver got them, with frequencies and beams interleaved.
 
+The receiver keeps a lock file ``.<name without .data>.lock`` beside a
+file while it writes it: a file is complete once its lock file is gone,
+and the lock file stays when a write failed.  A file still being
+written can have frames that are not there yet, zero-filled.
+
 The dump is best effort: samples that had left kotekan's ring are not
 in the file.  :func:`open_file` lists a file's frequencies, and
 :func:`read_frequency` returns every beam of one of them on one sample
@@ -57,19 +62,25 @@ def open_file(path) -> dict:
     read.
 
     Returns ``path``, ``event_id``, ``freq_ids`` (the frequencies of the
-    file, ascending), and for :func:`read_frequency` ``meta`` (the
-    metadata of every whole frame, in file order) and ``frames`` (the
-    frames, memory-mapped).
+    file, ascending), ``complete`` (False while the file has a lock
+    file), and for :func:`read_frequency` ``meta`` (the metadata of
+    every frame written, in file order), ``rows`` (their places in the
+    file) and ``frames`` (the frames, memory-mapped).  A frame that is
+    all zeros, not written yet, is left out.
 
-    Raises ``ValueError`` for a file without a whole frame, or one that
-    is not a beam dump (a raw dump has ``num_elements`` inputs and no
-    beam), or whose frames disagree about the event.
+    Raises ``ValueError`` for a file without a frame written, or one
+    that is not a beam dump (a raw dump has ``num_elements`` inputs and
+    no beam), or whose frames disagree about the event.
     """
-    n = Path(path).stat().st_size // FRAME.itemsize
-    if n == 0:
-        raise ValueError(f"{path}: no whole frame")
-    frames = np.memmap(path, FRAME, "r", shape=(n,))
-    h = np.array(frames["meta"])
+    path = Path(path)
+    n = path.stat().st_size // FRAME.itemsize
+    frames = np.memmap(path, FRAME, "r", shape=(n,)) if n else None
+    meta = np.array(frames["meta"]) if n else np.zeros(0, HDR)
+    # a written frame has num_elements set; a hole of a file being written is zeros
+    rows = np.flatnonzero(meta["num_elements"] != 0)
+    if rows.size == 0:
+        raise ValueError(f"{path}: no frame written")
+    h = meta[rows]
     if (h["num_elements"] != SAMPLE_BYTES).any() or (h["beam_plus_one"] < 1).any():
         raise ValueError(f"{path}: not a dump of beams (num_elements "
                          f"{int(h['num_elements'][0])}, beam {int(h['beam_plus_one'][0]) - 1})")
@@ -79,7 +90,14 @@ def open_file(path) -> dict:
         raise ValueError(f"{path}: a frame's valid_to is outside 0..{SAMPLES}")
     return {"path": path, "event_id": int(h["event_id"][0]),
             "freq_ids": sorted(int(f) for f in set(h["freq_id"])),
-            "meta": h, "frames": frames}
+            "complete": not lock_file(path).exists(),
+            "meta": h, "rows": rows, "frames": frames}
+
+
+def lock_file(path) -> Path:
+    """The lock file the receiver keeps beside a file it writes."""
+    path = Path(path)
+    return path.with_name(f".{path.name.removesuffix('.data')}.lock")
 
 
 def read_frequency(opened: dict, freq_id: int) -> dict:
@@ -94,10 +112,11 @@ def read_frequency(opened: dict, freq_id: int) -> dict:
 
     Raises ``ValueError`` for a frequency the file does not have.
     """
-    rows = np.flatnonzero(opened["meta"]["freq_id"] == freq_id)
-    if rows.size == 0:
+    mine = np.flatnonzero(opened["meta"]["freq_id"] == freq_id)
+    if mine.size == 0:
         raise ValueError(f"{opened['path']}: no frame of freq_id {freq_id}")
-    h = opened["meta"][rows]
+    h = opened["meta"][mine]
+    rows = opened["rows"][mine]
     beams = sorted(int(b) for b in set(h["beam_plus_one"] - 1))
     row = {b: i for i, b in enumerate(beams)}
     seq0 = int(h["frame_fpga_seq"].min())
@@ -165,6 +184,8 @@ def main(argv=None) -> int:
             print(f"  {e}")
             bad += 1
             continue
+        if not opened["complete"]:
+            print(f"  {path.name}: still being written, or a write failed (lock file)")
         for freq_id in opened["freq_ids"]:
             dump = read_frequency(opened, freq_id)
             asked = dump["event_end_fpga"] - dump["event_start_fpga"]
