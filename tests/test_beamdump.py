@@ -31,7 +31,7 @@ def frame(seq, valid_to, beam, freq_id=2048, event_id=7, num_elements=4, start=S
     return h.tobytes() + data.tobytes()
 
 
-def test_read_file_puts_the_beams_on_one_sample_axis(tmp_path):
+def test_read_frequency_puts_the_beams_on_one_sample_axis(tmp_path):
     """The beams' frames are interleaved; a beam that lost its middle
     frame to the ring has the samples marked not valid."""
     path = tmp_path / "baseband_7_2048.data"
@@ -39,7 +39,9 @@ def test_read_file_puts_the_beams_on_one_sample_axis(tmp_path):
         frame(SEQ0 + 10, S - 10, 0) + frame(SEQ0 + 10, S - 10, 2)
         + frame(SEQ0 + S, S, 0)                                 # beam 2 has no second frame
         + frame(SEQ0 + 2 * S, 100, 2) + frame(SEQ0 + 2 * S, 100, 0))
-    dump = beamdump.read_file(path)
+    opened = beamdump.open_file(path)
+    assert (opened["event_id"], opened["freq_ids"]) == (7, [2048])
+    dump = beamdump.read_frequency(opened, 2048)
     assert (dump["freq_id"], dump["event_id"], dump["beams"]) == (2048, 7, [0, 2])
     assert dump["freq_mhz"] == 400.0
     assert dump["seq0"] == SEQ0 + 10
@@ -63,28 +65,52 @@ def test_read_file_puts_the_beams_on_one_sample_axis(tmp_path):
     assert summary[0]["clipped"] == 0.0 and summary[0]["rms"][0] > 0
 
 
-def test_read_file_refuses_what_is_not_a_beam_dump(tmp_path):
+def test_a_file_of_a_block_of_frequencies_is_read_by_frequency(tmp_path):
+    """With the writer's frequencies_per_file the frames of several
+    frequencies are in one file, in the order they arrived."""
+    path = tmp_path / "baseband_7_0.data"
+    path.write_bytes(
+        frame(SEQ0, S, 0, freq_id=900) + frame(SEQ0 + 5, S - 5, 1, freq_id=2048)
+        + frame(SEQ0 + S, 50, 1, freq_id=2048) + frame(SEQ0 + S, 70, 0, freq_id=900)
+        + b"\0" * 100)                                         # a frame not whole yet
+    opened = beamdump.open_file(path)
+    assert opened["freq_ids"] == [900, 2048]
+    for freq_id, beam, seq0, nt in ((900, 0, SEQ0, S + 70), (2048, 1, SEQ0 + 5, S + 45)):
+        dump = beamdump.read_frequency(opened, freq_id)
+        assert (dump["freq_id"], dump["beams"], dump["seq0"]) == (freq_id, [beam], seq0)
+        assert dump["valid"].shape == (1, nt) and dump["valid"].all()
+        t = seq0 + np.arange(nt)
+        for pol in range(2):
+            want = sample(t, beam, pol, 0) + 1j * sample(t, beam, pol, 1)
+            assert np.array_equal(dump["voltage"][0, pol], want)
+    with pytest.raises(ValueError, match="no frame of freq_id 901"):
+        beamdump.read_frequency(opened, 901)
+
+
+def test_open_file_refuses_what_is_not_a_beam_dump(tmp_path):
     path = tmp_path / "baseband_7_2048.data"
     path.write_bytes(b"\0" * 100)
     with pytest.raises(ValueError, match="no whole frame"):
-        beamdump.read_file(path)
+        beamdump.open_file(path)
     # A raw dump's frame: num_elements inputs, no beam.
     path.write_bytes(frame(SEQ0, S, -1, num_elements=128))
     with pytest.raises(ValueError, match="not a dump of beams"):
-        beamdump.read_file(path)
-    path.write_bytes(frame(SEQ0, S, 0) + frame(SEQ0 + S, S, 0, freq_id=2049))
-    with pytest.raises(ValueError, match="more than one freq_id"):
-        beamdump.read_file(path)
+        beamdump.open_file(path)
+    path.write_bytes(frame(SEQ0, S, 0) + frame(SEQ0 + S, S, 0, event_id=8))
+    with pytest.raises(ValueError, match="more than one event_id"):
+        beamdump.open_file(path)
 
 
 def test_main_lists_a_dump(tmp_path, capsys):
     d = tmp_path / "baseband_raw_7"
     d.mkdir()
-    (d / "baseband_7_2048.data").write_bytes(frame(SEQ0, S, 1) + frame(SEQ0 + S, S, 1))
+    (d / "baseband_7_2048.data").write_bytes(
+        frame(SEQ0, S, 1) + frame(SEQ0 + S, S, 1) + frame(SEQ0, S, 1, freq_id=2050))
     (d / "baseband_7_2049.data").write_bytes(b"\0" * 10)
     (d / "notes.txt").write_text("not a dump file")
     assert beamdump.main([str(d)]) == 2                 # one file cannot be read
     out = capsys.readouterr().out
     assert "2 files" in out and "freq_id 2048 (400.00 MHz)" in out
     assert "beam  1:  66.7 % there" in out and "no whole frame" in out
+    assert "freq_id 2050 (400.39 MHz)" in out and "beam  1:  33.3 % there" in out
     assert beamdump.main([str(tmp_path / "baseband_raw_7" / "..")]) == 2    # no dump files

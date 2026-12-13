@@ -3,18 +3,24 @@
 numpy: never imported by the web process.  A dump request with
 ``beamformed`` makes kotekan's ``basebandBeamReadout`` send the formed
 beams in place of the inputs, and the receiver writes them like a raw
-dump, a file per frequency:
+dump:
 ``<root>/baseband_raw_<event_id>/baseband_<event_id>_<freq_id>.data``
 (``recv_baseband.j2``: the root is ``beams/triggered``).  A file is a
 row of frames.  Each frame is kotekan's ``BasebandMetadata`` and then
-one beam of that frequency for up to ``SAMPLES`` samples, int8
-``[polarization][sample][(real, imaginary)]``.  The frames of a dump's
-beams are interleaved; the metadata's ``beam`` (stored plus 1) says
-which beam a frame is.
+one beam of one frequency for up to ``SAMPLES`` samples, int8
+``[polarization][sample][(real, imaginary)]``.  The metadata says which
+frequency (``freq_id``) and which beam (``beam``, stored plus 1) a frame
+is.
+
+A file holds one frequency, or with the writer's
+``frequencies_per_file`` a block of them, named for the first: one file
+per event when the block is the whole band.  Its frames are in the
+order the receiver got them, with frequencies and beams interleaved.
 
 The dump is best effort: samples that had left kotekan's ring are not
-in the file.  :func:`read_file` returns every beam on one sample axis
-and marks the samples that the file has.
+in the file.  :func:`open_file` lists a file's frequencies, and
+:func:`read_frequency` returns every beam of one of them on one sample
+axis and marks the samples that the file has.
 
 ``python -m choco.beamdump <dump directory>`` prints what a dump holds.
 """
@@ -38,13 +44,46 @@ HDR = np.dtype([("event_id", "<u8"), ("freq_id", "<u8"), ("event_start_fpga", "<
 #: sample: two polarizations, real and imaginary.
 SAMPLES = 8192
 SAMPLE_BYTES = 4
-FRAME_BYTES = HDR.itemsize + SAMPLES * SAMPLE_BYTES
 #: The length of a sample in seconds.
 SEQ_S = 5.12e-6
 
 
-def read_file(path) -> dict:
-    """One frequency's file of a beam dump.
+#: A frame as kotekan's ``BasebandWriter`` appends it.
+FRAME = np.dtype([("meta", HDR), ("data", "i1", (2, SAMPLES, 2))])
+
+
+def open_file(path) -> dict:
+    """One file of a beam dump: what it holds, before its samples are
+    read.
+
+    Returns ``path``, ``event_id``, ``freq_ids`` (the frequencies of the
+    file, ascending), and for :func:`read_frequency` ``meta`` (the
+    metadata of every whole frame, in file order) and ``frames`` (the
+    frames, memory-mapped).
+
+    Raises ``ValueError`` for a file without a whole frame, or one that
+    is not a beam dump (a raw dump has ``num_elements`` inputs and no
+    beam), or whose frames disagree about the event.
+    """
+    n = Path(path).stat().st_size // FRAME.itemsize
+    if n == 0:
+        raise ValueError(f"{path}: no whole frame")
+    frames = np.memmap(path, FRAME, "r", shape=(n,))
+    h = np.array(frames["meta"])
+    if (h["num_elements"] != SAMPLE_BYTES).any() or (h["beam_plus_one"] < 1).any():
+        raise ValueError(f"{path}: not a dump of beams (num_elements "
+                         f"{int(h['num_elements'][0])}, beam {int(h['beam_plus_one'][0]) - 1})")
+    if (h["event_id"] != h["event_id"][0]).any():
+        raise ValueError(f"{path}: frames of more than one event_id")
+    if (h["valid_to"] < 0).any() or (h["valid_to"] > SAMPLES).any():
+        raise ValueError(f"{path}: a frame's valid_to is outside 0..{SAMPLES}")
+    return {"path": path, "event_id": int(h["event_id"][0]),
+            "freq_ids": sorted(int(f) for f in set(h["freq_id"])),
+            "meta": h, "frames": frames}
+
+
+def read_frequency(opened: dict, freq_id: int) -> dict:
+    """One frequency of a file that :func:`open_file` opened.
 
     Returns ``freq_id``, ``freq_mhz``, ``event_id``, the request's span
     ``event_start_fpga`` and ``event_end_fpga`` (sample numbers),
@@ -53,42 +92,28 @@ def read_file(path) -> dict:
     ``voltage`` (complex64 ``[beam][polarization][sample]``, 0 where the
     file has no sample) and ``valid`` (bool ``[beam][sample]``).
 
-    Raises ``ValueError`` for a file without a whole frame, or one that
-    is not a beam dump (a raw dump has ``num_elements`` inputs and no
-    beam), or whose frames disagree about the event or the frequency.
+    Raises ``ValueError`` for a frequency the file does not have.
     """
-    raw = np.fromfile(path, np.uint8)
-    n = raw.size // FRAME_BYTES
-    if n == 0:
-        raise ValueError(f"{path}: no whole frame")
-    fr = raw[: n * FRAME_BYTES].reshape(n, FRAME_BYTES)
-    h = fr[:, : HDR.itemsize].copy().view(HDR).ravel()
-    if (h["num_elements"] != SAMPLE_BYTES).any() or (h["beam_plus_one"] < 1).any():
-        raise ValueError(f"{path}: not a dump of beams (num_elements "
-                         f"{int(h['num_elements'][0])}, beam {int(h['beam_plus_one'][0]) - 1})")
-    for key in ("event_id", "freq_id"):
-        if (h[key] != h[key][0]).any():
-            raise ValueError(f"{path}: frames of more than one {key}")
-    if (h["valid_to"] < 0).any() or (h["valid_to"] > SAMPLES).any():
-        raise ValueError(f"{path}: a frame's valid_to is outside 0..{SAMPLES}")
-
+    rows = np.flatnonzero(opened["meta"]["freq_id"] == freq_id)
+    if rows.size == 0:
+        raise ValueError(f"{opened['path']}: no frame of freq_id {freq_id}")
+    h = opened["meta"][rows]
     beams = sorted(int(b) for b in set(h["beam_plus_one"] - 1))
     row = {b: i for i, b in enumerate(beams)}
     seq0 = int(h["frame_fpga_seq"].min())
     nt = int((h["frame_fpga_seq"] + h["valid_to"]).max()) - seq0
     voltage = np.zeros((len(beams), 2, nt), np.complex64)
     valid = np.zeros((len(beams), nt), bool)
-    data = fr[:, HDR.itemsize:].view(np.int8).reshape(n, 2, SAMPLES, 2)
-    for i in range(n):
+    for i, at in enumerate(rows):
         v = int(h["valid_to"][i])
         off = int(h["frame_fpga_seq"][i]) - seq0
         b = row[int(h["beam_plus_one"][i]) - 1]
-        voltage[b, :, off: off + v] = data[i, :, :v, 0] + 1j * data[i, :, :v, 1]
+        data = opened["frames"]["data"][at]
+        voltage[b, :, off: off + v] = data[:, :v, 0] + 1j * data[:, :v, 1]
         valid[b, off: off + v] = True
-    freq_id = int(h["freq_id"][0])
     return {
         "freq_id": freq_id, "freq_mhz": freq_id * COARSE_CHANNEL_MHZ,
-        "event_id": int(h["event_id"][0]),
+        "event_id": opened["event_id"],
         "event_start_fpga": int(h["event_start_fpga"][0]),
         "event_end_fpga": int(h["event_end_fpga"][0]),
         "seq0": seq0,
@@ -98,13 +123,13 @@ def read_file(path) -> dict:
 
 
 def dump_files(directory) -> list[Path]:
-    """The per-frequency files of a dump directory, by name."""
+    """The files of a dump directory, by name."""
     return sorted(p for p in Path(directory).iterdir()
                   if RAW_DUMP_FILE_RE.match(p.name) and p.is_file())
 
 
 def summarize(dump: dict) -> dict:
-    """What one file holds, per beam: the share of the requested span
+    """What one frequency holds, per beam: the share of the requested span
     that is there (``complete``), the rms of each polarization over the
     valid samples (real and imaginary together, in int8 counts) and the
     share of values at the int8 limits (``clipped``)."""
@@ -135,17 +160,19 @@ def main(argv=None) -> int:
     bad = 0
     for path in files:
         try:
-            dump = read_file(path)
+            opened = open_file(path)
         except (OSError, ValueError) as e:
             print(f"  {e}")
             bad += 1
             continue
-        asked = dump["event_end_fpga"] - dump["event_start_fpga"]
-        print(f"  freq_id {dump['freq_id']} ({dump['freq_mhz']:.2f} MHz): asked for "
-              f"{asked * SEQ_S:.3f} s from sample {dump['event_start_fpga']}")
-        for beam, s in summarize(dump).items():
-            print(f"    beam {beam:2d}: {100 * s['complete']:5.1f} % there, rms X {s['rms'][0]}, "
-                  f"Y {s['rms'][1]}, clipped {100 * s['clipped']:.3f} %")
+        for freq_id in opened["freq_ids"]:
+            dump = read_frequency(opened, freq_id)
+            asked = dump["event_end_fpga"] - dump["event_start_fpga"]
+            print(f"  freq_id {freq_id} ({dump['freq_mhz']:.2f} MHz): asked for "
+                  f"{asked * SEQ_S:.3f} s from sample {dump['event_start_fpga']}")
+            for beam, s in summarize(dump).items():
+                print(f"    beam {beam:2d}: {100 * s['complete']:5.1f} % there, rms X "
+                      f"{s['rms'][0]}, Y {s['rms'][1]}, clipped {100 * s['clipped']:.3f} %")
     return 2 if bad else 0
 
 
