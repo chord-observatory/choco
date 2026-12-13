@@ -17,11 +17,17 @@
         <td data-label="sender">{{ t.sender or "—" }}</td>
         <td class="num" data-label="DM">{{ "%.1f" | format(t.dm) if t.dm is not none else "—" }}</td>
         <td class="num" data-label="length">{{ "%g s" | format(t.duration_s) if t.duration_s is not none else "—" }}</td>
-        <td data-label="result"{% if t.result != "forwarded" %} class="t-warn"{% endif %}>{{ t.result }}</td>
+        <td data-label="result"{% if t.result != "forwarded" %} class="t-warn"{% endif %}>{{ t.result }}
+            {%- if t.beamformed %} <small class="muted" title="A dump of the formed beams, not of the inputs">beams {{ t.beams | join(", ") if t.beams else "all" }}</small>{% endif %}</td>
         <td class="num" data-label="nodes">{% if t.asked is not none %}{{ t.answered }} / {{ t.asked }}{% else %}—{% endif %}</td>
-        <td class="num" data-label="files">{% if p and p.files is defined %}{{ p.files }} of {{ t.files }}{% elif t.asked is not none %}{{ t.files }}{% else %}—{% endif %}</td>
+        <td class="num" data-label="files">{% if t.beamformed and t.asked is not none %}<span title="The frequencies the nodes named; the receiver writes them into one file">{{ p.files if p and p.files is defined else 0 }} ({{ t.files }} freq.)</span>{% elif p and p.files is defined %}{{ p.files }} of {{ t.files }}{% elif t.asked is not none %}{{ t.files }}{% else %}—{% endif %}</td>
         <td data-label="plot">
-        {%- if p and p.status == "plotted" -%}
+        {%- if p and p.status == "plotted" and p.beams is defined -%}
+            {%- for beam, b in p.beams.items() if beam is string and beam.isdigit() and b is mapping %}
+            <a href="{{ request.script_root }}/triggers/{{ t.event_id }}/{{ beam }}.png">beam {{ beam }}</a>
+            {%- if b.peak_snr is number and b.peak_ms is number %} <small class="muted" title="The highest point of the band sum, and when">S/N {{ "%.1f" | format(b.peak_snr) }} at {{ "%.1f" | format(b.peak_ms) }} ms</small>{% endif %}{% if not loop.last %}<br>{% endif %}
+            {%- endfor %}
+        {%- elif p and p.status == "plotted" -%}
             <a href="{{ request.script_root }}/triggers/{{ t.event_id }}.png">plot</a>
             {%- if p.peak_snr is not none %} <small class="muted" title="The highest point of the band sum, and when">S/N {{ "%.1f" | format(p.peak_snr) }} at {{ "%.1f" | format(p.peak_ms) }} ms</small>{% endif %}
         {%- elif p and p.status == "failed" -%}

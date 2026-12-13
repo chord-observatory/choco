@@ -205,13 +205,15 @@
 {% endif %}
 
 {# The triggered dumps: kotekan's receiver's directories, each with the
-   trigger choco forwarded (none for a dump sent another way). #}
-{% if triggered %}
+   trigger choco forwarded (none for a dump sent another way); the raw
+   dumps, then the beams'. #}
+{% for triggered in [triggered, triggered_beams] if triggered %}
 {% set root = triggered.root %}
+{% set of_beams = triggered.beamformed %}
 <div class="root-header section-head">
     <h3>{{ root.path }}</h3>
     {% if not root.error %}
-    <small>{{ root.dirs | length }} triggered dump{{ '' if root.dirs | length == 1 else 's' }} ·
+    <small>{{ root.dirs | length }} triggered {{ 'beam ' if of_beams }}dump{{ '' if root.dirs | length == 1 else 's' }} ·
            {{ root.files }} file{{ '' if root.files == 1 else 's' }} ·
            {{ root.bytes | filesize }}</small>
     {% endif %}
@@ -219,7 +221,7 @@
 {% if root.error %}
 <div class="notice notice-bad">{{ root.error }}</div>
 {% elif not triggered.rows %}
-<p class="note">No triggered dumps.</p>
+<p class="note">No triggered {{ 'beam ' if of_beams }}dumps.</p>
 {% else %}
 <table class="files stack">
     <thead>
@@ -229,7 +231,7 @@
             <th>Sender</th>
             <th style="text-align: right;">DM</th>
             <th style="text-align: right;">Length</th>
-            <th style="text-align: right;" title="The files here, of the number the nodes said they would send (one per frequency)">Files</th>
+            <th style="text-align: right;" title="{{ 'The files here: the receiver puts the frequencies of an event together' if of_beams else 'The files here, of the number the nodes said they would send (one per frequency)' }}">Files</th>
             <th style="text-align: right;">Size</th>
             <th style="text-align: right;">Newest</th>
         </tr>
@@ -247,10 +249,12 @@
             <td class="num" data-label="files">
             {%- if d.state == 'complete' -%}
                 <small class="t-ok" title="every file the nodes named is here">{{ d.files }} of {{ d.expected }}</small>
+            {%- elif d.state == 'written' -%}
+                <small class="t-ok" title="no file has changed for a few minutes; {{ t.answered }} of {{ t.asked }} nodes named {{ t.files }} frequencies">{{ d.files }}</small>
             {%- elif d.state == 'arriving' -%}
-                <small class="t-info" title="the nodes are still sending">{{ d.files }} of {{ d.expected }}</small>
+                <small class="t-info" title="the nodes are still sending">{{ d.files }}{% if d.expected is not none %} of {{ d.expected }}{% endif %}</small>
             {%- elif d.state == 'incomplete' -%}
-                <small class="t-{{ 'bad' if d.files == 0 else 'warn' }}" title="{{ t.answered }} of {{ t.asked }} nodes named files; not all of them came">{{ d.files }} of {{ d.expected }}</small>
+                <small class="t-{{ 'bad' if d.files == 0 else 'warn' }}" title="{{ t.answered }} of {{ t.asked }} nodes named {{ 'frequencies' if of_beams else 'files' }}; {{ 'no file came' if of_beams else 'not all of them came' }}">{{ d.files }}{% if d.expected is not none %} of {{ d.expected }}{% endif %}</small>
             {%- else -%}
                 {{ d.files }}
             {%- endif -%}
@@ -262,7 +266,7 @@
     </tbody>
 </table>
 {% endif %}
-{% endif %}
+{% endfor %}
 
 {# The nightly calibration's gains: one line for all of them. #}
 {% if gains %}

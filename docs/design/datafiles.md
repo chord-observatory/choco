@@ -194,6 +194,17 @@ than ``DUMP_ARRIVING_S`` (180 s: the receiver closes a file after 60 s
 idle and the nodes send over 1 GbE for minutes).  A dump sent to the
 nodes another way (the 12-04 test tool) has no trigger and no verdict.
 
+A dump of the formed beams (a request with ``beamformed``, kotekan
+#2022) is written by a second ``BasebandWriter`` under ``beams/triggered``
+with the same directory names, and since 12-13 with ``frequencies_per_file``
+above every ``freq_id``: one file per event.  ``vis_files.baseband_beams``
+is that root, a second table on the page; ``join_triggers`` takes the
+triggers of one kind for each, by the summary's ``beamformed``.  The
+nodes' reply still has an entry per frequency, so it gives no file count:
+a beam dump is *written* once its files are older than
+``DUMP_ARRIVING_S``, and how much of each frequency is there is for the
+reader (``choco.beamdump``).
+
 The trigger record is not read for the page.  A forwarded line carries
 every node's reply, about 90 kB per node, so a full event's line is
 0.7 MB; ``TriggerLog`` already reads the whole file at start, and now

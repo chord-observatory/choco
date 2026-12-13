@@ -57,6 +57,37 @@ class TestReduce:
         assert red["power"].shape == (2, 512)
 
 
+def beam_frames(path, frames_):
+    """A beam dump file: a frame per ``(freq_id, beam, seq, value)``, every
+    sample of both polarizations ``value + 0j``."""
+    from choco import beamdump
+    with open(path, "wb") as f:
+        for freq_id, beam, seq, value in frames_:
+            fr = np.zeros(1, beamdump.FRAME)
+            m = fr["meta"]
+            m["event_id"], m["freq_id"], m["frame_fpga_seq"] = 7, freq_id, seq
+            m["time0_fpga"], m["time0_ctime"], m["valid_to"] = 1000, T0 - 10.0, beamdump.SAMPLES
+            m["num_elements"], m["beam_plus_one"] = 4, beam + 1
+            m["event_start_fpga"], m["event_end_fpga"] = seq, seq + beamdump.SAMPLES
+            fr["data"][..., 0] = value
+            f.write(fr.tobytes())
+
+
+class TestReduceBeams:
+    def test_each_beam_by_frequency(self, tmp_path):
+        path = tmp_path / "baseband_7_0.data"
+        beam_frames(path, [(2001, 0, 3000, 2), (2000, 3, 3000, 1), (2000, 0, 3000, 3),
+                           (2001, 3, 3000, 1)])
+        red = dumpplot.reduce_beam_dump([path])
+        assert list(red) == [0, 3]
+        assert list(red[0]["freq_mhz"]) == [2000 * 0.1953125, 2001 * 0.1953125]
+        assert red[0]["power"].shape == (2, 8192 // dumpplot.DS)
+        # |X|^2 + |Y|^2
+        assert np.all(red[0]["power"][0] == 18) and np.all(red[0]["power"][1] == 8)
+        assert np.all(red[3]["power"] == 2)
+        assert red[0]["t_start"][0] == pytest.approx(T0 - 10 + 2000 * dumpplot.SEQ_S)
+
+
 class TestPlot:
     def test_a_dispersed_pulse_lines_up(self, tmp_path):
         """A pulse 50 ms after the start at 400 MHz, swept at the DM, as
@@ -148,6 +179,23 @@ class TestRun:
         assert rc == 2 and "no DM" in facts["degraded"][0]
         assert self.events(state_dir)["7"]["status"] == "failed"
         assert dumpplot.run(cfg, state_dir, now=T0 + 10 ** 6)[0] == 0
+
+    def test_a_beam_dump_is_plotted_a_beam_at_a_time(self, setup, tmp_path):
+        cfg, state_dir, replies, _ = setup
+        cfg["beam_root"] = str(tmp_path / "beams")
+        replies["forwards"] = [{**forward(files=928), "beamformed": True}]
+        d = tmp_path / "beams" / "baseband_raw_7"
+        d.mkdir(parents=True)
+        beam_frames(d / "baseband_7_0.data", [(f, b, 3000, 1 + f % 3) for f in range(2000, 2016)
+                                              for b in (1, 4)])
+        rc, facts = dumpplot.run(cfg, state_dir, now=T0 + 10 ** 6)
+        assert rc == 0 and facts["plotted"] == 7
+        ev = self.events(state_dir)["7"]
+        assert ev["status"] == "plotted" and ev["files"] == 1 and set(ev["beams"]) == {"1", "4"}
+        assert ev["beams"]["4"]["channels"] == 16
+        for b in (1, 4):
+            assert (state_dir / f"7_{b}.png").read_bytes()[:8] == PNG
+        assert not (state_dir / "7.png").exists()
 
     def test_choco_down_is_degraded(self, setup, monkeypatch):
         cfg, state_dir, _, _ = setup

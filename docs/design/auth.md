@@ -223,7 +223,9 @@ holds it is an administrator; the trigger secret opens one route.
 ``load_config`` refuses the two being equal.
 
 What choco decides (``choco.trigger``): the seven fields exactly, typed
-and bounded; a start inside a window around now; ``file_path`` replaced
+and bounded, and kotekan's optional ``beamformed`` and ``beams``
+(2026-12-13, for the dumps of the formed beams: a bool, and distinct
+beam numbers); a start inside a window around now; ``file_path`` replaced
 by ``<sender>/YYYY/MM/DD/event_<id>``, because kotekan's handler only
 strips trailing slashes before using it as a directory; one forward per
 ``event_id``, remembered in the record across restarts.  The

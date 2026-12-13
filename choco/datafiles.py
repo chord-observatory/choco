@@ -222,7 +222,10 @@ class DataFileScan(PolledMonitor):
     way and reported apart from the acquisition roots.  ``baseband_raw``
     (``vis_files.baseband_raw``) is the triggered dumps' root, kotekan's
     receiver's ``baseband_raw_<event_id>`` directories, reported apart too
-    (``join_triggers`` matches them to the trigger record).  ``calibration``
+    (``join_triggers`` matches them to the trigger record).
+    ``baseband_beams`` (``vis_files.baseband_beams``) is the triggered
+    dumps of the beams, the same directories under another root, reported
+    apart and matched the same way.  ``calibration``
     (``vis_files.calibration``) is the nightly calibration's product
     directory, scanned for the gains of its nights and reported apart too.
     """
@@ -234,10 +237,11 @@ class DataFileScan(PolledMonitor):
     SCAN_TIMEOUT_S = 30.0
 
     def __init__(self, roots=(), ttl_s: float = DEFAULT_TTL_S, baseband=None,
-                 calibration=None, baseband_raw=None):
+                 calibration=None, baseband_raw=None, baseband_beams=None):
         self.roots = [Path(r) for r in (roots or ())]
         self.baseband = Path(baseband) if baseband else None
         self.baseband_raw = Path(baseband_raw) if baseband_raw else None
+        self.baseband_beams = Path(baseband_beams) if baseband_beams else None
         self.calibration = Path(calibration) if calibration else None
         self.ttl_s = float(ttl_s)
         self._result: dict | None = None
@@ -268,7 +272,7 @@ class DataFileScan(PolledMonitor):
         """
         if not self.configured:
             return {"configured": False, "roots": [], "baseband": None, "calibration": None,
-                    "baseband_raw": None,
+                    "baseband_raw": None, "baseband_beams": None,
                     "scanned_at": None,
                     "duration_s": 0.0, "files": 0, "bytes": 0, "dirs": 0}
         with self._lock:
@@ -294,11 +298,14 @@ class DataFileScan(PolledMonitor):
         baseband = str(self.baseband) if self.baseband else None
         if baseband and baseband not in self._walks:
             self._walks[baseband] = pool.spawn(scan_root, baseband, MERGED_NAME_RE, MERGE_LOG_NAME)
-        # The triggered dumps: of each, the per-frequency files.
+        # The triggered dumps: of each, the per-frequency files; of the
+        # beams the same.
         raw = str(self.baseband_raw) if self.baseband_raw else None
-        if raw and raw not in self._walks:
-            self._walks[raw] = pool.spawn(scan_root, raw, RAW_DUMP_NAME_RE, NOTES_NAME,
-                                          RAW_DUMP_FILE_RE)
+        beams = str(self.baseband_beams) if self.baseband_beams else None
+        for p in (raw, beams):
+            if p and p not in self._walks:
+                self._walks[p] = pool.spawn(scan_root, p, RAW_DUMP_NAME_RE, NOTES_NAME,
+                                            RAW_DUMP_FILE_RE)
         # And the calibrated nights: of each, the gain files.
         calibration = str(self.calibration) if self.calibration else None
         if calibration and calibration not in self._walks:
@@ -306,7 +313,7 @@ class DataFileScan(PolledMonitor):
                                                   NOTES_NAME, NIGHT_GAINS_RE)
         deadline = started + self.SCAN_TIMEOUT_S
         roots = []
-        for p in paths + [p for p in (baseband, raw, calibration) if p]:
+        for p in paths + [p for p in (baseband, raw, beams, calibration) if p]:
             walk = self._walks[p]
             try:
                 roots.append(walk.get(timeout=max(0.0, deadline - time.monotonic())))
@@ -328,6 +335,7 @@ class DataFileScan(PolledMonitor):
             f"{sum(r['files'] for r in roots)} files in {duration:.2f}s"
         )
         calibration_root = roots.pop() if calibration else None
+        beams_root = roots.pop() if beams else None
         raw_root = roots.pop() if raw else None
         baseband_root = roots.pop() if baseband else None
         return {
@@ -335,6 +343,7 @@ class DataFileScan(PolledMonitor):
             "roots": roots,
             "baseband": baseband_root,
             "baseband_raw": raw_root,
+            "baseband_beams": beams_root,
             "calibration": calibration_root,
             "scanned_at": time.time(),
             "duration_s": duration,
@@ -407,7 +416,8 @@ class DataFileScan(PolledMonitor):
 
     def _probed(self) -> list:
         """The roots the badge probes: the acquisitions' and the dumps'."""
-        return self.roots + [p for p in (self.baseband, self.baseband_raw) if p]
+        return self.roots + [p for p in (self.baseband, self.baseband_raw,
+                                         self.baseband_beams) if p]
 
     def _probe_done(self, _result) -> None:
         self._probing = False
@@ -537,16 +547,22 @@ _EM = re.compile(r"(?<![*\w])\*(?!\s)(.+?)(?<!\s)\*(?![*\w])")
 DUMP_ARRIVING_S = 180.0
 
 
-def join_triggers(root: dict, forwards: dict, now: float) -> list[dict]:
+def join_triggers(root: dict, forwards: dict, now: float, beamformed: bool = False) -> list[dict]:
     """The triggered dumps' rows: each ``baseband_raw_<event_id>``
     directory the scan listed, with the forwarded trigger of that event
     (``trigger.summarize``) when choco sent it, and a row for each
     forwarded trigger whose nodes named files that have no directory.
+    *beamformed* says which dumps *root* holds, the beams' or the
+    inputs', and only the triggers of that kind are joined.
     ``state`` compares the files here with the ``expected`` the nodes
     named: ``complete``, ``arriving`` (the newest file is younger than
     ``DUMP_ARRIVING_S``, or none has come since the trigger),
-    ``incomplete``, or None when choco did not send the trigger.  Newest
-    first, by the trigger's time, else the files'."""
+    ``incomplete``, or None when choco did not send the trigger.  A
+    beam dump has no expected count (the receiver puts frequencies
+    together in a file): ``written`` once its files stop changing,
+    ``incomplete`` when none came.  Newest first, by the trigger's time,
+    else the files'."""
+    forwards = {k: f for k, f in forwards.items() if bool(f.get("beamformed")) == beamformed}
     rows, seen = [], set()
     for d in root.get("dirs") or []:
         m = RAW_DUMP_NAME_RE.match(d["name"])
@@ -560,10 +576,12 @@ def join_triggers(root: dict, forwards: dict, now: float) -> list[dict]:
                          "event_id": event_id, "trigger": fwd})
     for row in rows:
         fwd = row["trigger"]
-        expected = fwd["files"] if fwd else None
+        expected = fwd["files"] if fwd and not beamformed else None
         last = row["newest"] or (fwd["unix"] if fwd else None)
-        if expected is None:
+        if fwd is None:
             state = None
+        elif last is not None and beamformed and row["files"] and now - last >= DUMP_ARRIVING_S:
+            state = "written"
         elif expected and row["files"] >= expected:
             state = "complete"
         elif last is not None and now - last < DUMP_ARRIVING_S:

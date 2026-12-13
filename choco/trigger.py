@@ -42,6 +42,12 @@ MAX_BODY_BYTES = 2048
 
 FIELDS = ("event_id", "start_unix_seconds", "start_unix_nano", "duration_nano",
           "dm", "dm_error", "file_path")
+#: kotekan's optional fields: ``beamformed`` asks for the formed beams in
+#: place of the inputs, ``beams`` for some of them (default all).
+OPTIONAL_FIELDS = ("beamformed", "beams")
+#: The largest beam number, and the most beams one request may list.
+MAX_BEAM = 255
+MAX_BEAMS = 64
 
 #: What becomes of a trigger: ``forwarded``, or why it was refused.
 #: ``/metrics`` counts each from zero, so the first one after a start is
@@ -192,7 +198,8 @@ def parse_request(data: bytes, cfg: dict, sender: str, now: float) -> dict:
     """The request to forward, rebuilt from *data*, or :class:`Refused`.
 
     Exactly kotekan's seven fields, each of its type and inside the
-    configured limits; the start inside the window around *now* (kotekan
+    configured limits, and optionally ``beamformed`` (true or false) and
+    with it ``beams`` (distinct beam numbers, at most ``MAX_BEAMS``); the start inside the window around *now* (kotekan
     reads a negative start as "now", which a relayed trigger never
     means).  ``file_path`` becomes ``<sender>/YYYY/MM/DD/event_<id>``
     from the start time.
@@ -206,8 +213,9 @@ def parse_request(data: bytes, cfg: dict, sender: str, now: float) -> dict:
                           parse_constant=_no_constants)
     except (ValueError, RecursionError) as e:
         raise Refused("malformed", f"not valid JSON: {e}") from None
-    if not isinstance(body, dict) or set(body) != set(FIELDS):
-        raise Refused("malformed", f"the body must be an object with exactly: {', '.join(FIELDS)}")
+    if not isinstance(body, dict) or not set(FIELDS) <= set(body) <= set(FIELDS + OPTIONAL_FIELDS):
+        raise Refused("malformed", f"the body must be an object with exactly: {', '.join(FIELDS)}; "
+                                   f"and optionally {', '.join(OPTIONAL_FIELDS)}")
 
     event_id = _integer(body, "event_id", 1, _UINT64_MAX)
     seconds = _integer(body, "start_unix_seconds", 0, 2 ** 62)
@@ -220,15 +228,33 @@ def parse_request(data: bytes, cfg: dict, sender: str, now: float) -> dict:
         raise Refused("malformed", "file_path must be plain names (letters, digits, - and _) "
                                    "separated by /")
 
+    beamformed = body.get("beamformed", False)
+    if not isinstance(beamformed, bool):
+        raise Refused("malformed", "beamformed must be true or false")
+    beams = body.get("beams")
+    if beams is not None:
+        if not beamformed:
+            raise Refused("malformed", "beams needs beamformed")
+        if not isinstance(beams, list) or not 1 <= len(beams) <= MAX_BEAMS:
+            raise Refused("malformed", f"beams must be a list of 1 to {MAX_BEAMS} beam numbers")
+        beams = [_integer({"beams": b}, "beams", 0, MAX_BEAM) for b in beams]
+        if len(set(beams)) != len(beams):
+            raise Refused("malformed", "beams names a beam twice")
+
     start = seconds + nano / 1e9
     if not now - cfg["max_age_s"] <= start <= now + cfg["max_ahead_s"]:
         raise Refused("outside_window",
                       f"start is {now - start:+.1f} s before now; accepted from "
                       f"{cfg['max_age_s']:g} s in the past to {cfg['max_ahead_s']:g} s ahead")
     day = datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y/%m/%d")
-    return {"event_id": event_id, "start_unix_seconds": seconds, "start_unix_nano": nano,
-            "duration_nano": duration, "dm": dm, "dm_error": dm_error,
-            "file_path": f"{sender}/{day}/event_{event_id}"}
+    req = {"event_id": event_id, "start_unix_seconds": seconds, "start_unix_nano": nano,
+           "duration_nano": duration, "dm": dm, "dm_error": dm_error,
+           "file_path": f"{sender}/{day}/event_{event_id}"}
+    if beamformed:
+        req["beamformed"] = True
+    if beams is not None:
+        req["beams"] = sorted(beams)
+    return req
 
 
 class TriggerLog:
@@ -323,8 +349,10 @@ def summarize(rec: dict) -> dict:
     start (``start_unix``, at 400 MHz), DM, DM error and length, the
     nodes ``asked`` (None when none were) and the ``answered`` that named
     files, and the ``files`` they named (each reply is kotekan's, an
-    entry per frequency it will send).  A field the record lacks or has
-    in an odd form is None."""
+    entry per frequency it will send; of a beam dump, the frequencies:
+    the receiver writes them into fewer files), whether it asked for the
+    ``beamformed`` dump and its ``beams`` (None for all).  A field the
+    record lacks or has in an odd form is None."""
     try:
         unix = datetime.fromisoformat(rec.get("time")).timestamp()
     except (TypeError, ValueError):
@@ -335,6 +363,7 @@ def summarize(rec: dict) -> dict:
     replies = [r for r in (nodes or {}).values() if isinstance(r, dict)]
     dm, duration = request.get("dm"), request.get("duration_nano")
     dm_error = request.get("dm_error")
+    beams = request.get("beams")
     seconds, nano = request.get("start_unix_seconds"), request.get("start_unix_nano")
 
     def number(x):
@@ -354,4 +383,6 @@ def summarize(rec: dict) -> dict:
         "asked": len(nodes) if nodes is not None else None,
         "answered": sum(1 for r in replies if r),
         "files": sum(len(r) for r in replies),
+        "beamformed": request.get("beamformed") is True,
+        "beams": beams if isinstance(beams, list) and all(map(integer, beams)) else None,
     }

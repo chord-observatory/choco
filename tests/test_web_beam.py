@@ -120,6 +120,30 @@ class TestTriggersPage:
         assert 'src="/triggers/10101.png"' in body              # the newest plot
         assert client.get("/triggers/10101.png").data == b"\x89PNG\r\n\x1a\n"
 
+    def test_a_beam_dump_has_a_plot_per_beam(self, client, app, jobs):
+        login(client)
+        log = app.config["state_dir"] / "server" / "baseband_triggers.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text(json.dumps({
+            "time": "2026-12-13T16:40:00.000+00:00", "sender": "chime", "result": "forwarded",
+            "event_id": 10200, "request": {"dm": 56.8, "beamformed": True, "beams": [0, 3]},
+            "nodes": {"cx/cx1": {"a": 1, "b": 2}}}) + "\n")
+        d = job_dir(app, "dumpplot")
+        (d / "state.json").write_text(json.dumps({"events": {"10200": {
+            "status": "plotted", "files": 1, "expected": 2, "plotted": 100.0,
+            "beams": {"3": {"peak_snr": 9.04, "peak_ms": 1.2}, "0": {"peak_snr": None},
+                      "../x": {}}}}}))
+        (d / "10200_3.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        body = client.get("/triggers").data.decode()
+        partial = client.get("/partials/triggers").data.decode()
+        for text in (body, partial):
+            assert "beams 0, 3" in text and "1 (2 freq.)" in text
+            assert 'href="/triggers/10200/3.png">beam 3</a>' in text and "S/N 9.0 at 1.2 ms" in text
+            assert 'href="/triggers/10200/0.png">beam 0</a>' in text
+        assert 'src="/triggers/10200/0.png"' in body and "event 10200, beam 0" in body
+        assert client.get("/triggers/10200/3.png").data == b"\x89PNG\r\n\x1a\n"
+        assert client.get("/triggers/10200/1.png").status_code == 404
+
     def test_api_lists_the_forwards_oldest_first(self, client, app):
         log = app.config["state_dir"] / "server" / "baseband_triggers.jsonl"
         log.parent.mkdir(parents=True)

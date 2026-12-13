@@ -14,6 +14,10 @@ choco_url: https://localhost:5000
 # (choco's vis_files.baseband_raw), as this host mounts it.
 dump_root: /mnt/cs00/data/baseband_raw
 
+# Where it writes the dumps of the beams (a trigger with beamformed):
+# baseband_raw_<event_id>/ again (choco's vis_files.baseband_beams).
+beam_root: /mnt/cs00/data/beams/triggered
+
 # A dump is plotted when none of its files has changed for this long
 # (s).  The receiver closes a file after 60 s without data.
 settle_s: 300

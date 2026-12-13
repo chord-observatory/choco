@@ -232,6 +232,10 @@ vis_files:
   # (baseband_raw_<event_id>/, a file per frequency), listed after the
   # merged dumps with the trigger choco forwarded for each; leave empty for none.
   baseband_raw: /mnt/cs00/data/baseband_raw
+  # The triggered dumps of the beams (a request with "beamformed"), which
+  # the receiver writes the same way under another root, one file per
+  # event; listed after the raw dumps; leave empty for none.
+  baseband_beams: /mnt/cs00/data/beams/triggered
   # The nightly calibration's product directory (jobs/calibration).  The
   # page has one line for the gains of every night there (each night's
   # gain_*.h5 and night.json, which is what the transfer sends to the

@@ -1421,6 +1421,11 @@ def partial_files():
     raw = result.get("baseband_raw")
     triggered = ({"root": raw, "rows": join_triggers(raw, _trigger_log().forwards, time.time())}
                  if raw is not None else None)
+    beams = result.get("baseband_beams")
+    triggered_beams = ({"root": beams, "beamformed": True,
+                        "rows": join_triggers(beams, _trigger_log().forwards, time.time(),
+                                              beamformed=True)}
+                       if beams is not None else None)
     # The calibrated nights are one line, not a table: the gains of every
     # night as one item.
     calibration = result.get("calibration")
@@ -1429,7 +1434,8 @@ def partial_files():
         gains_view = {"root": calibration, "archived": monitor is not None,
                       **gains_item(calibration, monitor.dirs if monitor is not None else None)}
     return render_template("_files_table.html", scan=result, rendered=rendered, views=views,
-                           baseband=baseband_view, triggered=triggered, gains=gains_view,
+                           baseband=baseband_view, triggered=triggered,
+                           triggered_beams=triggered_beams, gains=gains_view,
                            archive=monitor.to_dict() if monitor is not None else None,
                            transfer=_transfer_status(), now_ts=time.time())
 
@@ -3730,13 +3736,26 @@ def beam_waterfall():
 
 def _triggers_context() -> dict:
     """The trigger list, and the dumpplot job's outcome for each event
-    (its ``state.json``, keyed by event id as a string)."""
+    (its ``state.json``, keyed by event id as a string).  The newest
+    plot is ``(event_id, beam)``, the beam None for a dump of the inputs
+    and the lowest for one of the beams."""
     state = read_state_json(_state_root() / "dumpplot" / STATE_NAME) or {}
     plots = state.get("events") if isinstance(state.get("events"), dict) else {}
-    plotted = [(e.get("plotted") or 0, int(k)) for k, e in plots.items()
-               if isinstance(e, dict) and e.get("status") == "plotted" and k.isdigit()]
+    plotted = []
+    for k, e in plots.items():
+        if not (isinstance(e, dict) and e.get("status") == "plotted" and k.isdigit()):
+            continue
+        beams = e.get("beams")
+        if isinstance(beams, dict):
+            numbers = sorted(int(b) for b in beams if isinstance(b, str) and b.isdigit())
+            if not numbers:
+                continue
+            plotted.append((e.get("plotted") or 0, int(k), numbers[0]))
+        else:
+            plotted.append((e.get("plotted") or 0, int(k), None))
+    newest = max(plotted, key=lambda p: p[:2]) if plotted else None
     return {"triggers": list(reversed(_trigger_log().recent)), "plots": plots,
-            "newest_plot": max(plotted)[1] if plotted else None,
+            "newest_plot": newest[1:] if newest else None,
             "utc": lambda ts: time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ts)),
             "now_ts": time.time()}
 
@@ -3758,6 +3777,14 @@ def trigger_png(event_id):
     """The dumpplot job's plot of one event's dump; 404 until drawn.  The
     id is an integer by the route, so the path is the job's own."""
     return _send_png(_state_root() / "dumpplot" / f"{event_id}.png")
+
+
+@bp.route("/triggers/<int:event_id>/<int:beam>.png")
+@login_required
+def trigger_beam_png(event_id, beam):
+    """The dumpplot job's plot of one beam of a beam dump; 404 until
+    drawn.  Both parts are integers by the route."""
+    return _send_png(_state_root() / "dumpplot" / f"{event_id}_{beam}.png")
 
 
 @bp.route("/partials/triggers")

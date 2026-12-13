@@ -231,7 +231,8 @@ def calibration(tmp_path):
     return root
 
 
-def _app(configs_dir, roots, archive=None, baseband=None, calibration=None, baseband_raw=None):
+def _app(configs_dir, roots, archive=None, baseband=None, calibration=None, baseband_raw=None,
+         baseband_beams=None):
     from choco.app import _DEFAULT_CONFIG
     config = dict(_DEFAULT_CONFIG)
     config["vis_files"] = {"roots": [str(r) for r in roots], "ttl": 30}
@@ -243,6 +244,8 @@ def _app(configs_dir, roots, archive=None, baseband=None, calibration=None, base
         config["vis_files"]["calibration"] = str(calibration)
     if baseband_raw:
         config["vis_files"]["baseband_raw"] = str(baseband_raw)
+    if baseband_beams:
+        config["vis_files"]["baseband_beams"] = str(baseband_beams)
     app = create_app(configs_dir=configs_dir, config=config)
     app.config["TESTING"] = True
     app.config["state_dir"] = configs_dir.parent / "state"
@@ -479,6 +482,29 @@ class TestTriggeredTable:
         assert re.search(r'>11</td>.*?chime.*?242\.4.*?0\.1 s.*?class="t-ok"[^>]*>2 of 2<', tail, re.S)
         assert re.search(r'>12</td>.*?class="t-bad"[^>]*>0 of 1<', tail, re.S)
         assert re.search(r">1796422454832</td>.*?not by choco", tail, re.S)
+
+    def test_beam_dumps_have_their_own_table(self, configs_dir, roots, tmp_path):
+        import json
+        raw, beams = tmp_path / "baseband_raw", tmp_path / "beams"
+        raw.mkdir()
+        d = beams / "baseband_raw_21"
+        d.mkdir(parents=True)
+        (d / "baseband_21_0.data").write_bytes(b"d" * 100)
+        os.utime(d / "baseband_21_0.data", (5000, 5000))
+        app = _app(configs_dir, roots, baseband_raw=raw, baseband_beams=beams)
+        log = app.config["state_dir"] / "server" / "baseband_triggers.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text(json.dumps({
+            "time": "2026-11-27T17:31:58.395+00:00", "result": "forwarded", "sender": "chime",
+            "event_id": 21, "request": {"dm": 56.8, "beamformed": True},
+            "nodes": {"cx/a": {"1000": {}, "1001": {}}}}) + "\n")
+        client = app.test_client()
+        login(client)
+        body = client.get("/partials/files").get_data(as_text=True)
+        assert re.search(r"No triggered dumps\.", body[body.index(str(raw)):])
+        tail = body[body.index(str(beams)):]
+        assert re.search(r"1 triggered beam dump ·\s+1 file ·\s+100 B", tail)
+        assert re.search(r'>21</td>.*?chime.*?56\.8.*?class="t-ok"[^>]*>1<', tail, re.S)
 
     def test_absent_without_the_key(self, configs_dir, roots):
         client = _app(configs_dir, roots).test_client()

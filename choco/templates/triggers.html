@@ -40,9 +40,10 @@ img.dumpplot { display: block; max-width: 100%; height: auto; margin: 0.5em 0 1e
     low frequencies. On top, the band sum of the clean channels; beside, each row's noise against the
     radiometer level. Nothing is masked.</p>
 {% if newest_plot is not none %}
-<p class="note">The newest plot, event {{ newest_plot }}:</p>
-<a href="{{ request.script_root }}/triggers/{{ newest_plot }}.png"><img class="dumpplot"
-   src="{{ request.script_root }}/triggers/{{ newest_plot }}.png" alt="Event {{ newest_plot }}, dedispersed"></a>
+{% set event_id, beam = newest_plot %}
+{% set png = request.script_root ~ '/triggers/' ~ event_id ~ ('/' ~ beam if beam is not none else '') ~ '.png' %}
+<p class="note">The newest plot, event {{ event_id }}{% if beam is not none %}, beam {{ beam }}{% endif %}:</p>
+<a href="{{ png }}"><img class="dumpplot" src="{{ png }}" alt="Event {{ event_id }}, dedispersed"></a>
 {% endif %}
 <div id="service-status"
      hx-get="{{ request.script_root }}/partials/service-status/{{ name }}"

@@ -341,6 +341,7 @@ def create_app(
         ttl_s=float(vis_cfg.get("ttl") or DataFileScan.DEFAULT_TTL_S),
         baseband=vis_cfg.get("baseband") or None,
         baseband_raw=vis_cfg.get("baseband_raw") or None,
+        baseband_beams=vis_cfg.get("baseband_beams") or None,
         calibration=vis_cfg.get("calibration") or None,
     )
     # What the remote archive holds of one of those roots and of the

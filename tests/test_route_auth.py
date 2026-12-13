@@ -30,7 +30,8 @@ LOGIN_ONLY_API = {"/api/fpga/gain-data"}
 #: converter may carry a slash, a plain one may not).
 ARGS = {"group": "cx", "node": "cx1", "node_key": "cx/cx1", "action": "start", "mode": "maintenance",
         "name": "bffs", "path:name": "cx/cx1.yaml", "root": "subset", "acq": "acq_x",
-        "shard": "e0000", "root_idx": "0", "filename": "choco.css", "event_id": "10106"}
+        "shard": "e0000", "root_idx": "0", "filename": "choco.css", "event_id": "10106",
+        "beam": "0"}
 
 REMOTE = {"environ_base": {"REMOTE_ADDR": "10.222.0.54"}}
 LOCAL = {"environ_base": {"REMOTE_ADDR": "127.0.0.1"}}

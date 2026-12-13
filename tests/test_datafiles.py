@@ -228,6 +228,13 @@ class TestDataFileScan:
         scan.poll_once()
         assert [s["path"] for s in scan.root_status][-1] == str(raw)
         assert DataFileScan(roots).get()["baseband_raw"] is None
+        beams = tmp_path / "beams"
+        (beams / "baseband_raw_43").mkdir(parents=True)
+        (beams / "baseband_raw_43" / "baseband_43_0.data").write_bytes(b"x" * 30)
+        result = DataFileScan(roots, baseband_raw=raw, baseband_beams=beams).get()
+        assert result["baseband_raw"]["files"] == 2
+        assert [d["name"] for d in result["baseband_beams"]["dirs"]] == ["baseband_raw_43"]
+        assert result["baseband_beams"]["bytes"] == 30
 
     def test_cached_until_stale(self, roots):
         scan = DataFileScan(roots, ttl_s=1000)
@@ -633,6 +640,22 @@ class TestJoinTriggers:
         # Not sent by choco: no trigger, no verdict, dated by its files.
         assert rows[9]["trigger"] is None and rows[9]["state"] is None
         assert rows[9]["when"] == 2990.0
+
+    def test_beam_dumps_join_their_own_root(self):
+        """A beam dump's directory has the raw dumps' name under another
+        root; each table takes only the triggers of its kind."""
+        now = 10_000.0
+        beam = {**_fwd(1, 928, 1000.0), "beamformed": True}
+        forwards = {1: beam, 2: {**beam, "event_id": 2}, 3: {**beam, "event_id": 3},
+                    4: _fwd(4, 928, 1000.0)}
+        root = {"dirs": [_dump(1, 1, 2000.0), _dump(2, 1, now - 10)]}
+        rows = {r["event_id"]: r for r in join_triggers(root, forwards, now, beamformed=True)}
+        assert rows[1]["state"] == "written" and rows[1]["expected"] is None
+        assert rows[2]["state"] == "arriving"
+        assert rows[3]["state"] == "incomplete" and rows[3]["files"] == 0
+        assert 4 not in rows
+        raw = {r["event_id"] for r in join_triggers({"dirs": []}, forwards, now)}
+        assert raw == {4}
 
     def test_no_file_yet_after_a_fresh_trigger_is_arriving(self):
         now = 10_000.0

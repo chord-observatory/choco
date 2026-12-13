@@ -14,6 +14,11 @@ the requested window lines up at every frequency (the margins kotekan
 adds for the DM error widen it at low frequencies: the hourglass).
 One dump per run: reading one is minutes of NFS.
 
+A trigger with ``beamformed`` asked for the formed beams in place of the
+inputs.  Their dump is a directory of the same name under
+``beam_root``, read with ``choco.beamdump``, and each beam is drawn the
+same way from the power of its two polarizations: ``<event_id>_<beam>.png``.
+
 A trigger whose nodes named no files is not looked at; one whose files
 do not appear in ``give_up_s`` is recorded as ``no_files``; a dump that
 cannot be read or drawn is recorded as ``failed`` and not tried again.
@@ -34,6 +39,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from choco import beamdump
 from choco.acqtree import COARSE_CHANNEL_MHZ, RAW_DUMP_FILE_RE
 from choco.jobclient import (STATE_NAME, Degraded, atomic_output, failure, get_json,
                              job_state_dir, setup_logging, single_run, write_json_atomic,
@@ -48,6 +54,7 @@ log = logging.getLogger("dumpplot")
 DEFAULTS = {
     "choco_url": "https://localhost:5000",
     "dump_root": "/mnt/cs00/data/baseband_raw",
+    "beam_root": "/mnt/cs00/data/beams/triggered",
     "settle_s": 300,
     "give_up_s": 3600,
     "procs": 2,
@@ -84,11 +91,12 @@ def load_config(path) -> dict:
         if not isinstance(loaded, dict):
             raise ValueError(f"{path}: top level must be a mapping")
         cfg.update({k: v for k, v in loaded.items() if v is not None})
-    for key in ("choco_url", "dump_root"):
+    for key in ("choco_url", "dump_root", "beam_root"):
         if not isinstance(cfg[key], str) or not cfg[key]:
             raise ValueError(f"{key} must be a string")
-    if not cfg["dump_root"].startswith("/"):
-        raise ValueError("dump_root must be an absolute path")
+    for key in ("dump_root", "beam_root"):
+        if not cfg[key].startswith("/"):
+            raise ValueError(f"{key} must be an absolute path")
     for key in ("settle_s", "give_up_s", "procs"):
         if isinstance(cfg[key], bool) or not isinstance(cfg[key], (int, float)) or cfg[key] <= 0:
             raise ValueError(f"{key} must be a positive number")
@@ -132,6 +140,12 @@ def reduce_dump(files, procs: int) -> dict:
     sample) and ``power`` (channel x sample, NaN-padded), by frequency."""
     with multiprocessing.get_context("fork").Pool(procs) as pool:
         res = [r for r in pool.imap_unordered(reduce_file, files, chunksize=4) if r]
+    return _stack([(r[0], r[3] + (r[1] - r[4]) * SEQ_S, r[2]) for r in res])
+
+
+def _stack(res) -> dict:
+    """``(freq_id, unix of the first sample, power)`` per channel, as
+    :func:`reduce_dump` returns them."""
     if not res:
         raise ValueError("no file of the dump holds a frame")
     res.sort(key=lambda r: r[0])
@@ -140,8 +154,29 @@ def reduce_dump(files, procs: int) -> dict:
     for i, r in enumerate(res):
         power[i, : r[2].size] = r[2]
     return {"freq_mhz": np.array([r[0] for r in res]) * COARSE_CHANNEL_MHZ,
-            "t_start": np.array([r[3] + (r[1] - r[4]) * SEQ_S for r in res]),
-            "power": power}
+            "t_start": np.array([r[1] for r in res]), "power": power}
+
+
+def reduce_beam_dump(files) -> dict:
+    """Every frequency of a beam dump's files, by beam: ``{beam: ...}``,
+    each as :func:`reduce_dump` returns it.  Power is |X|^2 + |Y|^2 per
+    sample, averaged over DS samples; a sample the file lacks is NaN."""
+    rows: dict[int, list] = {}
+    for path in files:
+        opened = beamdump.open_file(path)
+        for freq_id in opened["freq_ids"]:
+            d = beamdump.read_frequency(opened, freq_id)
+            p = (np.abs(d["voltage"]) ** 2).sum(axis=1)
+            p[~d["valid"]] = np.nan
+            m = p.shape[1] // DS
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)      # an empty block
+                pw = np.nanmean(p[:, : m * DS].reshape(p.shape[0], m, DS), axis=2)
+            for i, beam in enumerate(d["beams"]):
+                rows.setdefault(beam, []).append((freq_id, d["t0_unix"], pw[i]))
+    if not rows:
+        raise ValueError("no file of the dump holds a frame")
+    return {beam: _stack(res) for beam, res in sorted(rows.items())}
 
 
 # --- the plot -----------------------------------------------------------------
@@ -263,6 +298,12 @@ def read_events(state_dir: Path) -> dict:
     return events if isinstance(events, dict) else {}
 
 
+def dump_root(cfg: dict, fwd: dict) -> str:
+    """Where the receiver writes the dump of *fwd*: the beams' root or
+    the inputs'."""
+    return cfg["beam_root"] if fwd.get("beamformed") else cfg["dump_root"]
+
+
 def dump_files(root, event_id: int) -> tuple[list[str], float | None]:
     """The files of a dump and the newest one's mtime (None without any)."""
     d = Path(root) / f"baseband_raw_{event_id}"
@@ -295,7 +336,7 @@ def run(cfg: dict, state_dir, dry_run: bool = False, now: float | None = None) -
         held = events.get(str(event_id), {})
         if held.get("status") in ("plotted", "no_files", "failed"):
             continue
-        files, newest = dump_files(cfg["dump_root"], event_id)
+        files, newest = dump_files(dump_root(cfg, fwd), event_id)
         entry = {"files": len(files), "expected": fwd["files"]}
         since = fwd.get("unix") or fwd.get("start_unix") or now
         if not files:
@@ -331,20 +372,28 @@ def plot_event(cfg: dict, state_dir: Path, fwd: dict, files: list[str]) -> dict:
         return {**entry, "status": "failed", "error": "the trigger has no DM or start time"}
     started = time.monotonic()
     log.info("event %d: reducing %d of %d files", event_id, len(files), fwd["files"])
+    title = (f"event {event_id} ({fwd.get('sender') or '?'}, {utc(fwd['start_unix'])}), "
+             f"DM {fwd['dm']:.1f}")
+    args = (fwd["dm"], fwd["start_unix"], fwd.get("duration_s") or 0.0)
     try:
-        red = reduce_dump(files, int(cfg["procs"]))
-        reduced = time.monotonic() - started
-        title = (f"event {event_id} ({fwd.get('sender') or '?'}, {utc(fwd['start_unix'])}), "
-                 f"DM {fwd['dm']:.1f}")
-        if len(files) < fwd["files"]:
-            title += f": {len(files)} of {fwd['files']} files"
-        facts = plot(red, state_dir / f"{event_id}.png", fwd["dm"], fwd["start_unix"],
-                     fwd.get("duration_s") or 0.0, title)
+        if fwd.get("beamformed"):
+            beams = reduce_beam_dump(files)
+            reduced = time.monotonic() - started
+            facts = {"beams": {str(beam): plot(red, state_dir / f"{event_id}_{beam}.png", *args,
+                                               f"{title}, beam {beam}")
+                               for beam, red in beams.items()}}
+        else:
+            red = reduce_dump(files, int(cfg["procs"]))
+            reduced = time.monotonic() - started
+            if len(files) < fwd["files"]:
+                title += f": {len(files)} of {fwd['files']} files"
+            facts = plot(red, state_dir / f"{event_id}.png", *args, title)
     except (OSError, ValueError, MemoryError) as e:
         log.error("event %d: %s", event_id, e)
         return {**entry, "status": "failed", "error": str(e)}
-    log.info("event %d: plotted, band sum peak %s at %s ms", event_id, facts["peak_snr"],
-             facts["peak_ms"])
+    for beam, f in facts.get("beams", {"-": facts}).items():
+        log.info("event %d%s: plotted, band sum peak %s at %s ms", event_id,
+                 "" if beam == "-" else f" beam {beam}", f["peak_snr"], f["peak_ms"])
     return {**entry, **facts, "status": "plotted", "plotted": time.time(),
             "reduce_s": round(reduced, 1), "total_s": round(time.monotonic() - started, 1)}
 

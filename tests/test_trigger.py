@@ -61,6 +61,26 @@ class TestParseRequest:
         assert req == {**BODY, "file_path": "chime/2025/11/17/event_123456"}
         assert list(req) == list(trigger.FIELDS)
 
+    def test_a_beam_dump_is_passed_on(self):
+        req = _parse(beamformed=True, beams=[3, 0])
+        assert req == {**BODY, "file_path": "chime/2025/11/17/event_123456",
+                       "beamformed": True, "beams": [0, 3]}
+        assert _parse(beamformed=True)["beamformed"] is True
+        assert "beamformed" not in _parse(beamformed=False)
+
+    @pytest.mark.parametrize("change", [
+        {"beams": [0]}, {"beamformed": False, "beams": [0]}, {"beamformed": "yes"},
+        {"beamformed": 1}, {"beamformed": True, "beams": []},
+        {"beamformed": True, "beams": [1, 1]}, {"beamformed": True, "beams": [-1]},
+        {"beamformed": True, "beams": [trigger.MAX_BEAM + 1]},
+        {"beamformed": True, "beams": "0"}, {"beamformed": True, "beams": [True]},
+        {"beamformed": True, "beams": [0.0]},
+        {"beamformed": True, "beams": list(range(trigger.MAX_BEAMS + 1))},
+    ])
+    def test_a_bad_beam_request_is_refused(self, change):
+        with pytest.raises(trigger.Refused):
+            _parse(**change)
+
     @pytest.mark.parametrize("change", [
         {"event_id": 0}, {"event_id": 2 ** 64}, {"event_id": 1.0}, {"event_id": True},
         {"event_id": "1"}, {"start_unix_seconds": -1}, {"start_unix_nano": 10 ** 9},
@@ -131,6 +151,13 @@ class TestTriggerLog:
             assert fwd["dm_error"] == 0.5 and fwd["start_unix"] == int(NOW) - 20 + 0.25
             assert (fwd["asked"], fwd["answered"], fwd["files"]) == (3, 1, 2)
             assert fwd["unix"] is not None and list(again.forwards) == [7]
+
+    def test_a_beam_dump_is_summarized_as_one(self, tmp_path):
+        log = trigger.TriggerLog(tmp_path / "log.jsonl")
+        log.record("forwarded", event_id=7, request={**BODY, "beamformed": True, "beams": [1]})
+        log.record("forwarded", event_id=8, request=BODY)
+        assert (log.forwards[7]["beamformed"], log.forwards[7]["beams"]) == (True, [1])
+        assert (log.forwards[8]["beamformed"], log.forwards[8]["beams"]) == (False, None)
 
     def test_recent_records_newest_last_across_a_restart(self, tmp_path):
         path = tmp_path / "log.jsonl"
