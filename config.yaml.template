@@ -273,19 +273,20 @@ vis_files:
 #   groups: [cx]                    # node groups that get the trigger
 #   max_duration_s: 10              # duration_nano above this is refused
 #   max_dm: 10000
-#   max_dm_error: 500
+#   max_dm_error: 5                 # widens the 150 MHz channel by up to 1.6 s
 #   max_age_s: 120                  # the start may lie this far in the past
 #   max_ahead_s: 10                 # ... and this far ahead (clock error)
-#   write_mb_s: 300                 # how fast the dumps are written to disk, both kinds together
-#   max_backlog_gb: 145             # a dump of the beams that would leave more than this
-#                                   # forwarded and not yet written is refused (429): the
-#                                   # nodes' beam dump buffers
-#   max_gb_per_day: 3000            # ... and one past this in the last 24 h (429)
-#   sweep_s_per_dm: 0.158           # a dump of the inputs is refused (429) while the last one
-#                                   # is read out, for this per pc cm^-3 of its DM (400 MHz to
-#                                   # 150 MHz), and written
+#   write_mb_s: 300                 # dumps of the beams: forwarded bytes drain at this rate,
+#   max_backlog_gb: 145             # and one that would leave more than this not drained is
+#                                   # refused (429). At most max_backlog_gb + write_mb_s x T
+#                                   # in any time T; 145 is the nodes' beam dump buffers
+#   raw_write_mb_s: 300             # a dump of the inputs is refused (429) while the last one
+#   sweep_s_per_dm: 0.158           # is read out, for this per pc cm^-3 of its DM (400 MHz to
+#                                   # 150 MHz), and written at raw_write_mb_s
+#   max_gb_per_day: 3000            # both kinds: one past this in the last 24 h is refused (429)
 #   node_timeout_s: 2               # one attempt per node; a late trigger is useless
 #   # kotekan's dump geometry, to size a request (config/chord/telescope.j2, pathfinder.j2):
+#   min_freq_mhz: 150               # the lowest channel; 0.1953125 MHz apart
 #   channels: 7424
 #   beams: 16                       # a dump of the beams without `beams` has all of them
 #   beam_frame_samples: 8192        # bb_dump_samples_per_frame

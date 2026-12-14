@@ -62,15 +62,17 @@ DEFAULTS = {
     "groups": ["cx"],           # node groups a trigger is forwarded to
     "max_duration_s": 10.0,
     "max_dm": 10000.0,
-    "max_dm_error": 500.0,
+    "max_dm_error": 5.0,        # widens the 150 MHz channel by up to 1.6 s
     "max_age_s": 120.0,         # how far in the past the start may be
     "max_ahead_s": 10.0,        # ... and in the future (clock error)
-    "write_mb_s": 300.0,        # how fast the dumps of both kinds are written, together
-    "max_backlog_gb": 145.0,    # forwarded and not yet written, for a dump of the beams
-    "max_gb_per_day": 3000.0,   # forwarded in the last 24 h
+    "write_mb_s": 300.0,        # dumps of the beams: the backlog drains at this rate
+    "max_backlog_gb": 145.0,    # ... and may not pass this
+    "raw_write_mb_s": 300.0,    # a dump of the inputs is written at this rate
+    "max_gb_per_day": 3000.0,   # both kinds, forwarded in the last 24 h
     "sweep_s_per_dm": 0.158,    # a dump of the inputs is read out for this per pc cm^-3
     "node_timeout_s": 2.0,
     # kotekan's dump geometry (config/chord/telescope.j2 and pathfinder.j2)
+    "min_freq_mhz": 150.0,      # the lowest channel; the others follow at 0.1953125 MHz
     "channels": 7424,
     "beams": 16,
     "beam_frame_samples": 8192,
@@ -83,6 +85,12 @@ DEFAULTS = {
 SAMPLE_RATE_HZ = 195312.5
 #: Bytes of a sample of one beam: two polarizations, int8 real and imaginary.
 BEAM_BYTES_PER_SAMPLE = 4
+#: kotekan's BasebandMetadata, sent and written with every frame.
+METADATA_BYTES = 96
+#: kotekan's dispersion delay constant (s MHz^2 per pc cm^-3) and the
+#: reference frequency of a request's start (basebandApiManager).
+KDM_S = 4.148808e3
+REF_FREQ_MHZ = 400.0
 DAY_S = 86400.0
 
 _MIN_SECRET_LEN = 32
@@ -133,7 +141,8 @@ def parse_config(raw, proxy_secret: str | None = None) -> dict | None:
     out = {"peer": peer, "secret": secret,
            "senders": frozenset(cfg["senders"]), "groups": frozenset(cfg["groups"])}
     for key in ("max_duration_s", "max_dm", "max_dm_error", "max_age_s", "max_ahead_s",
-                "node_timeout_s", "write_mb_s", "max_backlog_gb", "max_gb_per_day"):
+                "node_timeout_s", "write_mb_s", "max_backlog_gb", "raw_write_mb_s",
+                "max_gb_per_day", "min_freq_mhz"):
         value = cfg[key]
         if isinstance(value, bool) or not isinstance(value, (int, float)) \
                 or not math.isfinite(value) or value <= 0:
@@ -157,22 +166,28 @@ def parse_config(raw, proxy_secret: str | None = None) -> dict | None:
 def dump_bytes(cfg: dict, req: dict) -> int:
     """The bytes the nodes send for *req*, every node together.
 
-    Each frequency's span is cut to ``max_dump_samples``, as kotekan
-    cuts it, and sent in whole frames, padded: a span of n samples
-    touches at most n / frame + 1 of them.  The span's growth with the
-    DM error is not counted.
+    Each frequency's span is the duration widened by the delay between
+    DM - ``dm_error`` and DM + ``dm_error`` at that frequency, as kotekan
+    widens it, cut to ``max_dump_samples``, and sent in whole frames,
+    padded, each with its metadata: a span of n samples touches at most
+    n / frame + 1 of them.
     """
-    samples = min(math.ceil(req["duration_nano"] * 1e-9 * SAMPLE_RATE_HZ),
-                  cfg["max_dump_samples"])
+    duration = req["duration_nano"] * 1e-9
+    widening = 2 * KDM_S * req["dm_error"]
     if req.get("beamformed"):
         frame = cfg["beam_frame_samples"]
         beams = min(len(req["beams"]), cfg["beams"]) if "beams" in req else cfg["beams"]
-        per_sample = BEAM_BYTES_PER_SAMPLE * beams
+        frame_bytes = beams * (frame * BEAM_BYTES_PER_SAMPLE + METADATA_BYTES)
     else:
         frame = cfg["raw_frame_samples"]
-        per_sample = cfg["raw_bytes_per_sample"]
-    frames = -(-samples // frame) + 1
-    return cfg["channels"] * frames * frame * per_sample
+        frame_bytes = frame * cfg["raw_bytes_per_sample"] + METADATA_BYTES
+    frames = 0
+    for i in range(cfg["channels"]):
+        freq = cfg["min_freq_mhz"] + i * SAMPLE_RATE_HZ * 1e-6
+        span = duration + widening * abs(freq ** -2 - REF_FREQ_MHZ ** -2)
+        samples = min(math.ceil(span * SAMPLE_RATE_HZ) + 1, cfg["max_dump_samples"])
+        frames += -(-samples // frame) + 1
+    return frames * frame_bytes
 
 
 def authorized(cfg: dict, remote_addr: str | None, supplied: str | None) -> bool:
@@ -339,10 +354,10 @@ class TriggerLog:
             self._busy_until = max(self._busy_until, busy_until)
         unix = summarize(rec)["unix"]
         size, backlog = rec.get("bytes"), rec.get("backlog_bytes")
-        if unix is None or not isinstance(size, int) or not isinstance(backlog, (int, float)):
+        if unix is None or not isinstance(size, int):
             return
         self._sent.append((unix, size))
-        if unix >= self._backlog_at:
+        if isinstance(backlog, (int, float)) and unix >= self._backlog_at:
             self._backlog, self._backlog_at = float(backlog), unix
 
     def claim(self, event_id: int, now: float, cfg: dict, size: int, raw: bool,
@@ -351,13 +366,15 @@ class TriggerLog:
         or say why not and in how many seconds to try again.
 
         - ``duplicate``: it already was.
-        - ``too_soon``: a dump of the inputs while the last one is still
-          read out (``sweep_s_per_dm`` per unit of its DM) or still
-          written: a node reads out one at a time and holds 1.3 of them.
-          A dump of the beams that would take the backlog of dumps not
-          yet written past ``max_backlog_gb``, the nodes' buffers.  The
-          backlog drains at ``write_mb_s``, which both kinds share.
-        - ``daily_limit``: more than ``max_gb_per_day`` in the last 24 h.
+        - ``too_soon``: a dump of the beams that would take their backlog
+          (forwarded, draining at ``write_mb_s``) past
+          ``max_backlog_gb``.  A dump of the inputs while the last one is
+          still read out (``sweep_s_per_dm`` per unit of its DM) or
+          written (at ``raw_write_mb_s``): a node reads out one at a time
+          and holds 1.3 of them.  The two kinds have their own buffers,
+          so neither waits for the other.
+        - ``daily_limit``: both kinds together past ``max_gb_per_day`` in
+          the last 24 h.
 
         On success the second value holds the fields for the
         ``forwarded`` record, from which a restart reads the budget back;
@@ -384,12 +401,15 @@ class TriggerLog:
                     if excess <= 0:
                         return "daily_limit", {"retry_after_s": unix + DAY_S - now}
             self._forwarded.add(event_id)
-            self._backlog, self._backlog_at = backlog + size, now
             self._sent.append((now, size))
-            fields = {"bytes": size, "backlog_bytes": round(self._backlog)}
+            fields = {"bytes": size}
             if raw:
-                self._busy_until = now + cfg["sweep_s_per_dm"] * dm + self._backlog / rate
+                self._busy_until = (now + cfg["sweep_s_per_dm"] * dm
+                                    + size / (cfg["raw_write_mb_s"] * 1e6))
                 fields["busy_until"] = round(self._busy_until, 3)
+            else:
+                self._backlog, self._backlog_at = backlog + size, now
+                fields["backlog_bytes"] = round(self._backlog)
             return None, fields
 
     def _remember(self, rec: dict) -> None:

@@ -94,7 +94,7 @@ class TestParseRequest:
         {"event_id": 0}, {"event_id": 2 ** 64}, {"event_id": 1.0}, {"event_id": True},
         {"event_id": "1"}, {"start_unix_seconds": -1}, {"start_unix_nano": 10 ** 9},
         {"duration_nano": 0}, {"duration_nano": 10 ** 10 + 1}, {"dm": -1}, {"dm": 1e9},
-        {"dm": "350"}, {"dm_error": 500.1}, {"dm_error": -0.1},
+        {"dm": "350"}, {"dm_error": 5.1}, {"dm_error": -0.1},
         {"file_path": "../x"}, {"file_path": "/abs"}, {"file_path": "a//b"},
         {"file_path": "a.b"}, {"file_path": 3}, {"file_path": "a" * 200},
         {"extra": 1},
@@ -104,8 +104,8 @@ class TestParseRequest:
             _parse(**change)
 
     def test_the_limits_themselves_pass(self):
-        req = _parse(duration_nano=10 ** 10, dm_error=500, dm=0)
-        assert req["duration_nano"] == 10 ** 10 and req["dm_error"] == 500.0
+        req = _parse(duration_nano=10 ** 10, dm_error=5, dm=0)
+        assert req["duration_nano"] == 10 ** 10 and req["dm_error"] == 5.0
 
     @pytest.mark.parametrize("body", [
         b"", b"[]", b"null", b"{", b"\xff\xfe",
@@ -149,19 +149,38 @@ class TestParseRequest:
 
 
 class TestDumpBytes:
+    BEAM_FRAME = 8192 * 4 + 96              # a frame of one beam and its metadata
+    RAW_FRAME = 4096 * 128 + 96
+
     def test_the_measured_beam_dump(self):
         """2026-12-13: two beams, 0.5 s, 13 frames of every frequency, 6.34 GB."""
-        req = {"duration_nano": 500_000_000, "beamformed": True, "beams": [0, 1]}
-        assert trigger.dump_bytes(CFG, req) == 7424 * 2 * 13 * 32768
+        req = {"duration_nano": 500_000_000, "dm_error": 0.0, "beamformed": True,
+               "beams": [0, 1]}
+        assert trigger.dump_bytes(CFG, req) == 7424 * 2 * 13 * self.BEAM_FRAME
 
     def test_the_longest_dumps(self):
-        long = {"duration_nano": 10 ** 10}
-        assert trigger.dump_bytes(CFG, long) == 7424 * 73 * 4096 * 128
-        assert trigger.dump_bytes(CFG, {**long, "beamformed": True}) == 274688 * 16 * 32768
+        long = {"duration_nano": 10 ** 10, "dm_error": 0.0}
+        assert trigger.dump_bytes(CFG, long) == 7424 * 73 * self.RAW_FRAME
+        assert trigger.dump_bytes(CFG, {**long, "beamformed": True}) == \
+            274688 * 16 * self.BEAM_FRAME
 
     def test_a_beam_the_nodes_lack_is_not_counted(self):
-        req = {"duration_nano": 1000, "beamformed": True, "beams": list(range(20))}
-        assert trigger.dump_bytes(CFG, req) == 7424 * 16 * 2 * 32768
+        req = {"duration_nano": 1000, "dm_error": 0.0, "beamformed": True,
+               "beams": list(range(20))}
+        assert trigger.dump_bytes(CFG, req) == 7424 * 16 * 2 * self.BEAM_FRAME
+
+    def test_the_dm_error_widens_the_low_channels_as_kotekan_does(self):
+        req = {"duration_nano": 1000, "beamformed": True, "beams": [0]}
+        assert trigger.dump_bytes(CFG, {**req, "dm_error": 0.0}) == 7424 * 2 * self.BEAM_FRAME
+        # 150 MHz: 2 x 4149 s MHz^2 x 5 x (1/150^2 - 1/400^2) = 1.58 s, cut to 1.5 s
+        cfg = trigger.parse_config({**BLOCK, "channels": 1})
+        assert trigger.dump_bytes(cfg, {**req, "dm_error": 5.0}) == 37 * self.BEAM_FRAME
+        # 400 MHz, the reference: no widening
+        cfg = trigger.parse_config({**BLOCK, "channels": 1, "min_freq_mhz": 400})
+        assert trigger.dump_bytes(cfg, {**req, "dm_error": 5.0}) == 2 * self.BEAM_FRAME
+        # the whole band: every channel but those near 400 MHz is wider
+        wide = trigger.dump_bytes(CFG, {**req, "dm_error": 1.0})
+        assert 7424 * 2 * self.BEAM_FRAME < wide < 7424 * 9 * self.BEAM_FRAME
 
 
 class TestTriggerLog:
@@ -229,21 +248,24 @@ class TestTriggerLog:
         assert _claim(log, 2, NOW + 17, 50 * gb) is None        # 5.1 GB written by then
         assert _claim(log, 3, NOW + 17, 1 * gb) == "too_soon"
 
-    def test_a_dump_of_the_inputs_waits_for_the_last_one_and_the_backlog(self, tmp_path):
+    def test_a_dump_of_the_inputs_waits_for_the_last_one(self, tmp_path):
         log = trigger.TriggerLog(tmp_path / "log.jsonl")
         gb = 10 ** 9
-        assert _claim(log, 1, NOW, 30 * gb) is None              # beams
-        reason, fields = log.claim(2, NOW, CFG, 60 * gb, True, 100.0)
-        assert reason is None and fields["bytes"] == 60 * gb
-        # read out for 15.8 s, then written behind the beams: 90 GB at 300 MB/s
-        assert fields["busy_until"] == pytest.approx(NOW + 15.8 + 300)
-        assert _claim(log, 3, NOW + 315, 1 * gb, raw=True) == "too_soon"
-        assert _claim(log, 3, NOW + 316, 1 * gb, raw=True) is None
+        reason, fields = log.claim(1, NOW, CFG, 60 * gb, True, 100.0)
+        assert reason is None and fields == {"bytes": 60 * gb,
+                                             "busy_until": pytest.approx(NOW + 15.8 + 200)}
+        assert _claim(log, 2, NOW + 215, gb, raw=True) == "too_soon"
+        assert _claim(log, 2, NOW + 216, gb, raw=True) is None
 
-    def test_a_dump_of_the_inputs_is_not_held_to_the_beam_backlog(self, tmp_path):
+    def test_the_two_kinds_do_not_wait_for_each_other(self, tmp_path):
+        """Each has its own buffers on the nodes; only the daily volume is shared."""
         log = trigger.TriggerLog(tmp_path / "log.jsonl")
         assert _claim(log, 1, NOW, 284 * 10 ** 9, raw=True) is None
-        assert _claim(log, 2, NOW, 10 ** 9) == "too_soon"        # but beams wait behind it
+        assert _claim(log, 2, NOW, 140 * 10 ** 9) is None
+        assert _claim(log, 3, NOW, 10 ** 9, raw=True) == "too_soon"
+        log = trigger.TriggerLog(tmp_path / "other.jsonl")
+        assert _claim(log, 1, NOW, 140 * 10 ** 9) is None
+        assert _claim(log, 2, NOW, 284 * 10 ** 9, raw=True) is None
 
     def test_the_daily_limit(self, tmp_path):
         log = trigger.TriggerLog(tmp_path / "log.jsonl")
@@ -259,12 +281,16 @@ class TestTriggerLog:
         path = tmp_path / "log.jsonl"
         log = trigger.TriggerLog(path)
         now = time.time()
-        reason, fields = log.claim(1, now, CFG, 100 * 10 ** 9, True, 0.0)
-        log.record("forwarded", sender="chime", event_id=1, **fields)
+        gb = 10 ** 9
+        for event_id, size, raw in ((1, 100 * gb, True), (2, 140 * gb, False)):
+            reason, fields = log.claim(event_id, now, CFG, size, raw, 0.0)
+            log.record("forwarded", sender="chime", event_id=event_id, **fields)
         again = trigger.TriggerLog(path)
-        assert _claim(again, 2, now + 1, 50 * 10 ** 9) == "too_soon"
-        assert _claim(again, 2, now + 1, 10 ** 9, raw=True) == "too_soon"
-        assert _claim(again, 2, now + 400, 10 ** 9, raw=True) is None
+        assert _claim(again, 3, now + 1, 10 * gb) == "too_soon"
+        assert _claim(again, 3, now + 1, gb, raw=True) == "too_soon"
+        assert _claim(again, 3, now + 400, gb, raw=True) is None
+        cfg = trigger.parse_config({**BLOCK, "max_gb_per_day": 250})
+        assert _claim(again, 4, now + 1000, 20 * gb, cfg=cfg) == "daily_limit"
 
 
 @pytest.fixture
@@ -364,13 +390,14 @@ class TestRoute:
         _kotekan(app)
         assert _post(client).status_code == 202
         resp = _post(client, body={**BODY, "event_id": 123457})
-        size = 7424 * 6 * 4096 * 128                  # 0.1 s of every input: 23 GB
+        size = trigger.dump_bytes(app.config["trigger_cfg"], BODY)   # 0.1 s of every input
+        assert 23e9 < size < 40e9                     # widened by its DM error of 0.5
         busy = 0.158 * BODY["dm"] + size / 300e6
         assert resp.status_code == 429 and int(resp.headers["Retry-After"]) == math.ceil(busy)
         assert len(_sent()) == 2
         assert [r["result"] for r in _records(app)] == ["forwarded", "too_soon"]
         rec = _records(app)[0]
-        assert (rec["bytes"], rec["backlog_bytes"]) == (size, size)
+        assert rec["bytes"] == size and "backlog_bytes" not in rec
         assert rec["busy_until"] == pytest.approx(NOW + busy)
 
     @responses.activate
@@ -407,12 +434,12 @@ class TestRoute:
     @responses.activate
     def test_no_result_is_outside_the_counted_ones(self, app, client):
         _kotekan(app)
-        app.config["trigger_cfg"] = trigger.parse_config({**BLOCK, "max_gb_per_day": 25})
-        _post(client)                                              # forwarded, 23 GB
+        app.config["trigger_cfg"] = trigger.parse_config({**BLOCK, "max_gb_per_day": 30})
+        _post(client)                                              # forwarded, 28 GB
         _post(client)                                              # duplicate
         _post(client, body={**BODY, "event_id": 123457})           # too_soon
         _post(client, body={**BODY, "event_id": 123458, "duration_nano": 500_000_000,
-                            "beamformed": True, "beams": [0, 1]})  # daily_limit, 6.3 GB
+                            "beamformed": True, "beams": [0, 1]})  # daily_limit, 7 GB
         _post(client, body={**BODY, "file_path": "../../etc"})     # malformed
         _post(client, body={**BODY, "dm": 1e9})                    # out_of_range
         _post(client, body={**BODY, "start_unix_seconds": 1})      # outside_window
