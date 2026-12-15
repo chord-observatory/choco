@@ -108,6 +108,8 @@ class WiringRow:
     nic_port: int | None = None
     notes: str = ""
     slot_unknown: bool = False
+    #: The port at the other end, for a link between the two switches.
+    peer_port: str = ""
 
     @property
     def is_board(self) -> bool:
@@ -150,7 +152,7 @@ def parse_wiring(text: str) -> tuple[list[WiringRow], list[str]]:
     reader = csv.DictReader(io.StringIO("\n".join(lines)))
     need = {"switch_port", "crate_slot", "node", "nic_port"}
     if not reader.fieldnames or not need <= {f.strip() for f in reader.fieldnames}:
-        return [], [f"header must name {', '.join(sorted(need))} (and optionally notes)"]
+        return [], [f"header must name {', '.join(sorted(need))} (and optionally notes, peer_port)"]
     seen_port: set[str] = set()
     seen_slot: set[int] = set()
     seen_nic: set[tuple[str, int]] = set()
@@ -185,7 +187,7 @@ def parse_wiring(text: str) -> tuple[list[WiringRow], list[str]]:
                 continue
             if not nic:
                 seen_port.add(port)
-                rows.append(WiringRow(port, node=node, notes=row.get("notes", "")))
+                rows.append(WiringRow(port, node=node, notes=row.get("notes", ""), peer_port=row.get("peer_port", "")))
                 continue
             if (node, int(nic)) in seen_nic:
                 errors.append(f"{where}: {node} port {nic} is listed twice")
@@ -287,7 +289,10 @@ _SWITCH_QUERIES = {
     "discards": "sum by (interface, direction) (rate(switch_interface_discards_total{sw}[5m]))",
     "fec_corr": "rate(switch_interface_fec_corrected_codewords_total{sw}[5m])",
     "fec_unc": "rate(switch_interface_fec_uncorrected_codewords_total{sw}[5m])",
-    "rx_dbm": "min by (interface) (switch_interface_rx_power_dbm{sw})",
+    # the weakest lane; of a link that is up the weakest lit one, since a
+    # single-lane optic (100GBASE-DR) reports its three absent lanes at -30
+    "rx_dbm": "min by (interface) (switch_interface_rx_power_dbm{sw} > -29 and on (interface) "
+              "switch_interface_up{sw} == 1) or min by (interface) (switch_interface_rx_power_dbm{sw})",
 }
 #: PDU outlet names of the devices that are not hosts (a host's outlets
 #: carry its name).
@@ -527,7 +532,7 @@ _IF_COUNTERS = {
 }
 _SENSOR_NAME = "1.3.6.1.2.1.47.1.1.1.1.2"
 _SENSOR_VALUE = "1.3.6.1.2.1.99.1.1.1.4"
-_RX_SENSOR_RE = re.compile(r"^DOM RX Power Sensor for (etp\d+[a-d]?)/\d+$")
+_RX_SENSOR_RE = re.compile(r"^DOM RX Power Sensor for (etp\d+)([a-d]?)/(\d+)$")
 #: The window of the SNMP switch's rates.
 SNMP_WINDOW_S = 60.0
 
@@ -580,7 +585,12 @@ class SwitchSnmp:
                 continue
             m = _RX_SENSOR_RE.match(name)
             if m and int(v):                        # 1e-4 mW; 0 from a lane or cable without light
-                e = slow.setdefault(m.group(1), {})
+                port, sub, lane = m.group(1), m.group(2), int(m.group(3))
+                if sub:     # a breakout module's lanes all carry its first port's name: one lane a port
+                    if lane > 4:
+                        continue
+                    port += "abcd"[lane - 1]
+                e = slow.setdefault(port, {})
                 e["rx_dbm"] = min(10 * math.log10(int(v) / 1e4), e.get("rx_dbm", math.inf))
             elif name.startswith("Power for PSU"):  # mW
                 watts.append(int(v) / 1e3)
@@ -1088,6 +1098,7 @@ class InstrumentMonitor(PolledMonitor):
             entry = switch.setdefault(r["metric"].get("interface", "?"), {})
             entry["type"] = r["metric"].get("type")
             entry["speed"] = r["metric"].get("speed")
+            entry["vlan"] = r["metric"].get("vlan")
         for r in self._query(f"switch_interface_status_info{sw}"):
             entry = switch.setdefault(r["metric"].get("interface", "?"), {})
             entry["status"] = r["metric"].get("status")
@@ -1283,7 +1294,8 @@ def overview(boards: list[dict], wiring: Wiring, switch: dict, nics: dict,
     ``board_ports`` are the ports that receive a board nobody has recorded
     the slot of; ``links`` the ports of the other devices the wiring table
     names (the nodes' 25G ports, the GNSS node, the two switches' link, the
-    receivers).
+    receivers).  ``trunks`` pairs the two ends of each link between the
+    switches; ``dell_links`` and ``arista_links`` are the rest of ``links``.
     """
     by_slot = wiring.by_slot()
     by_port = wiring.by_port()
@@ -1330,11 +1342,16 @@ def overview(boards: list[dict], wiring: Wiring, switch: dict, nics: dict,
     def port_row(r):
         stats = switch.get(r.switch_port)
         tone, word = port_state(r, stats)
-        return {"port": r.switch_port, "switch": switch_of(r.switch_port), "name": r.node, "notes": r.notes,
+        return {"port": r.switch_port, "switch": switch_of(r.switch_port), "name": r.node, "notes": r.notes, "peer": r.peer_port,
                 "tone": tone, "word": word, "stats": stats or {}}
     in_order = sorted(wiring.rows, key=lambda r: port_key(r.switch_port))
     board_ports = [port_row(r) for r in in_order if r.slot_unknown]
     device_links = [port_row(r) for r in in_order if r.node and not r.is_nic]
+    # the fibres between the switches: one entry a link, the Dell's end first
+    link_at = {p["port"]: p for p in device_links}
+    trunks = [{"dell": p, "arista": link_at[p["peer"]]} for p in device_links
+              if p["port"].startswith("etp") and p["peer"] in link_at]
+    paired = {end["port"] for t in trunks for end in t.values()}
     table = []
     for name in sorted(set(switch) | set(by_port), key=port_key):
         if not name.startswith(("Ethernet", "etp")):
@@ -1352,6 +1369,8 @@ def overview(boards: list[dict], wiring: Wiring, switch: dict, nics: dict,
     return {
         "boards": left, "nics": right, "unmapped": unmapped, "downstream": downstream,
         "hosts": hosts, "switch_ports": table, "board_ports": board_ports, "links": device_links,
+        "trunks": trunks, "dell_links": [p for p in device_links if p["port"].startswith("etp") and p["port"] not in paired],
+        "arista_links": [p for p in device_links if not p["port"].startswith("etp") and p["port"] not in paired],
         "in_gbps": sum((b["stats"].get("in_bps") or 0) for b in left + board_ports) / 1e9,
         "out_gbps": sum((n["sw"].get("out_bps") or 0) for n in right) / 1e9,
     }

@@ -442,15 +442,15 @@ class TestFlow:
 #: A Dell and an Arista: board ports without their slot, one node, its 25G
 #: port, the GNSS node, the switches' link and the N² receiver.
 NET_WIRING = """\
-switch_port,crate_slot,node,nic_port,notes
+switch_port,crate_slot,node,nic_port,notes,peer_port
 etp41,?,,,
 etp42,?,,,
 etp33,,cx1,0,
 etp57,,cx1,1,
 etp3a,,cx1,,25G
 etp5,,gps1,,GNSS
-etp1,,arista,,
-Ethernet1/1,,dell400g,,
+etp1,,arista,,,Ethernet1/1
+Ethernet1/1,,dell400g,,,etp1
 Ethernet7/2,,recv1,,
 """
 NET_NODES = {"baseband": {"status": "started", "group": "recv"}, "cx1": {"status": "started", "group": "cx"},
@@ -481,6 +481,10 @@ class TestDataNetwork:
         assert [(p["switch"], p["name"]) for p in v["links"]] == [
             ("Arista", "dell400g"), ("Arista", "recv1"), ("Dell 400G", "arista"), ("Dell 400G", "cx1"),
             ("Dell 400G", "gps1")]
+        # each link between the switches once, with both its ends
+        assert [(t["dell"]["port"], t["arista"]["port"]) for t in v["trunks"]] == [("etp1", "Ethernet1/1")]
+        assert [p["port"] for p in v["dell_links"]] == ["etp3a", "etp5"]
+        assert [p["port"] for p in v["arista_links"]] == ["Ethernet7/2"]
 
     def test_diagram_draws_the_dell_the_arista_and_the_gnss_node(self):
         v = self._view({"etp41": {"up": 1, "in_bps": 9e10}, "etp42": {"up": 0}, "etp3a": {"up": 1},
@@ -562,6 +566,24 @@ class TestSwitchSnmp:
         assert got["etp5"]["up"] == 0.0 and "in_bps" not in got["etp5"]
         assert "rx_dbm" not in got["etp33"] and got["etp33"]["out_discards"] == 100   # a copper cable
         assert sw.watts == 272
+
+    def test_a_breakout_module_gives_each_port_its_own_lane(self, monkeypatch):
+        fake = FakeDell()
+        fake.NAMES = {9: "etp2a", 11: "etp2b"}
+        light = {1: 12589, 2: 1, 5: 5000}
+
+        def run(argv, **kw):
+            if argv[0] == "snmpget":
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            base = argv[-1]
+            table = {instrument._IF_NAME: {i: f'"{n}"' for i, n in fake.NAMES.items()}, instrument._IF_OPER: {9: 1, 11: 2},
+                     instrument._SENSOR_NAME: {i: f'"DOM RX Power Sensor for etp2a/{i}"' for i in light},
+                     instrument._SENSOR_VALUE: light}.get(base, {})
+            return SimpleNamespace(returncode=0, stdout="".join(f".{base}.{i} {v}\n" for i, v in table.items()), stderr="")
+        monkeypatch.setattr("choco.hosttool.run_tool", run)
+        got = SwitchSnmp("switch.example").read()
+        assert round(got["etp2a"]["rx_dbm"], 1) == 1.0       # not lane 2's, which is etp2b's
+        assert "rx_dbm" not in got["etp2b"]                  # down
 
     def test_a_silent_switch_leaves_no_old_numbers(self, monkeypatch):
         monkeypatch.setattr("choco.hosttool.run_tool", FakeDell())
@@ -840,12 +862,27 @@ class TestPage:
         client = inst_app.test_client()
         login(client)
         body = client.get("/switch").data.decode()
-        assert "CRS boards → switch" in body and "Switch → X-engines" in body
+        assert "CRS boards → Dell" in body and "Dell → X-engines" in body
         assert "Ethernet12/1 (crate slot 4): down" in body
         assert "cx1 · 0" in body and "Wiring table" in body
         assert "Ethernet33" not in body and "1 more have no link" in body
         part = client.get("/partials/switch").data.decode()
-        assert "Switch → X-engines" in part and "<html" not in part
+        assert "Dell → X-engines" in part and "<html" not in part
+
+    def test_switch_page_shows_the_fibres_between_the_switches(self, inst_app, tmp_path):
+        m = inst_app.config["instrument_monitor"]
+        (tmp_path / "net.csv").write_text(NET_WIRING)
+        m.wiring = WiringFile(tmp_path / "net.csv")
+        m.switch = {"etp1": {"up": 1, "out_bps": 1.3e9, "rx_dbm": 0.1}, "Ethernet1/1": {"up": 1, "vlan": "51"}}
+        client = inst_app.test_client()
+        login(client)
+        monkey = pytest.MonkeyPatch()
+        monkey.setattr(type(m), "poll_if_stale", lambda self, s: None)
+        body = client.get("/switch").data.decode()
+        monkey.undo()
+        assert "between the rooms" in body and "1.30 Gb/s" in body and ">51<" in body
+        assert "of 4 boards ok" in body
+        assert "Which board is on which port is not recorded" in body and "<th>Slot</th>" not in body
 
     def test_nodes_page_carries_each_server(self, inst_app):
         client = inst_app.test_client()

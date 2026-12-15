@@ -161,6 +161,12 @@ hollow green is an unpowered feed bffs has not flagged yet.
   Arista from the Dell's MAC table; recv1's Arista port from its traffic.
   baseband is behind the Arista too, on a port nobody has recorded.  A row
   with a node and no `nic_port` is such a device; only its link is judged.
+- **Dell ↔ Arista:** the switches are in different rooms, with two 100G
+  fibres (user, 2026-12-15).  They are not a pair: on the Arista etp1's end
+  is in VLAN 1 and carries the data, etp2a's is in VLAN 51 and is nearly
+  idle.  `peer_port` joins the two ends, so `/switch` shows a fibre in one
+  row.  etp2 is a four-way breakout of one module whose sensors all carry
+  etp2a's name; lane 1 is etp2a's, lane 2 etp2b's.
 - **On the Arista, before the move,** nothing recorded the node ports.  The first table
   (2026-10-25) was inferred from Prometheus history: the 16 node-facing
   ports fall into eight pairs with identical link-change records, and each

@@ -34,11 +34,14 @@
     <span><b>Total</b> {{ '%.0f' % V.in_gbps }} Gb/s in, {{ '%.0f' % V.out_gbps }} Gb/s out</span>
 </div>
 
-<h3>CRS boards → switch</h3>
-<p class="note">One port per board.  Board is the board as fpga_master sees it; State is the switch port.
-    Error, FEC and discard counts are per second.
-    {%- if V.board_ports %}  Which board is on which port is not recorded yet: the ports have
-    their own table.{% endif %}</p>
+<h3>CRS boards → Dell</h3>
+{% set placed = V.boards | selectattr('port') | list %}
+{% set sick = V.boards | rejectattr('board_tone', 'equalto', 'ok') | list %}
+<p class="note">One port per board.  Error, FEC and discard counts are per second.
+    {% if V.boards %}fpga_master reports {{ V.boards | length - sick | length }} of {{ V.boards | length }} boards ok
+    {%- for g in sick | groupby('board_word') %}; {{ g.grouper }}: {% if g.list | length == V.boards | length %}all{% else %}slot {{ g.list | map(attribute='slot') | join(', ') }}{% endif %}{% endfor %}.{% endif %}
+    {% if V.board_ports %}Which board is on which port is not recorded.{% endif %}</p>
+{% if placed or not V.board_ports %}
 <div class="scroll-x">
 <table class="ports">
     <thead><tr><th>Slot</th><th>Feeds</th><th>Board</th><th>Port</th><th>State</th><th>Type</th><th>Signal</th><th>FEC lock</th>
@@ -68,9 +71,9 @@
     </tbody>
 </table>
 </div>
+{% endif %}
 
 {% if V.board_ports %}
-<h4>Board ports, crate slot not recorded</h4>
 <div class="scroll-x">
 <table class="ports">
     <thead><tr><th>Port</th><th>State</th><th>Type</th><th>Rx dBm</th><th>In</th><th>Receives</th>
@@ -94,7 +97,7 @@
 </div>
 {% endif %}
 
-<h3>Switch → X-engines</h3>
+<h3>Dell → X-engines</h3>
 <p class="note">One row per link: what the switch sends on the port, then what the NIC receives.
     A NIC that receives a different rate than its switch port sends is marked "rate differs":
     check the wiring table.</p>
@@ -131,23 +134,20 @@
     {% for k in V.unmapped %}<code>{{ k[0] }}·{{ k[1] }}</code>{{ ', ' if not loop.last }}{% endfor %}.</p>
 {% endif %}
 
-{% if V.links %}
-<h3>Data network</h3>
-<p class="note">The X-engines' products: each node's 25G port into the Dell, the Dell to the Arista and to
-    the GNSS node, the Arista to the receivers.  In and out are the switch's.</p>
+{% macro device_table(rows) %}
 <div class="scroll-x">
 <table class="ports">
-    <thead><tr><th>Switch</th><th>Port</th><th>To</th><th>State</th><th>Type</th><th>In</th><th>Out</th>
+    <thead><tr><th>Port</th><th>Device</th><th>State</th><th>Type</th><th>Rx dBm</th><th>From it</th><th>To it</th>
         <th>Errors/s</th><th>Notes</th></tr></thead>
     <tbody>
-    {% for p in V.links %}
+    {% for p in rows %}
     {% set s = p.stats %}
     <tr>
-        <td>{{ p.switch }}</td>
         <td class="mono">{{ p.port }}</td>
         <td class="mono">{{ p.name }}</td>
         <td>{{ tag(p.tone, p.word) }}</td>
         <td>{{ s.type or '—' }}</td>
+        <td class="num">{{ dbm(s.rx_dbm) }}</td>
         <td class="num">{{ gbps2(s.in_bps) }}</td>
         <td class="num">{{ gbps2(s.out_bps) }}</td>
         <td class="num">{{ per_s(s.errors) }}</td>
@@ -157,6 +157,55 @@
     </tbody>
 </table>
 </div>
+{% endmacro %}
+{% if V.dell_links %}
+<h3>Dell: data network</h3>
+<p class="note">The X-engines send their products back into the Dell on a 25G port each; the GNSS node is on
+    the same switch.</p>
+{{ device_table(V.dell_links) }}
+{% endif %}
+
+{% if V.trunks %}
+<h3>Dell ↔ Arista, between the rooms</h3>
+<p class="note">One row per fibre, both ends.  Everything for the receivers crosses here.</p>
+<div class="scroll-x">
+<table class="ports">
+    <thead>
+        <tr><th colspan="4" class="side">Dell end</th><th colspan="5" class="side edge">Arista end</th>
+            <th colspan="3" class="side edge">Link</th></tr>
+        <tr><th>Port</th><th>State</th><th>Rx dBm</th><th>Errors/s</th>
+            <th class="edge">Port</th><th>State</th><th>Rx dBm</th><th>Errors/s</th><th>VLAN</th>
+            <th class="edge">To the Arista</th><th>To the Dell</th><th>Notes</th></tr>
+    </thead>
+    <tbody>
+    {% for l in V.trunks %}
+    {% set d = l.dell %}{% set a = l.arista %}
+    <tr>
+        <td class="mono">{{ d.port }}</td>
+        <td>{{ tag(d.tone, d.word) }}</td>
+        <td class="num">{{ dbm(d.stats.rx_dbm) }}</td>
+        <td class="num">{{ per_s(d.stats.errors) }}</td>
+        <td class="mono edge">{{ a.port }}</td>
+        <td>{{ tag(a.tone, a.word) }}</td>
+        <td class="num">{{ dbm(a.stats.rx_dbm) }}</td>
+        <td class="num">{{ per_s(a.stats.errors) }}</td>
+        <td class="num">{{ a.stats.vlan or '—' }}</td>
+        <td class="num edge">{{ gbps2(d.stats.out_bps) }}</td>
+        <td class="num">{{ gbps2(d.stats.in_bps) }}</td>
+        <td>{{ d.notes or a.notes }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+</table>
+</div>
+{% endif %}
+
+{% if V.arista_links %}
+<h3>Arista → receivers</h3>
+{% set known = V.arista_links | map(attribute='name') | list %}
+{% set missing = V.downstream | map(attribute='name') | reject('in', known) | list %}
+{% if missing %}<p class="note">Arista port not recorded: {{ missing | join(', ') }}.</p>{% endif %}
+{{ device_table(V.arista_links) }}
 {% endif %}
 
 {% set spare = V.switch_ports | rejectattr('role') | list %}

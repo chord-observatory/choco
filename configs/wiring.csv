@@ -2,13 +2,15 @@
 # port: crate_slot for a port that receives a CRS board ("?" when nobody has
 # recorded which), node and nic_port (kotekan's DPDK port, 0 or 1 = NUMA
 # half) for a port that feeds an X-engine, node alone for any other device.
+# peer_port: the other end of a fibre between the two switches, which are in
+# different rooms.
 # etpN: the Dell Z9664F.  EthernetN/M: the Arista 7060CX.  The page checks the
 # table against the live links and packet rates.
 #
 # X-engine ports: from the Dell's static multicast table (group
 # 0123.3467.89NN = stream NN) and the streams in each node's /metrics
 # (readout_0 = port 0), 2026-12-15.  25G ports and cx40: MAC table, same day.
-switch_port,crate_slot,node,nic_port,notes
+switch_port,crate_slot,node,nic_port,notes,peer_port
 etp41,?,,,
 etp42,?,,,
 etp43,?,,,
@@ -50,8 +52,8 @@ etp4b,,cx27,,25G; no counters on this port
 etp7c,,cx51,,25G
 etp7d,,cx43,,25G
 etp5,,cx40,,GNSS services
-etp1,,arista,,to Arista Ethernet1/1
-etp2a,,arista,,to Arista Ethernet2/1
-Ethernet1/1,,dell400g,,to Dell etp1
-Ethernet2/1,,dell400g,,to Dell etp2a
+etp1,,arista,,the data to recv1 and baseband,Ethernet1/1
+etp2a,,arista,,use not known; no backup for etp1,Ethernet2/1
+Ethernet1/1,,dell400g,,,etp1
+Ethernet2/1,,dell400g,,,etp2a
 Ethernet7/2,,recv1,,matched by traffic 2026-12-15
