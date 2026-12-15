@@ -72,7 +72,7 @@ class TestServicePage:
 
     @pytest.mark.parametrize("name, title", [("choco", "choco"), ("eop", "Earth orientation"),
                                              ("bffs", "Bad feeds"), ("calibration", "Gain calibration"),
-                                             ("mapmaker", "Sky maps")])
+                                             ("mapmaker", "Sky maps"), ("orbits", "Satellite orbits")])
     def test_job_pages_render(self, client, name, title, jobs):
         """A page is titled by its menu item."""
         login(client)
@@ -135,7 +135,7 @@ class TestServicePage:
         assert "/service/waterfall" not in body
 
     @pytest.mark.parametrize("name", ["choco", "eop", "bffs", "calibration",
-                                  "waterfall", "mapmaker", "acqnotes"])
+                                  "waterfall", "mapmaker", "acqnotes", "orbits"])
     def test_status_partial_renders(self, client, name, jobs):
         login(client)
         resp = client.get(f"/partials/service-status/{name}")

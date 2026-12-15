@@ -25,9 +25,7 @@ SKY_MAP_SHA256=7e59071e2dad44c011703abc35ddcf16c4c50dac784c3d9d09829b84b7d8f2d1
 #           calibration job (the nightly pipeline on the calibration host).
 #           Its state is kept: the gain_*.h5 solutions in
 #           /var/lib/choco/eigencal are results, not something to make again.
-#   orbits: the satellite orbit archive, retired 2026-12 with the satellite
-#           search it was for.  chord-sysops removes the archive on cs00.
-RETIRED_JOBS=(skymap eigencal orbits)
+RETIRED_JOBS=(skymap eigencal)
 RETIRED_KEEP_STATE=" eigencal "
 
 retire_jobs() {
