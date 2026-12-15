@@ -157,6 +157,36 @@ class TestProcessNode:
         node.start.assert_not_called()
         node.push_updatable.assert_not_called()
 
+    def test_failed_start_is_reported(self, orchestrator):
+        """/start answers before the pipeline is built.  A kotekan that then
+        goes away, or is back idle, is reported until a start succeeds."""
+        node = orchestrator.registry.get_node("cx/cx1")
+        node.started = True
+        node.get_version_info = MagicMock(return_value={})
+        node.get_config = MagicMock(return_value=None)
+        node.start = MagicMock(return_value=True)
+        worker = NodeWorker(node, orchestrator)
+
+        def cycle(*probes):
+            node.get_status = MagicMock(side_effect=probes)
+            worker.process()
+            return node.status, node.error
+
+        idle, starting, down = NodeStatus.IDLE, NodeStatus.STARTING, NodeStatus.DOWN
+        failed = sync.START_FAILED
+        assert cycle(down) == (down, "Unreachable")
+        # The cycle's probe, the push's, and the one after /start
+        assert cycle(idle, idle, starting) == (starting, None)
+        assert cycle(down) == (down, failed)
+        assert cycle(down) == (down, failed)
+        assert cycle(idle, idle, starting) == (starting, failed)
+        assert cycle(starting) == (starting, failed)
+        # systemd had it back between two polls
+        assert cycle(idle, idle, starting) == (starting, failed)
+        node.get_config.return_value = node.desired_config
+        assert cycle(NodeStatus.STARTED) == (NodeStatus.STARTED, None)
+        assert cycle(down) == (down, "Unreachable")
+
     def test_poll_node_drift_triggers_push(self, orchestrator):
         """POLL detects drift and pushes config (kill -> start)."""
         node = orchestrator.registry.get_node("cx/cx1")
@@ -167,6 +197,7 @@ class TestProcessNode:
             NodeStatus.STARTED,      # _push_config probe (not idle, so kill)
             NodeStatus.IDLE,    # wait loop
             NodeStatus.IDLE,    # post-loop check
+            NodeStatus.STARTED,   # after /start
         ])
         node.get_config = MagicMock(return_value={"wrong": "config"})
         node.get_version_info = MagicMock(return_value={"kotekan_version": "2024.11"})
@@ -191,6 +222,7 @@ class TestProcessNode:
             NodeStatus.STARTED,      # _push_config probe (not idle, so kill)
             NodeStatus.IDLE,    # wait loop check
             NodeStatus.IDLE,    # post-loop check
+            NodeStatus.STARTED,   # after /start
         ])
         node.get_config = MagicMock(return_value=desired_after)
         node.get_version_info = MagicMock(return_value={"kotekan_version": "2024.11"})
@@ -264,6 +296,7 @@ class TestProcessNode:
             NodeStatus.STARTED,      # _push_config probe (not idle, so kill)
             NodeStatus.IDLE,    # wait loop check
             NodeStatus.IDLE,    # post-loop check
+            NodeStatus.STARTED,   # after /start
         ])
         node.get_config = MagicMock(return_value=rendered)
         node.get_version_info = MagicMock(return_value={"kotekan_version": "2024.11"})
@@ -284,6 +317,7 @@ class TestProcessNode:
         node.get_status = MagicMock(side_effect=[
             NodeStatus.IDLE,    # _sync probe
             NodeStatus.IDLE,    # _push_config probe (already idle)
+            NodeStatus.STARTED,   # after /start
         ])
         node.get_config = MagicMock(return_value=None)
         node.get_version_info = MagicMock(return_value={"kotekan_version": "2024.11"})
@@ -307,6 +341,7 @@ class TestProcessNode:
             NodeStatus.STARTED,      # _push_config probe (not idle, so kill)
             NodeStatus.IDLE,    # wait loop check
             NodeStatus.IDLE,    # post-loop check
+            NodeStatus.STARTED,   # after /start
         ])
         node.get_config = MagicMock(return_value={"wrong": "config"})
         node.get_version_info = MagicMock(return_value={"kotekan_version": "2024.11"})
@@ -645,6 +680,7 @@ class TestPushBlockedByLoadError:
         node.get_status = MagicMock(side_effect=[
             NodeStatus.IDLE,  # _sync probe
             NodeStatus.IDLE,  # _push_config probe
+            NodeStatus.STARTED,   # after /start
         ])
         node.get_config = MagicMock(return_value=None)
         node.get_version_info = MagicMock(return_value={"kotekan_version": "2024.11"})
@@ -1340,7 +1376,8 @@ class TestModesAcrossRestart:
         # Drift from here on is restarted, as in normal mode.
         cx1.get_config.return_value = {"num_elements": 64}
         cx1.get_status.side_effect = [NodeStatus.STARTED, NodeStatus.STARTED,
-                                      NodeStatus.IDLE, NodeStatus.IDLE]
+                                      NodeStatus.IDLE, NodeStatus.IDLE,
+                                      NodeStatus.STARTED]  # after /start
         NodeWorker(cx1, orch).process()
         cx1.kill.assert_called_once()
         cx1.start.assert_called_once()
@@ -1405,7 +1442,8 @@ class TestModesAcrossRestart:
         cx1 = orch.registry.get_node("cx/cx1")
         self._probe(cx1, NodeStatus.STARTED, cx1.rendered_config)
         cx1.get_status.side_effect = [NodeStatus.STARTED, NodeStatus.STARTED,
-                                      NodeStatus.IDLE, NodeStatus.IDLE]
+                                      NodeStatus.IDLE, NodeStatus.IDLE,
+                                      NodeStatus.STARTED]  # after /start
         orch.submit_node("cx/cx1", ChangeItem(ChangeType.RESYNC))
         NodeWorker(cx1, orch).process()
         cx1.kill.assert_called_once()
@@ -1839,6 +1877,7 @@ class TestRestartWait:
             NodeStatus.STARTED,   # _push_config probe (not idle, so kill)
             NodeStatus.IDLE,      # wait loop
             NodeStatus.IDLE,      # post-loop check
+            NodeStatus.STARTED,   # after /start
         ])
         node.kill = MagicMock(return_value=True)
         node.start = MagicMock(return_value=True)

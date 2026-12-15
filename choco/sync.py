@@ -287,6 +287,10 @@ class WorkerPhase(Enum):
     HANDOVER = "handover"                # waiting for the worker it replaces to exit
 
 
+# Node.error after a kotekan exited, or came back idle, while it was starting
+START_FAILED = "kotekan stopped while starting; its log has the reason"
+
+
 class NodeWorker:
     """One greenlet owning one node for that node's lifetime.
 
@@ -479,11 +483,19 @@ class NodeWorker:
         self.set_phase(WorkerPhase.PROBING)
 
         probe = node.get_status()
+        # A config that fails while kotekan builds the pipeline ends the
+        # process after /start has answered.  Say so until a start succeeds:
+        # the next push comes as soon as systemd has kotekan back.
+        if node.status == NodeStatus.STARTING and probe in (NodeStatus.DOWN, NodeStatus.IDLE):
+            logger.warning(f"{node.key}: {START_FAILED}")
+            start_failed = True
+        else:
+            start_failed = node.error == START_FAILED
         node.error = None
 
         if probe == NodeStatus.DOWN:
             node.status = NodeStatus.DOWN
-            node.error = "Unreachable"
+            node.error = START_FAILED if start_failed else "Unreachable"
             return
 
         if probe == NodeStatus.UNKNOWN:
@@ -498,6 +510,7 @@ class NodeWorker:
             # kotekan is building the pipeline: nothing to compare yet,
             # and a kill now would only restart it.
             node.status = NodeStatus.STARTING
+            node.error = START_FAILED if start_failed else None
             return
 
         if node.mode is Mode.DEVELOPMENT:
@@ -556,6 +569,8 @@ class NodeWorker:
         # Node idle with no config -> start it.
         if probe == NodeStatus.IDLE and actual is None:
             self._push_config(desired)
+            if start_failed and node.error is None:
+                node.error = START_FAILED
             return
 
         if actual is None:
@@ -695,7 +710,10 @@ class NodeWorker:
             logger.info(f"Sending config to {key} via /start")
             if node.start(desired):
                 logger.info(f"Successfully pushed config to {key}")
-                node.status = NodeStatus.STARTED
+                # Builds that start on a thread of their own answer /start
+                # before the pipeline runs.
+                starting = node.get_status() == NodeStatus.STARTING
+                node.status = NodeStatus.STARTING if starting else NodeStatus.STARTED
                 node.error = None
                 node.restored = False
             else:

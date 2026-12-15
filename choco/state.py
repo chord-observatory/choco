@@ -846,7 +846,7 @@ class Node:
         Returns kotekan's reply, or None when nothing was sent or it
         failed.  Nothing is sent in maintenance (no REST write), nor
         unless the worker's last probe saw the pipeline running: an idle
-        kotekan has no telescope yet and the request is fatal to it.
+        kotekan has no telescope yet and older builds die of the request.
         One attempt with the caller's short *timeout*: a late trigger
         finds the data gone.
         """

@@ -199,6 +199,12 @@ answered" (normal cadence) from "unreachable" (back off); a reachable node
 with a broken config file therefore keeps fresh status and normal cadence
 rather than masquerading as down.
 
+kotekan builds since #1851 answer ``/start`` before the pipeline is built, so
+after a push the worker reads ``/status`` once more and shows ``starting``
+until it runs.  A config that fails while it is built ends the process with no
+reply to choco: a node that goes from ``starting`` to down or idle carries
+"kotekan stopped while starting" as its error until a start succeeds.
+
 ## No inotify, no WebSockets
 
 both "live" mechanisms ride the existing poll cadence instead of a second
