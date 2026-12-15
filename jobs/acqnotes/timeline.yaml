@@ -177,7 +177,7 @@ entries:
     in two polarizations.
 - topic: labels
   from: 2026-10-17
-  to: null
+  to: 2026-12-15T23:11
   source: "cabling note for boards 13-16 (2026-10-17); kotekan chord 90de714fa to 34fb6f37f; switch port status 2026-10-17"
   text: >-
     After the power cycle of 2026-10-15, all 16 CRS boards are cabled to dishes and the RFI
@@ -187,6 +187,24 @@ entries:
     128 elements.  The dish order is A01-A04, B01-B04, A05-A08, B05-B08, the same pattern
     for C/D and E/F, then G01-G08 and H01-H08.  Files written before this table was pulled
     have 64 elements (rows A-D).  Boards 15 and 16 are HX and HY (cabling note of 2026-10-17).
+- topic: labels
+  from: 2026-12-15T23:11
+  to: null
+  source: "user 2026-12-15; bandpasses and cross-correlations of each input in acq_20261215_203947_929608486 and acq_20261215_232825_987349084; kotekan chord d54f8db98"
+  text: >-
+    Rows G and H are re-cabled like the other rows, during the stop of 2026-12-15 21:16 to
+    23:11 UTC.  Boards 13 and 14 carry G01-G04 and H01-H04.  Boards 15 and 16 carry G05-G08
+    and H05-H08.  The dish order is A01-A04, B01-B04, A05-A08, B05-B08, and the same pattern
+    for C/D, E/F and G/H.
+- topic: labels
+  acqs: [acq_20261215_232825_987349084]
+  source: "bandpasses and cross-correlations of each input before and after the re-cabling (2026-12-15); dish_inputs in config_json"
+  text: >-
+    The labels and grid positions of 8 dishes are wrong in this acquisition.  Its dish table
+    is the one from before the re-cabling.  The inputs with the labels G05, G06, G07 and G08
+    are dishes H01, H02, H03 and H04.  The inputs with the labels H01, H02, H03 and H04 are
+    dishes G05, G06, G07 and G08.  X and Y are correct.  All other labels are correct.
+  summary: "labels G05-G08 and H01-H04 are exchanged"
 
 # ---- polarization ---------------------------------------------------------------------
 - topic: polarization
