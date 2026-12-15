@@ -188,7 +188,8 @@ class TestOutput:
     def test_defaults_and_refusals(self):
         raw = {"name": "A", "ra_deg": 1, "dec_deg": 2}
         assert tracking.check_target({**raw, "sum_bins": "32", "truncation": "0"})["sum_bins"] == 32
-        for bad in ({"sum_bins": 0}, {"sum_bins": 65537}, {"sum_bins": "x"},
+        assert tracking.check_target({**raw, "sum_bins": 32768})["sum_bins"] == 32768
+        for bad in ({"sum_bins": 0}, {"sum_bins": 32769}, {"sum_bins": "x"},
                     {"truncation": -0.1}, {"truncation": 3}, {"write": "yes"}):
             with pytest.raises(ValueError):
                 tracking.check_target({**raw, **bad})

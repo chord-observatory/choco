@@ -58,8 +58,9 @@ MAX_TARGETS = 200
 INPUT_BIN_S = 256 * 5.12e-6
 FREQUENCIES = 7424
 BYTES_PER_SAMPLE = FREQUENCIES * 4 * 4
-#: The most bins one output sample sums (kotekan's sumBBBeamPower).
-MAX_SUM_BINS = 65536
+#: The most bins one output sample sums: kotekan's sumBBBeamPower refuses
+#: more (kotekan PR #2018), and a refused update stops kotekan.
+MAX_SUM_BINS = 32768
 #: Bins per output sample when none is given: every bin for a target,
 #: one sample per 42 ms frame for a fixed pointing.
 DEFAULT_SUM_BINS = 1
