@@ -4,6 +4,7 @@
 {% from "_service_macros.html" import monitor_tone, monitor_label, since, tag %}
 {% set now = now_ts %}
 {% macro gbps(v) -%}{% if v is number %}{{ '%.1f' % (v / 1e9) }} Gb/s{% else %}—{% endif %}{%- endmacro %}
+{% macro gbps2(v) -%}{% if v is number %}{{ '%.2f' % (v / 1e9) }} Gb/s{% else %}—{% endif %}{%- endmacro %}
 {% macro kpps(v) -%}{% if v is number %}{{ '%.0f' % (v / 1e3) }} kpps{% else %}—{% endif %}{%- endmacro %}
 {% macro per_s(v) -%}{% if v is number %}{{ '%.3g' % v if v else '0' }}{% else %}—{% endif %}{%- endmacro %}
 {% macro flag(v) -%}{% if v is number %}{{ 'yes' if v else 'no' }}{% else %}—{% endif %}{%- endmacro %}
@@ -27,16 +28,17 @@
     <span>{{ tag(monitor_tone(inst.health), monitor_label(inst.health)) }}
         <small>polled {{ since(inst.last_polled, now) }}</small></span>
     {% set S = inst.sources %}
-    <span><b>Switch</b> {% if S.switch %}{{ 'eAPI' if S.switch.ok else '<span class="err">eAPI failed</span>' | safe }}{% else %}via Prometheus (no switch account){% endif %}</span>
+    {% if S.switch_snmp %}<span><b>Dell switch</b> {{ 'SNMP' if S.switch_snmp.ok else '<span class="err">not answering</span>' | safe }}</span>
+    {% endif %}<span><b>Arista</b> {% if S.switch %}{{ 'eAPI' if S.switch.ok else '<span class="err">eAPI failed</span>' | safe }}{% else %}via Prometheus (no switch account){% endif %}</span>
     {% if S.kotekan %}<span><b>NICs</b> kotekan on {{ S.kotekan.n }}{% if S.kotekan.of %} / {{ S.kotekan.of }}{% endif %} nodes</span>{% endif %}
     <span><b>Total</b> {{ '%.0f' % V.in_gbps }} Gb/s in, {{ '%.0f' % V.out_gbps }} Gb/s out</span>
 </div>
 
 <h3>CRS boards → switch</h3>
 <p class="note">One port per board.  Board is the board as fpga_master sees it; State is the switch port.
-    FEC and error counts are per second over 5 min.
-    {%- if not (V.boards | selectattr('stats.rx_dbm', 'number') | list) %}  Optical receive power
-    appears once the switch monitor exports it.{% endif %}</p>
+    Error, FEC and discard counts are per second.
+    {%- if V.board_ports %}  Which board is on which port is not recorded yet: the ports have
+    their own table.{% endif %}</p>
 <div class="scroll-x">
 <table class="ports">
     <thead><tr><th>Slot</th><th>Feeds</th><th>Board</th><th>Port</th><th>State</th><th>Type</th><th>Signal</th><th>FEC lock</th>
@@ -66,6 +68,31 @@
     </tbody>
 </table>
 </div>
+
+{% if V.board_ports %}
+<h4>Board ports, crate slot not recorded</h4>
+<div class="scroll-x">
+<table class="ports">
+    <thead><tr><th>Port</th><th>State</th><th>Type</th><th>Rx dBm</th><th>In</th><th>Receives</th>
+        <th>Errors/s</th><th>Discards/s</th></tr></thead>
+    <tbody>
+    {% for p in V.board_ports %}
+    {% set s = p.stats %}
+    <tr>
+        <td class="mono">{{ p.port }}</td>
+        <td>{{ tag(p.tone, p.word) }}</td>
+        <td>{{ s.type or '—' }}</td>
+        <td class="num">{{ dbm(s.rx_dbm) }}</td>
+        <td class="num">{{ gbps(s.in_bps) }}</td>
+        <td class="num">{{ kpps(s.in_pps) }}</td>
+        <td class="num">{{ per_s(s.errors) }}</td>
+        <td class="num">{{ per_s(s.in_discards) }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+</table>
+</div>
+{% endif %}
 
 <h3>Switch → X-engines</h3>
 <p class="note">One row per link: what the switch sends on the port, then what the NIC receives.
@@ -104,17 +131,48 @@
     {% for k in V.unmapped %}<code>{{ k[0] }}·{{ k[1] }}</code>{{ ', ' if not loop.last }}{% endfor %}.</p>
 {% endif %}
 
-{% set others = V.switch_ports | rejectattr('role') | list %}
-{% if others %}
-<h3>Other ports</h3>
-<p class="note">Ports the wiring table does not name.</p>
+{% if V.links %}
+<h3>Data network</h3>
+<p class="note">The X-engines' products: each node's 25G port into the Dell, the Dell to the Arista and to
+    the GNSS node, the Arista to the receivers.  In and out are the switch's.</p>
 <div class="scroll-x">
 <table class="ports">
-    <thead><tr><th>Port</th><th>State</th><th>Type</th><th>Rx dBm</th><th>In</th><th>Out</th><th>Errors/s</th></tr></thead>
+    <thead><tr><th>Switch</th><th>Port</th><th>To</th><th>State</th><th>Type</th><th>In</th><th>Out</th>
+        <th>Errors/s</th><th>Notes</th></tr></thead>
+    <tbody>
+    {% for p in V.links %}
+    {% set s = p.stats %}
+    <tr>
+        <td>{{ p.switch }}</td>
+        <td class="mono">{{ p.port }}</td>
+        <td class="mono">{{ p.name }}</td>
+        <td>{{ tag(p.tone, p.word) }}</td>
+        <td>{{ s.type or '—' }}</td>
+        <td class="num">{{ gbps2(s.in_bps) }}</td>
+        <td class="num">{{ gbps2(s.out_bps) }}</td>
+        <td class="num">{{ per_s(s.errors) }}</td>
+        <td>{{ p.notes }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+</table>
+</div>
+{% endif %}
+
+{% set spare = V.switch_ports | rejectattr('role') | list %}
+{% set others = spare | selectattr('stats.up') | list %}
+{% if spare %}
+<h3>Other ports</h3>
+<p class="note">Ports with a link that the wiring table does not name; {{ spare | length - others | length }} more have no link.</p>
+{% if others %}
+<div class="scroll-x">
+<table class="ports">
+    <thead><tr><th>Switch</th><th>Port</th><th>State</th><th>Type</th><th>Rx dBm</th><th>In</th><th>Out</th><th>Errors/s</th></tr></thead>
     <tbody>
     {% for p in others %}
     {% set s = p.stats %}
     <tr class="unwired">
+        <td>{{ p.switch }}</td>
         <td class="mono">{{ p.name }}</td>
         <td>{{ tag(p.tone, p.word) }}</td>
         <td>{{ s.type or '—' }}</td>
@@ -128,8 +186,8 @@
 </table>
 </div>
 {% endif %}
+{% endif %}
 
 <p class="note">Wiring table: <code>{{ wiring.path or 'not configured' }}</code>
     ({{ wiring.rows | length }} ports){% if wiring.errors %}; {{ wiring.errors | length }} rows refused,
-    listed above{% endif %}.  Rows marked "inferred" were matched from link changes and should be
-    confirmed on site or from the switch's static multicast MAC table.</p>
+    listed above{% endif %}.</p>

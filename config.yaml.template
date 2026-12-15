@@ -125,14 +125,13 @@ pdb:
 # The instrument page (/, the front page): the signal path from the power
 # and the feeds through the CRS boards, the switch and the X-engines to the
 # files, with every service on it.  The X-engine NICs come from each node's
-# kotekan /metrics, the switch from switch_eapi when set; the power, the
-# iDRACs, the dish supply and (without switch_eapi) the switch from
-# Prometheus.  Unset prometheus_url and switch_eapi: the page has no live
-# hardware data.
+# kotekan /metrics, the Dell switch (boards to X-engines) from switch_snmp,
+# the Arista (to the receivers) from switch_eapi when set, else from
+# Prometheus.
 # Each kotekan host's node_exporter (port 9100) is read directly, and so is
 # the transfer host's (vis_files.archive.host), for the transfer job's
 # series; node_exporter must allow choco's address (chord-sysops
-# node_exporter_allowed_sources).  Prometheus is read only for the switch,
+# node_exporter_allowed_sources).  Prometheus is read only for the Arista,
 # until switch_eapi is set.
 instrument:
   prometheus_url: http://10.222.0.40:9090
@@ -144,9 +143,14 @@ instrument:
   # Node group whose kotekan config places the feeds on the boards
   # (dish_inputs, crs_board_remap).  Unset: the first group in nodes.yaml.
   # kotekan_group: cx
-  # The switch's eAPI, read directly every 5 s while the page is open, given
+  # The Dell Z9664F, read over SNMP v2c with net-snmp's snmpbulkwalk and
+  # snmpget (the `snmp` package).  Unset: no boards-to-X-engines links.
+  switch_snmp:
+    host: dell400g.site.chord-observatory.ca
+    community: public
+  # The Arista's eAPI, read directly every 5 s while the page is open, given
   # an account whose EOS role allows only `show` (choco also refuses to send
-  # anything else).  Unset: the switch comes from Prometheus (the switch
+  # anything else).  Unset: the Arista comes from Prometheus (the switch
   # monitor, every 30 s).
   # switch_eapi:
   #   url: https://10.222.0.21/command-api

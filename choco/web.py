@@ -2736,25 +2736,36 @@ def _instrument_stages(view, monitor, pdb, fpga, data) -> dict:
     if not any(b["board_tone"] != "off" for b in view["boards"]):
         bword = view["boards"][0]["board_word"] if view["boards"] else "no boards"
     notes = ["fpga_master " + (fstate.get("state") or fstate.get("health") or "—"),
-             "links " + links_word(view["boards"], "tone")[1]]
+             "links " + links_word(view["boards"] + view["board_ports"], "tone")[1]]
     if watts(CRATE_OUTLET):
         notes.append(watts(CRATE_OUTLET))
     stages["fpga"] = {"title": "CRS boards", "word": bword, "href": root + "/fpga", "notes": notes,
                       "tone": btone if fstate.get("health") in ("ok", None) else health_tone(fstate.get("health"))}
     mon = monitor.switch_monitor or {}
     eapi = (monitor.sources or {}).get("switch")
-    live = eapi["ok"] if eapi else bool(mon.get("up"))
+    snmp = (monitor.sources or {}).get("switch_snmp")
+    arista = eapi["ok"] if eapi else bool(mon.get("up"))
+    arista_notes = (["eAPI, live" if eapi else f"monitor {ago(mon.get('last_success'), now)}"]
+                    + ([watts(SWITCH_OUTLET)] if watts(SWITCH_OUTLET) else []))
+    live = snmp["ok"] if snmp else arista
     stone, sword = links_word(view["nics"], "sw_tone")
-    discards = sum((p["stats"].get("in_discards") or 0) + (p["stats"].get("out_discards") or 0)
-                   for p in view["switch_ports"])
+    # what the data path lost: from a board's port, or to an X-engine's
+    discards = sum(b["stats"].get("in_discards") or 0 for b in view["boards"] + view["board_ports"]) \
+        + sum(n["sw"].get("out_discards") or 0 for n in view["nics"])
     stages["switch"] = {"title": "Switch", "tone": stone if live else "bad",
-                        "word": sword if live else ("eAPI failed" if eapi else "monitor down"),
+                        "word": sword if live else "no SNMP answer" if snmp else
+                        ("eAPI failed" if eapi else "monitor down"),
                         "href": root + "/switch",
-                        "notes": ["Arista 7060CX", "eAPI, live" if eapi else
-                                  f"monitor {ago(mon.get('last_success'), now)}"]
-                                 + ([watts(SWITCH_OUTLET)] if watts(SWITCH_OUTLET) else []),
+                        "notes": ["Dell Z9664F", "SNMP, live"]
+                        + ([f"{monitor.snmp.watts:.0f} W"] if monitor.snmp.watts else []) if snmp else
+                        ["Arista 7060CX"] + arista_notes,
                         "label": f"{view['in_gbps']:.0f} Gb/s in  →  {view['out_gbps']:.0f} Gb/s out"
                                  + (f"  ·  {discards:.0f} discards/s" if discards else "  ·  no discards")}
+    if view["links"]:
+        ltone, lword = links_word(view["links"], "tone")
+        stages["datanet"] = {"title": "Data network", "tone": ltone, "word": lword, "href": root + "/switch",
+                             "notes": ["Arista " + " · ".join(arista_notes)]}
+    stages["gnss_card"] = _gnss_card(view, root)
     names = {n["node"]: n["node_state"] for n in view["nics"]}
     started = sum(1 for st in names.values() if (st or {}).get("status") == "started")
     xw = [outlet_watts(devices, n) for n in names]
@@ -2774,6 +2785,25 @@ def _instrument_stages(view, monitor, pdb, fpga, data) -> dict:
                        "line": f"full · subset · {d['n_ok']}/{d['n_roots']} roots readable" if d and d["configured"]
                        else "full · subset"}
     return stages
+
+
+def _gnss_card(view: dict, root: str) -> dict | None:
+    """The GNSS node on the data network: the host the transit forecast is
+    read from, when the wiring table has its switch port."""
+    monitor = _component("transit_monitor")
+    name = (monitor.host or "").split(".")[0] if monitor is not None else ""
+    port = next((p for p in view["links"] if p["name"] == name), None)
+    if not port:
+        return None
+    # the switch's out is the node's in
+    rates = [f"{word} {port['stats'][key] / 1e9:.2f}" for word, key in (("in", "out_bps"), ("out", "in_bps"))
+             if key in port["stats"]]
+    tone = health_tone(monitor.health)
+    return {"name": name, "sub": "GNSS services", "port": port, "href": root + "/transits",
+            "tone": worst_tone([tone, port["tone"]]),
+            "line": f"forecast {monitor.health}" + (f" · {', '.join(rates)} Gb/s" if rates else ""),
+            "title": f"{name}, on {port['port']}: link {port['word']}; transit forecast {monitor.health}"
+                     + (f" ({monitor.error})" if monitor.error else "")}
 
 
 def _instrument_jobs(root: str) -> dict:

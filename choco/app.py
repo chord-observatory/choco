@@ -21,7 +21,7 @@ from .waterfalls import WaterfallStore, site_tz
 from .pdbmap import DEFAULT_MAP_FILENAME, PdbMapFile
 from .fengine import FengineMonitor
 from .fpga import FileArchive, FpgaMonitor, GainArchive, newest_file
-from .instrument import DEFAULT_WIRING_FILENAME, InstrumentMonitor, PduSnmp, SwitchEapi, WiringFile
+from .instrument import DEFAULT_WIRING_FILENAME, InstrumentMonitor, PduSnmp, SwitchEapi, SwitchSnmp, WiringFile
 from .powerdb import PdbMonitor
 from .gnss import TransitMonitor
 from .jobstatus import read_state_json
@@ -366,13 +366,14 @@ def create_app(
     pdb_map_path = (map_file if map_file.is_absolute()
                     else configs_dir / map_file)
 
-    # The instrument page reads the X-engine NICs from kotekan, the switch
-    # from its eAPI given a read-only account (else Prometheus), the rest
-    # from Prometheus, and the hand-kept switch wiring beside nodes.yaml,
+    # The instrument page reads the X-engine NICs from kotekan, the Dell
+    # switch over SNMP, the Arista from its eAPI given a read-only account
+    # (else Prometheus), and the hand-kept switch wiring beside nodes.yaml,
     # like the PDB map.
     inst_cfg = config.get("instrument") or {}
     wiring_file = Path(inst_cfg.get("wiring_file") or DEFAULT_WIRING_FILENAME)
     eapi_cfg = inst_cfg.get("switch_eapi") or {}
+    dell_cfg = inst_cfg.get("switch_snmp") or {}
     pdu_cfg = inst_cfg.get("pdu") or {}
     supply_cfg = inst_cfg.get("dish_supply") or {}
     instrument_monitor = InstrumentMonitor(
@@ -388,6 +389,8 @@ def create_app(
                     timeout=float(inst_cfg.get("timeout") or 5.0)) if pdu_cfg.get("host") else None,
         # the transfer runs on the host whose socket lists the archive
         transfer_host=arc_cfg.get("host") or None,
+        switch_snmp=SwitchSnmp(dell_cfg["host"], str(dell_cfg.get("community") or "public"),
+                               timeout=float(inst_cfg.get("timeout") or 5.0)) if dell_cfg.get("host") else None,
         supply=(supply_cfg["exporter"], str(supply_cfg["target"]))
         if supply_cfg.get("exporter") and supply_cfg.get("target") else None,
     )

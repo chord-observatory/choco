@@ -11,8 +11,9 @@ Three inputs, all read-only:
   names the boards expected to be silent;
 - the devices, polled by :class:`InstrumentMonitor` every few seconds while
   the page is watched: each node's kotekan ``/metrics`` (the DPDK NIC
-  counters) and, given a read-only account, the switch's eAPI (``show``
-  commands only, :class:`SwitchEapi`); the CRS boards come from choco's
+  counters), the F-engine -> X-engine switch over SNMP
+  (:class:`SwitchSnmp`) and, given a read-only account, the Arista's eAPI
+  (``show`` commands only, :class:`SwitchEapi`); the CRS boards come from choco's
   own fpga_master monitor (its hardware map and per-board samples,
   :func:`board_state`);
 - at most every ``SLOW_EVERY_S``, the slower sources, each read directly:
@@ -23,8 +24,13 @@ Three inputs, all read-only:
 - the dish supply through its exporter (``/metrics?target=``): the
   supply's SCPI socket takes very few sessions, so the exporter holds the
   one and serves Prometheus and choco from it, live;
-- Prometheus, on the same cadence, only for the switch until choco has
+- Prometheus, on the same cadence, only for the Arista until choco has
   its eAPI account (the switch monitor's ``switch_interface_*``).
+
+Two switches: the Dell (ports ``etpN``, ``etpNa``-``d``) carries the CRS
+boards' data to the X-engines and the X-engines' products out again; the
+Arista (ports ``EthernetN/M``) takes the products on to the receivers.
+Their port names differ, so one table holds both.
 
 Stdlib only, apart from ``http.fetch`` for the requests.
 """
@@ -34,8 +40,10 @@ from __future__ import annotations
 import csv
 import io
 import logging
+import math
 import re
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -50,7 +58,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_WIRING_FILENAME = "wiring.csv"
 
-_PORT_RE = re.compile(r"^Ethernet(\d{1,2})/1$")
+_PORT_RE = re.compile(r"^(Ethernet\d{1,2}(/\d)?|etp\d{1,2}[a-d]?)$")
 _NODE_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 
 #: Below this many packets per second a link counts as carrying nothing.
@@ -61,7 +69,9 @@ IDLE_PPS = 1000.0
 #: (about 1e-5), which costs nothing in the files.
 DROP_FRACTION = 1e-4
 #: Switch out-port and node NIC rates further apart than this are flagged.
-RATE_MISMATCH = 0.05
+#: The Dell refreshes its counters every 3-7 s, so a rate over
+#: ``SNMP_WINDOW_S`` is good to about 12 %.
+RATE_MISMATCH = 0.15
 #: The switch monitor polls every 30 s; older than this, its numbers are stale.
 SWITCH_STALE_S = 180.0
 #: The page asks for a poll this often while it is open; the background
@@ -88,13 +98,30 @@ def port_key(name: str) -> tuple:
 
 @dataclass(frozen=True)
 class WiringRow:
-    """One switch port: a crate slot (board side) or a node NIC port."""
+    """One switch port: a crate slot (board side; ``slot_unknown`` when it
+    receives a board and nobody has recorded which), an X-engine's DPDK NIC
+    port, or (``node`` without ``nic_port``) any other device by name."""
 
     switch_port: str
     crate_slot: int | None = None
     node: str | None = None
     nic_port: int | None = None
     notes: str = ""
+    slot_unknown: bool = False
+
+    @property
+    def is_board(self) -> bool:
+        return self.crate_slot is not None or self.slot_unknown
+
+    @property
+    def is_nic(self) -> bool:
+        return self.node is not None and self.nic_port is not None
+
+    @property
+    def role(self) -> str:
+        if self.is_board:
+            return f"crate slot {'?' if self.slot_unknown else self.crate_slot}"
+        return f"{self.node} port {self.nic_port}" if self.is_nic else self.node or ""
 
 
 @dataclass
@@ -108,7 +135,7 @@ class Wiring:
         return {r.crate_slot: r for r in self.rows if r.crate_slot is not None}
 
     def by_nic(self) -> dict[tuple[str, int], WiringRow]:
-        return {(r.node, r.nic_port): r for r in self.rows if r.node is not None}
+        return {(r.node, r.nic_port): r for r in self.rows if r.is_nic}
 
     def by_port(self) -> dict[str, WiringRow]:
         return {r.switch_port: r for r in self.rows}
@@ -132,7 +159,7 @@ def parse_wiring(text: str) -> tuple[list[WiringRow], list[str]]:
         port, slot, node, nic = (row.get(k, "") for k in ("switch_port", "crate_slot", "node", "nic_port"))
         where = f"row {n}"
         if not _PORT_RE.match(port):
-            errors.append(f"{where}: switch_port {port!r} is not EthernetN/1")
+            errors.append(f"{where}: switch_port {port!r} is not EthernetN/M or etpN")
             continue
         if port in seen_port:
             errors.append(f"{where}: {port} is listed twice")
@@ -141,7 +168,9 @@ def parse_wiring(text: str) -> tuple[list[WiringRow], list[str]]:
             errors.append(f"{where}: {port} names both a crate slot and a node")
             continue
         entry = None
-        if slot:
+        if slot == "?":
+            entry = WiringRow(port, slot_unknown=True, notes=row.get("notes", ""))
+        elif slot:
             if not slot.isdigit() or not 1 <= int(slot) <= 16:
                 errors.append(f"{where}: crate_slot {slot!r} is not 1-16")
                 continue
@@ -151,8 +180,12 @@ def parse_wiring(text: str) -> tuple[list[WiringRow], list[str]]:
             seen_slot.add(int(slot))
             entry = WiringRow(port, crate_slot=int(slot), notes=row.get("notes", ""))
         elif node:
-            if not _NODE_RE.match(node) or nic not in ("0", "1"):
-                errors.append(f"{where}: node {node!r} / nic_port {nic!r} is not a node name and 0 or 1")
+            if not _NODE_RE.match(node) or nic not in ("0", "1", ""):
+                errors.append(f"{where}: node {node!r} / nic_port {nic!r} is not a node name and 0, 1 or nothing")
+                continue
+            if not nic:
+                seen_port.add(port)
+                rows.append(WiringRow(port, node=node, notes=row.get("notes", "")))
                 continue
             if (node, int(nic)) in seen_nic:
                 errors.append(f"{where}: {node} port {nic} is listed twice")
@@ -451,6 +484,145 @@ class PduSnmp:
         return {"outlets": outlets, "inlet_w": sum(inlet) if inlet else None}
 
 
+class WindowRates:
+    """Per-second rates over about *window* seconds, for a device that
+    refreshes its counters every few seconds and does not say when: over one
+    poll a rate would read zero or double."""
+
+    #: Readings closer together than this give no rate.
+    MIN_S = 20.0
+
+    def __init__(self, window: float):
+        self.window = window
+        self._readings: deque[tuple[float, dict]] = deque()
+
+    def add(self, t: float, counters: dict) -> None:
+        self._readings.append((t, counters))
+        # keep one reading at or before the window's start
+        while len(self._readings) > 2 and self._readings[1][0] <= t - self.window:
+            self._readings.popleft()
+
+    def rate(self, key) -> float | None:
+        """None until the window has ``MIN_S``, and when the counter is
+        missing or went backwards (a reboot, a 32-bit wrap)."""
+        if not self._readings:
+            return None
+        (t0, first), (t1, last) = self._readings[0], self._readings[-1]
+        a, b = first.get(key), last.get(key)
+        if a is None or b is None or b < a or t1 - t0 < self.MIN_S:
+            return None
+        return (b - a) / (t1 - t0)
+
+
+#: IF-MIB and ENTITY-SENSOR-MIB columns the SNMP switch is read from.
+_IF_NAME = "1.3.6.1.2.1.31.1.1.1.1"
+_IF_SPEED = "1.3.6.1.2.1.31.1.1.1.15"
+_IF_OPER = "1.3.6.1.2.1.2.2.1.8"
+_IF_COUNTERS = {
+    "in_octets": "1.3.6.1.2.1.31.1.1.1.6", "out_octets": "1.3.6.1.2.1.31.1.1.1.10",
+    "in_ucast": "1.3.6.1.2.1.31.1.1.1.7", "in_mcast": "1.3.6.1.2.1.31.1.1.1.8",
+    "out_ucast": "1.3.6.1.2.1.31.1.1.1.11", "out_mcast": "1.3.6.1.2.1.31.1.1.1.12",
+    "in_discards": "1.3.6.1.2.1.2.2.1.13", "out_discards": "1.3.6.1.2.1.2.2.1.19",
+    "in_errors": "1.3.6.1.2.1.2.2.1.14", "out_errors": "1.3.6.1.2.1.2.2.1.20",
+}
+_SENSOR_NAME = "1.3.6.1.2.1.47.1.1.1.1.2"
+_SENSOR_VALUE = "1.3.6.1.2.1.99.1.1.1.4"
+_RX_SENSOR_RE = re.compile(r"^DOM RX Power Sensor for (etp\d+[a-d]?)/\d+$")
+#: The window of the SNMP switch's rates.
+SNMP_WINDOW_S = 60.0
+
+
+class SwitchSnmp:
+    """The F-engine -> X-engine switch (Dell Z9664F on SONiC) over SNMP v2c,
+    with net-snmp's ``snmpbulkwalk`` and ``snmpget``; only reads are sent.
+
+    The counters are got port by port: some ports (the etp3 and etp4
+    breakouts) have none, and a walk of a counter column ends at the first
+    such port.  A get of 96 values goes unanswered, so one asks for
+    ``BATCH``."""
+
+    BATCH = 60
+
+    def __init__(self, host: str, community: str = "public", timeout: float = 5.0):
+        self.host, self.community, self.timeout = host, community, float(timeout)
+        self.rates = WindowRates(SNMP_WINDOW_S)
+        self.watts: float | None = None
+        self._names: dict[int, str] = {}
+        self._slow: dict[str, dict] = {}
+
+    def _run(self, tool: str, *args: str) -> str:
+        from .hosttool import run_tool
+        r = run_tool([tool, "-v2c", "-c", self.community, "-t", f"{self.timeout:g}", "-r", "1",
+                      "-On", "-Oq", self.host, *args], timeout=3 * self.timeout + 5)
+        if r is None:
+            raise OSError(f"{tool} is not installed or did not finish")
+        if r.returncode != 0:
+            lines = (r.stderr or "").strip().splitlines()
+            raise OSError(lines[-1] if lines else f"{tool} exit {r.returncode}")
+        return r.stdout
+
+    def _walk(self, base: str) -> dict[int, str]:
+        return {i[0]: v for i, v in parse_snmp_walk(self._run("snmpbulkwalk", base), base).items() if len(i) == 1}
+
+    def _read_slow(self) -> None:
+        """The port names and speeds, the optics' receive power (the weakest
+        lane, dBm) and the supplies' power."""
+        self._names = self._walk(_IF_NAME)
+        slow: dict[str, dict] = {}
+        for i, v in self._walk(_IF_SPEED).items():
+            if i in self._names and v.isdigit() and int(v):
+                slow.setdefault(self._names[i], {})["type"] = f"{int(v) / 1000:g}G"
+        values = self._walk(_SENSOR_VALUE)
+        watts = []
+        for i, name in self._walk(_SENSOR_NAME).items():
+            v = values.get(i, "")
+            if not v.isdigit():
+                continue
+            m = _RX_SENSOR_RE.match(name)
+            if m and int(v):                        # 1e-4 mW; 0 from a lane or cable without light
+                e = slow.setdefault(m.group(1), {})
+                e["rx_dbm"] = min(10 * math.log10(int(v) / 1e4), e.get("rx_dbm", math.inf))
+            elif name.startswith("Power for PSU"):  # mW
+                watts.append(int(v) / 1e3)
+        self._slow, self.watts = slow, sum(watts) if watts else None
+
+    def read(self, slow: bool = True) -> dict[str, dict]:
+        """The snapshot's fields by port name, as :func:`parse_switch` gives
+        them; raises OSError when the switch does not answer.  *slow*: also
+        what changes slowly."""
+        if slow or not self._names:
+            self._read_slow()
+        oper = self._walk(_IF_OPER)
+        keys = {f".{oid}.{i}": (name, field) for i, name in self._names.items() if oper.get(i) == "1"
+                for field, oid in _IF_COUNTERS.items()}
+        oids, counters = list(keys), {}
+        for k in range(0, len(oids), self.BATCH):
+            for line in self._run("snmpget", *oids[k:k + self.BATCH]).splitlines():
+                oid, _, v = line.strip().partition(" ")
+                if oid in keys and v.isdigit():     # else "No Such Instance ..."
+                    counters[keys[oid]] = int(v)
+        self.rates.add(time.time(), counters)
+        out: dict[str, dict] = {}
+        for i, name in self._names.items():
+            up = oper.get(i) == "1"
+            e = out[name] = {"up": float(up), "status": "connected" if up else "notconnect",
+                             **self._slow.get(name, {})}
+            if not up:
+                e.pop("rx_dbm", None)
+                continue
+
+            def rate(*fields):
+                rs = [self.rates.rate((name, f)) for f in fields]
+                return None if None in rs else sum(rs)
+            for field, v in (("in_bps", rate("in_octets")), ("out_bps", rate("out_octets")),
+                             ("in_pps", rate("in_ucast", "in_mcast")), ("out_pps", rate("out_ucast", "out_mcast")),
+                             ("in_discards", rate("in_discards")), ("out_discards", rate("out_discards")),
+                             ("errors", rate("in_errors", "out_errors"))):
+                if v is not None:
+                    e[field] = v * 8 if field.endswith("_bps") else v
+        return out
+
+
 def outlet_watts(devices: dict | None, name: str) -> float | None:
     """The power drawn on the PDU outlets labelled *name*, or None."""
     ws = [o["watts"] for o in (devices or {}).get("outlets", []) if o["name"] == name]
@@ -643,8 +815,9 @@ def parse_switch_slow(results: list[dict], rates: Rates, t: float) -> dict[str, 
 
 
 class InstrumentMonitor(PolledMonitor):
-    """Reads the X-engine NICs from kotekan, the switch from its eAPI (with
-    an account, else Prometheus), each host's node_exporter, the rack PDU
+    """Reads the X-engine NICs from kotekan, the F-engine -> X-engine switch
+    over SNMP (*switch_snmp*), the Arista from its eAPI (with an account,
+    else Prometheus), each host's node_exporter, the rack PDU
     over SNMP (*pdu*, a :class:`PduSnmp`) and the dish supply through its
     exporter (*supply*: ``(exporter URL, target)``).
 
@@ -664,13 +837,15 @@ class InstrumentMonitor(PolledMonitor):
                  wiring: WiringFile | None = None, timeout: float = 5.0,
                  nodes=None, switch_eapi: SwitchEapi | None = None,
                  pdu: PduSnmp | None = None, transfer_host: str | None = None,
-                 supply: tuple[str, str] | None = None):
+                 supply: tuple[str, str] | None = None,
+                 switch_snmp: SwitchSnmp | None = None):
         self.url = (url or "").rstrip("/") or None
         self.switch_instance = switch_instance or None
         self.wiring = wiring or WiringFile(None)
         self.timeout = float(timeout)
         self.nodes = nodes or (lambda: [])
         self.eapi = switch_eapi
+        self.snmp = switch_snmp
         self.pdu = pdu
         self.supply = supply
         self.transfer_host = transfer_host or None
@@ -685,6 +860,7 @@ class InstrumentMonitor(PolledMonitor):
         self.last_seen: float | None = None
         self._prom_switch: dict[str, dict] = {}
         self._eapi_slow: dict[str, dict] = {}
+        self._snmp_switch: dict[str, dict] = {}
         self._slow_at: float | None = None
         self._rates = Rates()
         self._busy = False
@@ -693,7 +869,7 @@ class InstrumentMonitor(PolledMonitor):
     @property
     def configured(self) -> bool:
         return (bool(self.url) or self.eapi is not None or self.pdu is not None or bool(self.transfer_host)
-                or self.supply is not None)
+                or self.supply is not None or self.snmp is not None)
 
     # host/port for the strip's tooltip, like the other monitors
     @property
@@ -743,6 +919,13 @@ class InstrumentMonitor(PolledMonitor):
                 sources["switch"] = {"ok": True, "via": "eAPI"}
             except (OSError, ValueError, KeyError, TypeError) as e:
                 sources["switch"] = {"ok": False, "via": "eAPI", "error": f"switch eAPI: {e}"}
+        if self.snmp is not None:
+            try:
+                self._snmp_switch = self.snmp.read(slow)
+                sources["switch_snmp"] = {"ok": True, "via": "SNMP"}
+            except OSError as e:
+                self._snmp_switch = {}
+                sources["switch_snmp"] = {"ok": False, "via": "SNMP", "error": f"switch {self.snmp.host}: {e}"}
         if slow:
             sources.update(self._poll_slow())
             self._slow_at = now
@@ -752,15 +935,16 @@ class InstrumentMonitor(PolledMonitor):
         switch = {k: dict(v) for k, v in self._prom_switch.items()} if direct is None else {}
         for name, fields in (direct or {}).items():
             switch.setdefault(name, {}).update(fields)
+        switch.update(self._snmp_switch)
         self.switch, self.nics, self.sources = switch, nics, sources
         if any(src.get("ok") for src in sources.values()):
             self.last_seen = now
         self.problems = link_problems(self.wiring.get(), switch, nics)
-        path = {k: v for k, v in sources.items() if k in ("kotekan", "switch", "prometheus")}
+        path = {k: v for k, v in sources.items() if k in ("kotekan", "switch", "switch_snmp", "prometheus")}
         errors = [src["error"] for src in path.values() if not src.get("ok")]
         mon = self.switch_monitor
         age = now - mon["last_success"] if mon.get("last_success") else None
-        if direct is None and not errors and (not mon.get("up") or age is None or age > SWITCH_STALE_S):
+        if self.url and direct is None and not errors and (not mon.get("up") or age is None or age > SWITCH_STALE_S):
             errors.append("the switch monitor is down" if not mon.get("up") else
                           "the switch monitor has not polled the switch for " +
                           (f"{age / 60:.0f} min" if age is not None else "ever"))
@@ -1037,6 +1221,24 @@ def nic_state(stats: dict | None) -> tuple[str, str]:
     return "ok", "up"
 
 
+def device_port_state(stats: dict | None) -> tuple[str, str]:
+    """(tone, word) for a port that feeds neither a board nor a DPDK NIC:
+    only its link counts, since such a device may send nothing."""
+    if stats is None:
+        return "off", "no data"
+    return ("ok", "up") if stats.get("up") else ("bad", "down")
+
+
+def port_state(row: WiringRow, stats: dict | None) -> tuple[str, str]:
+    """(tone, word) for a port by what the wiring table puts on it."""
+    return (in_port_state if row.is_board else out_port_state if row.is_nic else device_port_state)(stats)
+
+
+def switch_of(port: str) -> str:
+    """Which switch a port name belongs to."""
+    return "Dell 400G" if port.startswith("etp") else "Arista"
+
+
 def rate_mismatch(out_pps, nic_pps) -> bool:
     if out_pps is None or nic_pps is None or max(out_pps, nic_pps) < IDLE_PPS:
         return False
@@ -1048,14 +1250,10 @@ def link_problems(wiring: Wiring, switch: dict, nics: dict) -> list[str]:
     out = list(wiring.errors)
     for row in sorted(wiring.rows, key=lambda r: port_key(r.switch_port)):
         stats = switch.get(row.switch_port)
-        if row.crate_slot is not None:
-            tone, word = in_port_state(stats)
-            if tone in ("bad", "warn"):
-                out.append(f"{row.switch_port} (crate slot {row.crate_slot}): {word}")
-        else:
-            tone, word = out_port_state(stats)
-            if tone in ("bad", "warn"):
-                out.append(f"{row.switch_port} ({row.node} port {row.nic_port}): {word}")
+        tone, word = port_state(row, stats)
+        if tone in ("bad", "warn"):
+            out.append(f"{row.switch_port} ({row.role}): {word}")
+        if row.is_nic:
             nic = nics.get((row.node, row.nic_port))
             if nic and rate_mismatch(_num(stats, "out_pps"), _num(nic, "pps")):
                 out.append(f"{row.switch_port} sends {_num(stats, 'out_pps') / 1e3:.0f} kpps but "
@@ -1081,6 +1279,11 @@ def overview(boards: list[dict], wiring: Wiring, switch: dict, nics: dict,
     ``FpgaMonitor.to_dict()``, for each board's own state (``board_tone``
     / ``board_word``, :func:`board_state`) beside its link's (``tone`` /
     ``word``, the switch port).
+
+    ``board_ports`` are the ports that receive a board nobody has recorded
+    the slot of; ``links`` the ports of the other devices the wiring table
+    names (the nodes' 25G ports, the GNSS node, the two switches' link, the
+    receivers).
     """
     by_slot = wiring.by_slot()
     by_port = wiring.by_port()
@@ -1088,7 +1291,7 @@ def overview(boards: list[dict], wiring: Wiring, switch: dict, nics: dict,
     for b in boards:
         row = by_slot.get(b["slot"])
         stats = switch.get(row.switch_port) if row else None
-        tone, word = in_port_state(stats, b["silent_expected"]) if row else ("off", "not in wiring table")
+        tone, word = in_port_state(stats, b["silent_expected"]) if row else ("off", "port not known")
         board_tone, board_word = board_state(b["source_id"], fpga, now)
         left.append({
             **b,
@@ -1102,7 +1305,7 @@ def overview(boards: list[dict], wiring: Wiring, switch: dict, nics: dict,
             "board_tone": board_tone, "board_word": board_word, "board_facts": board_facts(b["source_id"], fpga),
         })
     right = []
-    nic_rows = sorted((r for r in wiring.rows if r.node), key=lambda r: (port_key(r.node), r.nic_port))
+    nic_rows = sorted((r for r in wiring.rows if r.is_nic), key=lambda r: (port_key(r.node), r.nic_port))
     for r in nic_rows:
         stats = switch.get(r.switch_port)
         nic = nics.get((r.node, r.nic_port))
@@ -1120,31 +1323,36 @@ def overview(boards: list[dict], wiring: Wiring, switch: dict, nics: dict,
     wired = {(r.node, r.nic_port) for r in nic_rows}
     unmapped = sorted(k for k in nics if k not in wired and k[0] in nodes)
     xnodes = {r.node for r in nic_rows}
-    downstream = [{"name": n, **s} for n, s in sorted(nodes.items()) if n not in xnodes]
-    roles = {}
-    for r in wiring.rows:
-        roles[r.switch_port] = (f"crate slot {r.crate_slot}" if r.crate_slot is not None
-                                else f"{r.node} port {r.nic_port}")
+    # the N² receiver first: the files hang from it
+    downstream = [{"name": n, **s} for n, s in sorted(nodes.items(), key=lambda kv: (not kv[0].startswith("recv"), kv[0]))
+                  if n not in xnodes]
+
+    def port_row(r):
+        stats = switch.get(r.switch_port)
+        tone, word = port_state(r, stats)
+        return {"port": r.switch_port, "switch": switch_of(r.switch_port), "name": r.node, "notes": r.notes,
+                "tone": tone, "word": word, "stats": stats or {}}
+    in_order = sorted(wiring.rows, key=lambda r: port_key(r.switch_port))
+    board_ports = [port_row(r) for r in in_order if r.slot_unknown]
+    device_links = [port_row(r) for r in in_order if r.node and not r.is_nic]
     table = []
     for name in sorted(set(switch) | set(by_port), key=port_key):
-        if not name.startswith("Ethernet"):
+        if not name.startswith(("Ethernet", "etp")):
             continue
         stats = switch.get(name)
         row = by_port.get(name)
         if row is None:
             tone, word = ("off", (stats or {}).get("status") or "no data")
-        elif row.crate_slot is not None:
-            tone, word = in_port_state(stats)
         else:
-            tone, word = out_port_state(stats)
-        table.append({"name": name, "role": roles.get(name, ""), "tone": tone, "word": word,
+            tone, word = port_state(row, stats)
+        table.append({"name": name, "switch": switch_of(name), "role": row.role if row else "", "tone": tone, "word": word,
                       "stats": stats or {}})
     hosts = {name: {**st, "name": name, **host_health(name, devices)}
              for name, st in sorted(nodes.items(), key=lambda kv: port_key(kv[0]))}
     return {
         "boards": left, "nics": right, "unmapped": unmapped, "downstream": downstream,
-        "hosts": hosts, "switch_ports": table,
-        "in_gbps": sum((b["stats"].get("in_bps") or 0) for b in left) / 1e9,
+        "hosts": hosts, "switch_ports": table, "board_ports": board_ports, "links": device_links,
+        "in_gbps": sum((b["stats"].get("in_bps") or 0) for b in left + board_ports) / 1e9,
         "out_gbps": sum((n["sw"].get("out_bps") or 0) for n in right) / 1e9,
     }
 
@@ -1255,6 +1463,67 @@ _Y = {"power": 12, "bus": 76, "feeds": 92, "feed_dy": 13, "crate": 206, "board":
       "switch": 320, "switch_h": 66, "node": 446, "node_h": 112, "recv": 618, "recv_h": 52,
       "files": 692, "files_h": 48, "jobs": 776, "jobs_h": 48}
 _CARD_W = 250
+#: The data network between the X-engines and the receivers, drawn when the
+#: wiring table records it: the Dell again (``net``), then the Arista and,
+#: beside it, the GNSS node.  The receivers and all below move down.
+_NET = {"net": 584, "net_h": 24, "hop": 634, "hop_h": 28, "gnss": 634, "gnss_h": 52, "shift": 74}
+_GNSS_W = 214
+
+
+def _port_label(port: str | None) -> str:
+    return (port or "—").replace("Ethernet", "Et").split("/")[0]
+
+
+def _draw_data_net(Y, x0, x1, nb, node_bottoms, node_ports, hop_ports, receivers, recv_centres,
+                   gnss, card, links, texts) -> None:
+    """The X-engines' products: each node's 25G port into the Dell, the
+    Dell to the Arista and to the GNSS node, the Arista to the receivers."""
+    N = _NET
+    net, net_b, hop, hop_b = N["net"], N["net"] + N["net_h"], N["hop"], N["hop"] + N["hop_h"]
+    sent = [node_ports[name]["stats"].get("in_bps") for _, _, name in node_bottoms if name in node_ports]
+    # some of the Dell's ports count nothing: a sum over the others would mislead
+    total = sum(sent) if sent and all(isinstance(v, (int, float)) for v in sent) else None
+    tones = [node_ports[name]["tone"] for _, _, name in node_bottoms if name in node_ports]
+    card(x0, net, x1 - x0, N["net_h"], worst_tone(tones),
+         [{"dy": 16, "text": "Dell 400G · data network", "cls": "fl-t",
+           "sub": f"{total / 1e9:.1f} Gb/s from the X-engines" if total is not None else ""}],
+         "The same switch as above: the nodes' 25G ports")
+    for ncx, tone, name in node_bottoms:
+        p = node_ports.get(name)
+        links.append({"d": f"M{ncx},{nb} V{net - 3}", "tone": worst_tone([tone, p["tone"]]) if p else "off",
+                      "label": "", "w": _link_width((p or {}).get("stats", {}).get("in_bps")),
+                      "title": f"{name} → {p['port']}: {p['word']}"
+                               + (f", {p['stats']['in_bps'] / 1e9:.2f} Gb/s" if "in_bps" in p["stats"] else "")
+                      if p else f"{name}: its 25G port is not in the wiring table"})
+    if gnss:
+        gx, p = x0 + _GNSS_W / 2, gnss.get("port") or {}
+        card(x0, N["gnss"], _GNSS_W, N["gnss_h"], gnss.get("tone", "off"),
+             [{"dy": 20, "text": gnss["name"], "cls": "fl-b", "sub": gnss.get("sub", "")},
+              {"dy": 38, "text": gnss.get("line", ""), "cls": "fl-sm muted"}], gnss.get("title", ""), gnss.get("href"))
+        links.append({"d": f"M{gx},{net_b} V{N['gnss'] - 3}", "tone": p.get("tone", "off"), "label": "",
+                      "w": _link_width(p.get("stats", {}).get("out_bps")),
+                      "title": f"{p.get('port', '?')} → {gnss['name']}: {p.get('word', 'not in the wiring table')}"})
+    if not recv_centres:
+        return
+    by_name = {d["name"]: d for d in hop_ports}
+    # the Dell's own row for the Arista is the link's far end
+    up = [d for d in hop_ports if d["name"].startswith("dell")] + [d for n, d in node_ports.items() if n == "arista"]
+    hx0, hx1 = recv_centres[0] - _CARD_W / 2, recv_centres[-1] + _CARD_W / 2
+    mid = (hx0 + hx1) / 2
+    into = [d["stats"].get("in_bps") for d in hop_ports if d["name"].startswith("dell")]
+    into = [v for v in into if isinstance(v, (int, float))]
+    card(hx0, hop, hx1 - hx0, N["hop_h"], worst_tone([d["tone"] for d in hop_ports]),
+         [{"dy": 18, "text": "Arista 100G", "cls": "fl-t",
+           "sub": f"{sum(into) / 1e9:.2f} Gb/s from the Dell" if into else ""}],
+         "The Arista 7060CX, between the Dell and the receivers")
+    links.append({"d": f"M{mid},{net_b} V{hop - 3}", "tone": worst_tone([d["tone"] for d in up]), "label": "",
+                  "title": "Dell → Arista: " + (", ".join(f"{d['port']} {d['word']}" for d in up) or "not recorded")})
+    for d, rcx in zip(receivers, recv_centres):
+        p = by_name.get(d["name"])
+        links.append({"d": f"M{rcx},{hop_b} V{Y['recv'] - 3}", "tone": p["tone"] if p else "off", "label": "",
+                      "w": _link_width((p or {}).get("stats", {}).get("out_bps")),
+                      "title": f"Arista {p['port']} → {d['name']}: {p['word']}" if p else
+                      f"Arista → {d['name']}: the port is not recorded"})
 
 
 def flow_diagram(view: dict, stages: dict, root: str = "") -> dict:
@@ -1270,10 +1539,15 @@ def flow_diagram(view: dict, stages: dict, root: str = "") -> dict:
     cards: ``power_cards`` (the first feeds the second), ``control_cards``
     (what choco pushes to the X-engines, beside them; one named ``BFFS``
     gets the loop from the files) and ``job_cards`` (the jobs that read the
-    files, under them; lane ``processing``).  *root* prefixes the links to node pages.
+    files, under them; lane ``processing``).  ``gnss_card`` is the GNSS
+    node's card, on the data network.  *root* prefixes the links to node pages.
     Everything returned is numbers and words; the template only draws.
     """
-    Y = _Y
+    net_links = view.get("links") or []
+    node_ports = {d["name"]: d for d in net_links if d["port"].startswith("etp")}
+    hop_ports = [d for d in net_links if d["port"].startswith("Ethernet")]
+    has_net = bool(node_ports)
+    Y = {k: v + _NET["shift"] if has_net and k in ("recv", "files", "jobs") else v for k, v in _Y.items()}
     boards, nics, hosts = view["boards"], view["nics"], view.get("hosts", {})
     x0, x1 = _GUT, _X1
     ncol = max(len(boards), len(nics), 8)
@@ -1282,7 +1556,7 @@ def flow_diagram(view: dict, stages: dict, root: str = "") -> dict:
     def cx(i):
         return x0 + colw * (i + 0.5)
 
-    cards, links, ticks, feeds = [], [], [], []
+    cards, links, ticks, feeds, texts = [], [], [], [], []
 
     def card(x, y, w, h, tone, lines, title="", href=None, folder=False):
         cards.append({"x": x, "y": y, "w": w, "h": h, "tone": tone, "title": title, "href": href,
@@ -1311,6 +1585,7 @@ def flow_diagram(view: dict, stages: dict, root: str = "") -> dict:
                "tone": pdb_tone}
 
     # feeds and boards, one column each
+    free_ports = view.get("board_ports") or []
     by = Y["board"]
     for i, b in enumerate(boards):
         c = cx(i)
@@ -1338,13 +1613,18 @@ def flow_diagram(view: dict, stages: dict, root: str = "") -> dict:
              f"{b['board_word']}" + (f" ({b['board_facts']})" if b["board_facts"] else "") + f"; link {b['word']}",
              (stages.get("fpga") or {}).get("href"))
         sy = Y["switch"]
-        links.append({"d": f"M{c},{by + Y['board_h']} V{sy - 3}", "tone": b["tone"],
-                      "label": _fmt_gbps(b["stats"].get("in_bps")) if b["stats"].get("up") else b["word"],
-                      "w": _link_width(b["stats"].get("in_bps")),
+        # without the slot's port, the unplaced board ports stand in, in
+        # port order and dashed: each carries a board, not this one
+        guess = free_ports[i] if b["port"] is None and i < len(free_ports) else None
+        src = guess or b
+        links.append({"d": f"M{c},{by + Y['board_h']} V{sy - 3}", "tone": src["tone"], "dash": guess is not None,
+                      "label": _fmt_gbps(src["stats"].get("in_bps")) if src["stats"].get("up") else
+                      src["word"] if guess or b["port"] else "",
+                      "w": _link_width(src["stats"].get("in_bps")),
                       "lx": c, "ly": (by + Y["board_h"] + sy) / 2 + 3,
-                      "title": f"slot {b['slot']} → {b['port'] or '?'}: {b['word']}"})
-        ticks.append({"x": c, "y": sy, "tone": b["tone"], "label": (b["port"] or "—").replace("Ethernet", "Et").split("/")[0],
-                      "ly": sy + 15})
+                      "title": f"{guess['port']}: {guess['word']}; it receives a board, which one is not recorded"
+                      if guess else f"slot {b['slot']} → {b['port'] or '?'}: {b['word']}"})
+        ticks.append({"x": c, "y": sy, "tone": src["tone"], "label": _port_label(src["port"]), "ly": sy + 15})
 
     # switch → NIC ports → nodes
     sb = Y["switch"] + Y["switch_h"]
@@ -1352,7 +1632,7 @@ def flow_diagram(view: dict, stages: dict, root: str = "") -> dict:
     groups: list[dict] = []
     for i, x in enumerate(nics):
         c = cx(i)
-        ticks.append({"x": c, "y": sb, "tone": x["sw_tone"], "label": x["port"].replace("Ethernet", "Et").split("/")[0],
+        ticks.append({"x": c, "y": sb, "tone": x["sw_tone"], "label": _port_label(x["port"]),
                       "ly": sb - 7})
         links.append({"d": f"M{c},{sb} V{ny - 3}", "tone": x["sw_tone"] if x["sw_tone"] != "ok" else x["nic_tone"],
                       "label": _fmt_gbps(x["sw"].get("out_bps")) if x["sw"].get("up") else x["sw_word"],
@@ -1389,6 +1669,8 @@ def flow_diagram(view: dict, stages: dict, root: str = "") -> dict:
     shown = downstream[:3]
     total = len(shown) * _CARD_W + max(len(shown) - 1, 0) * 20
     rx0 = (x0 + x1) / 2 - total / 2
+    if has_net and stages.get("gnss_card"):
+        rx0 = max(rx0, x0 + _GNSS_W + 24)
     recv_centres = []
     for k, d in enumerate(shown):
         h = hosts.get(d["name"]) or d
@@ -1406,11 +1688,15 @@ def flow_diagram(view: dict, stages: dict, root: str = "") -> dict:
         recv_centres.append(x + _CARD_W / 2)
     target = recv_centres[0] if recv_centres else (x0 + x1) / 2
     nb = ny + Y["node_h"]
-    for ncx, tone, name in node_bottoms:
-        mid = (nb + Y["recv"]) / 2
-        links.append({"d": f"M{ncx},{nb} C{ncx},{mid} {target},{mid} {target},{Y['recv'] - 3}",
-                      "tone": tone if recv_centres else "off", "label": "",
-                      "title": f"{name} → {shown[0]['name'] if shown else 'receiver'}"})
+    if has_net:
+        _draw_data_net(Y, x0, x1, nb, node_bottoms, node_ports, hop_ports, shown, recv_centres,
+                       stages.get("gnss_card"), card, links, texts)
+    else:
+        for ncx, tone, name in node_bottoms:
+            mid = (nb + Y["recv"]) / 2
+            links.append({"d": f"M{ncx},{nb} C{ncx},{mid} {target},{mid} {target},{Y['recv'] - 3}",
+                          "tone": tone if recv_centres else "off", "label": "",
+                          "title": f"{name} → {shown[0]['name'] if shown else 'receiver'}"})
     fs = stages.get("files") or {}
     if recv_centres:
         links.append({"d": f"M{target},{Y['recv'] + Y['recv_h']} V{Y['files'] - 3}", "tone": fs.get("tone", "off"),
@@ -1421,7 +1707,6 @@ def flow_diagram(view: dict, stages: dict, root: str = "") -> dict:
          f"The N² files: {fs.get('word', '')}", fs.get("href"), folder=True)
 
     # control: beside the X-engines, an arrow into them from each card
-    texts = []
     ccards = stages.get("control_cards") or []
     if ccards:
         texts.append({"x": _RC, "y": ny - 8, "text": "Control", "cls": "ht"})
@@ -1460,7 +1745,7 @@ def flow_diagram(view: dict, stages: dict, root: str = "") -> dict:
 
     # stage lanes, in the gutter
     lane_y = {"power": Y["power"], "pdb": Y["bus"], "fpga": Y["crate"], "switch": Y["switch"],
-              "xengine": Y["node"], "recv": Y["recv"], "files": Y["files"], "processing": Y["jobs"]}
+              "xengine": Y["node"], **({"datanet": _NET["net"]} if has_net else {}), "recv": Y["recv"], "files": Y["files"], "processing": Y["jobs"]}
     lanes = []
     for key, y in lane_y.items():
         s = stages.get(key)

@@ -68,7 +68,7 @@ choco/
 ├── http.py         # fetch(): the one HTTP request helper (retries, OSError) for state, fpga, powerdb, upstream
 ├── hosttool.py     # run_tool(): systemctl / journalctl / dot, the one way
 ├── pdbmap.py       # Master dish-input <-> PDB channel CSV + kotekan cross-check + power_db wire conventions (stdlib; shared with bffs)
-├── instrument.py   # / (front page): wiring.csv, boards from dish_inputs + crs_board_remap, InstrumentMonitor (kotekan /metrics, switch eAPI, Prometheus), flow_diagram
+├── instrument.py   # / (front page): wiring.csv, boards from dish_inputs + crs_board_remap, InstrumentMonitor (kotekan /metrics, Dell over SNMP, Arista eAPI, Prometheus), flow_diagram
 ├── datafiles.py    # /files scan and the DATA badge probe (threadpooled NFS access)
 ├── waterfalls.py   # Read side of the waterfall image tree (hub-safe, cached)
 ├── beam.py         # /incoherent (the page was Beam, then Triggering, until 2026-12; both redirect): the incoherent search's live waterfall (rows by number from its peek-held frame) and the newest candidates (no Flask); the relayed triggers are /triggers
@@ -248,7 +248,7 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
 - Read-only, and direct where choco can: the NIC counters from each node's
   kotekan `/metrics`; the CRS boards from fpga_master itself (`FpgaMonitor`
   reads `/get-hw-map` and `/get-monitoring-data` beside `/status`); the
-  switch over eAPI only with a `show`-only account, and `SwitchEapi`
+  Dell switch over SNMP (reads only); the Arista over eAPI only with a `show`-only account, and `SwitchEapi`
   refuses any command that is not a `show` before sending it — never add
   another verb.  Every 30 s, each host's node_exporter (it must allow
   choco's address) and the rack PDU over SNMP (`PduSnmp`, the

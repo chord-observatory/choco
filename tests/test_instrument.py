@@ -8,7 +8,7 @@ from choco import instrument
 from pathlib import Path
 from types import SimpleNamespace
 
-from choco.instrument import (InstrumentMonitor, PduSnmp, SwitchEapi, Wiring, WiringFile, WiringRow, board_facts,
+from choco.instrument import (InstrumentMonitor, PduSnmp, SwitchEapi, SwitchSnmp, WindowRates, Wiring, WiringFile, WiringRow, board_facts,
                               board_layout, board_state, flow_diagram, in_port_state, link_problems, job_tone,
                               job_word, nic_state, out_port_state, outlet_watts, overview, parse_node_exporter,
                               parse_snmp_walk, parse_supply, parse_switch_slow, parse_wiring, short_build,
@@ -353,7 +353,7 @@ class TestOverview:
         assert [(x["node"], x["nic_port"]) for x in v["nics"]] == [("cx1", 0), ("cx1", 1)]
         assert v["nics"][1]["mismatch"] and v["nics"][1]["nic_word"] == "rate differs"
         assert v["unmapped"] == [("cx2", 0)]
-        assert [d["name"] for d in v["downstream"]] == ["cx2", "recv1"]
+        assert [d["name"] for d in v["downstream"]] == ["recv1", "cx2"]      # the files' receiver first
         assert [p["name"] for p in v["switch_ports"]][:3] == ["Ethernet1/1", "Ethernet9/1", "Ethernet10/1"]
         assert "Management1" not in [p["name"] for p in v["switch_ports"]]
         assert round(v["in_gbps"], 1) == 77.0
@@ -437,6 +437,145 @@ class TestFlow:
         # every link tone the diagram draws has a stroke on the page
         css = (Path(__file__).parent.parent / "choco/templates/instrument.html").read_text()
         assert all(f"svg.fl .ln-{l['tone']}" in css for l in f["links"])
+
+
+#: A Dell and an Arista: board ports without their slot, one node, its 25G
+#: port, the GNSS node, the switches' link and the N² receiver.
+NET_WIRING = """\
+switch_port,crate_slot,node,nic_port,notes
+etp41,?,,,
+etp42,?,,,
+etp33,,cx1,0,
+etp57,,cx1,1,
+etp3a,,cx1,,25G
+etp5,,gps1,,GNSS
+etp1,,arista,,
+Ethernet1/1,,dell400g,,
+Ethernet7/2,,recv1,,
+"""
+NET_NODES = {"baseband": {"status": "started", "group": "recv"}, "cx1": {"status": "started", "group": "cx"},
+             "recv1": {"status": "started", "group": "recv"}}
+
+
+class TestDataNetwork:
+    def _view(self, switch):
+        boards, _ = board_layout(TELESCOPE)
+        rows, errors = parse_wiring(NET_WIRING)
+        assert errors == []
+        return overview(boards, Wiring(rows, []), switch, {}, {}, NET_NODES)
+
+    def test_wiring_names_other_devices_and_unrecorded_slots(self):
+        rows, _ = parse_wiring(NET_WIRING)
+        w = Wiring(rows, [])
+        assert w.by_slot() == {} and set(w.by_nic()) == {("cx1", 0), ("cx1", 1)}
+        assert [r.role for r in rows[:6]] == ["crate slot ?", "crate slot ?", "cx1 port 0", "cx1 port 1", "cx1", "gps1"]
+        # a device's port is judged by its link only: it may send nothing
+        got = link_problems(w, {"etp41": {"up": 0}, "etp5": {"up": 1, "out_pps": 0}, "etp1": {"up": 0}}, {})
+        assert got == ["etp1 (arista): down", "etp41 (crate slot ?): down"]
+
+    def test_view_keeps_the_unplaced_board_ports_and_the_links(self):
+        v = self._view({"etp41": {"up": 1, "in_bps": 9e10, "in_pps": 1.5e6}, "Ethernet7/2": {"up": 1}})
+        assert [(b["port"], b["word"]) for b in v["boards"]][0] == (None, "port not known")
+        assert [(p["port"], p["tone"]) for p in v["board_ports"]] == [("etp41", "ok"), ("etp42", "off")]
+        assert v["in_gbps"] == 90.0
+        assert [(p["switch"], p["name"]) for p in v["links"]] == [
+            ("Arista", "dell400g"), ("Arista", "recv1"), ("Dell 400G", "arista"), ("Dell 400G", "cx1"),
+            ("Dell 400G", "gps1")]
+
+    def test_diagram_draws_the_dell_the_arista_and_the_gnss_node(self):
+        v = self._view({"etp41": {"up": 1, "in_bps": 9e10}, "etp42": {"up": 0}, "etp3a": {"up": 1},
+                        "etp5": {"up": 1}, "etp1": {"up": 1}, "Ethernet1/1": {"up": 1, "in_bps": 1.3e9},
+                        "Ethernet7/2": {"up": 0}})
+        gnss = {"name": "gps1", "sub": "GNSS services", "tone": "ok", "line": "forecast ok",
+                "port": next(p for p in v["links"] if p["name"] == "gps1")}
+        f = flow_diagram(v, {"gnss_card": gnss, "datanet": {"title": "Data network", "word": "4/5 ok"}})
+        by = {c["lines"][0]["text"]: c for c in f["cards"]}
+        net, arista, gps = by["Dell 400G · data network"], by["Arista 100G"], by["gps1"]
+        assert net["lines"][0]["sub"] == ""                  # etp3a counts nothing: no total
+        assert arista["lines"][0]["sub"] == "1.30 Gb/s from the Dell" and arista["tone"] == "bad"
+        assert gps["x"] + gps["w"] < arista["x"]
+        assert net["y"] + net["h"] < arista["y"] and arista["y"] + arista["h"] < by["recv1"]["y"]
+        links = {l["title"]: l for l in f["links"]}
+        assert links["etp42: down; it receives a board, which one is not recorded"]["dash"]
+        assert links["cx1 → etp3a: up"]["tone"] == "ok" and links["Dell → Arista: Ethernet1/1 up, etp1 up"]
+        assert links["Arista Ethernet7/2 → recv1: down"]["tone"] == "bad"
+        assert links["Arista → baseband: the port is not recorded"]["tone"] == "off"
+        # the files hang from recv1, not from the first name
+        assert by["N² files"]["x"] == by["recv1"]["x"]
+        assert "datanet" in [l["key"] for l in f["lanes"]]
+
+
+class FakeDell:
+    """``run_tool`` for a switch whose port 17 has no counters and which
+    answers no get over 60 values.  Counters grow by 1000 per read."""
+
+    NAMES = {1: "etp1", 17: "etp3a", 33: "etp5", 257: "etp33"}
+
+    def __init__(self):
+        self.n = 0
+
+    def __call__(self, argv, **kw):
+        out = []
+        if argv[0] == "snmpget":
+            oids = argv[argv.index("switch.example") + 1:]
+            assert 0 < len(oids) <= 60
+            self.n += 1
+            for o in oids:
+                port = int(o.rsplit(".", 1)[1])
+                out.append(f"{o} No Such Instance currently exists at this OID" if port == 17 else f"{o} {self.n * 1000}")
+        else:
+            base = argv[-1]
+            table = {instrument._IF_NAME: {i: f'"{n}"' for i, n in self.NAMES.items()},
+                     instrument._IF_SPEED: {1: 100000, 17: 25000, 33: 100000, 257: 100000},
+                     instrument._IF_OPER: {1: 1, 17: 1, 33: 2, 257: 1},
+                     instrument._SENSOR_NAME: {5: '"DOM RX Power Sensor for etp1/1"', 6: '"DOM RX Power Sensor for etp1/2"',
+                                               7: '"DOM RX Power Sensor for etp33/1"', 8: '"Power for PSU1"',
+                                               9: '"Power for PSU2"'},
+                     instrument._SENSOR_VALUE: {5: 10000, 6: 5012, 7: 0, 8: 128000, 9: 144000}}[base]
+            out = [f".{base}.{i} {v}" for i, v in table.items()]
+        return SimpleNamespace(returncode=0, stdout="\n".join(out) + "\n", stderr="")
+
+
+class TestSwitchSnmp:
+    def test_rates_over_the_window(self):
+        r = WindowRates(60)
+        r.add(0, {"a": 0, "b": 50})
+        assert r.rate("a") is None
+        r.add(10, {"a": 100, "b": 60})
+        assert r.rate("a") is None                           # too short to trust
+        for t in range(20, 121, 10):
+            r.add(t, {"a": t * 10, "b": 5})
+        assert r.rate("a") == 10 and r.rate("b") == 0
+        assert r._readings[0][0] == 60                       # older readings are dropped
+        r.add(130, {"a": 3})
+        assert r.rate("a") is None and r.rate("c") is None   # a reboot; no such counter
+
+    def test_reads_ports_by_index(self, monkeypatch):
+        monkeypatch.setattr("choco.hosttool.run_tool", FakeDell())
+        monkeypatch.setattr(instrument.time, "time", iter(range(0, 10000, 10)).__next__)
+        sw = SwitchSnmp("switch.example")
+        for _ in range(8):
+            got = sw.read()
+        assert got["etp1"]["in_bps"] == 800 and got["etp1"]["in_pps"] == 200 and got["etp1"]["type"] == "100G"
+        assert round(got["etp1"]["rx_dbm"], 1) == -3.0       # the weakest lane
+        assert got["etp3a"] == {"up": 1.0, "status": "connected", "type": "25G"}      # no counters, still up
+        assert got["etp5"]["up"] == 0.0 and "in_bps" not in got["etp5"]
+        assert "rx_dbm" not in got["etp33"] and got["etp33"]["out_discards"] == 100   # a copper cable
+        assert sw.watts == 272
+
+    def test_a_silent_switch_leaves_no_old_numbers(self, monkeypatch):
+        monkeypatch.setattr("choco.hosttool.run_tool", FakeDell())
+        m = InstrumentMonitor(None, switch_snmp=SwitchSnmp("switch.example"))
+        m.poll_once()
+        assert m.sources["switch_snmp"]["ok"] and m.switch["etp1"]["up"] == 1.0
+        monkeypatch.setattr("choco.hosttool.run_tool", lambda argv, **kw: SimpleNamespace(
+            returncode=1, stdout="", stderr="Timeout: No Response from switch.example\n"))
+        m.poll_once()
+        assert m.switch == {} and m.health == "down" and "No Response" in m.error
+
+    def test_the_shipped_wiring_table_parses(self):
+        rows, errors = parse_wiring((Path(__file__).parent.parent / "configs/wiring.csv").read_text())
+        assert errors == [] and sum(r.is_nic for r in rows) == 16 and sum(r.is_board for r in rows) == 16
 
 
 class TestJobs:
@@ -703,7 +842,8 @@ class TestPage:
         body = client.get("/switch").data.decode()
         assert "CRS boards → switch" in body and "Switch → X-engines" in body
         assert "Ethernet12/1 (crate slot 4): down" in body
-        assert "cx1 · 0" in body and "Ethernet33" in body and "Wiring table" in body
+        assert "cx1 · 0" in body and "Wiring table" in body
+        assert "Ethernet33" not in body and "1 more have no link" in body
         part = client.get("/partials/switch").data.decode()
         assert "Switch → X-engines" in part and "<html" not in part
 

@@ -15,7 +15,7 @@
 {% set F = flow %}
 <div class="scroll-x">
 <svg class="fl" viewBox="0 0 {{ F.width }} {{ F.height }}" role="img"
-     aria-label="Signal path from the power supplies and feeds through the CRS boards, the switch and the X-engines to the receiver and the files">
+     aria-label="Signal path from the power supplies and feeds through the CRS boards, the switches and the X-engines to the receiver and the files">
     <defs>
         {% for t in ('ok', 'warn', 'bad', 'off') %}
         <marker id="fl-arrow-{{ t }}" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="11" markerHeight="11"
@@ -34,7 +34,7 @@
     {# links #}
     {% for l in F.links %}
     <g><title>{{ l.title }}</title>
-        <path d="{{ l.d }}" class="ln ln-{{ l.tone }}"{% if l.w %} style="stroke-width: {{ l.w }}px"{% endif %} marker-end="url(#fl-arrow-{{ l.tone if l.tone in ('ok', 'warn', 'bad') else 'off' }})"/>
+        <path d="{{ l.d }}" class="ln ln-{{ l.tone }}"{% if l.w %} style="stroke-width: {{ l.w }}px"{% endif %}{% if l.dash %} stroke-dasharray="5 3"{% endif %} marker-end="url(#fl-arrow-{{ l.tone if l.tone in ('ok', 'warn', 'bad') else 'off' }})"/>
         {% if l.label %}<text x="{{ l.lx }}" y="{{ l.ly }}" text-anchor="middle" class="lbl">{{ l.label }}</text>{% endif %}
     </g>
     {% endfor %}
@@ -93,9 +93,10 @@
         <small>polled {{ since(inst.last_polled, now) }}</small></span>
     {% set S = inst.sources %}
     {% if S.kotekan %}<span><b>NICs</b> kotekan on {{ S.kotekan.n }}{% if S.kotekan.of %} / {{ S.kotekan.of }}{% endif %} nodes</span>{% endif %}
-    <span><b>Switch</b> {% if S.switch %}{{ 'eAPI' if S.switch.ok else '<span class="err">eAPI failed</span>' | safe }}{% else %}via Prometheus (no switch account){% endif %}</span>
+    {% if S.switch_snmp %}<span><b>Dell switch</b> {{ 'SNMP' if S.switch_snmp.ok else '<span class="err">not answering</span>' | safe }}</span>
+    {% endif %}<span><b>Arista</b> {% if S.switch %}{{ 'eAPI' if S.switch.ok else '<span class="err">eAPI failed</span>' | safe }}{% else %}via Prometheus (no switch account){% endif %}</span>
     {% if S.node_exporter %}<span><b>Hosts</b> node_exporter on {{ S.node_exporter.n }} / {{ S.node_exporter.of }}</span>{% endif %}
     {% if S.pdu %}<span><b>PDU</b> {{ 'SNMP' if S.pdu.ok else '<span class="err">not answering</span>' | safe }}</span>{% endif %}
     {% if S.supply %}<span><b>Dish supply</b> {{ 'exporter' if S.supply.ok else '<span class="err">not answering</span>' | safe }}</span>{% endif %}
-    {% if S.prometheus %}<span><b>Prometheus</b> {{ 'answering' if S.prometheus.ok else '<span class="err">not answering</span>' | safe }} <small>(the switch, every 30 s)</small></span>{% endif %}
+    {% if S.prometheus %}<span><b>Prometheus</b> {{ 'answering' if S.prometheus.ok else '<span class="err">not answering</span>' | safe }} <small>(the Arista, every 30 s)</small></span>{% endif %}
 </div>

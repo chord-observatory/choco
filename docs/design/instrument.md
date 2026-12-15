@@ -16,7 +16,7 @@ thing it describes, and the diagram's cards link there:
 - `/switch`: the board links, the X-engine links end to end (the switch
   port's send rate and discards beside the NIC's receive rate and drops,
   so a wiring or drop problem reads along one row), the ports the wiring
-  table does not name, and the wiring table's state.  It shares the
+  table does not name, the data network's links, and the wiring table's state.  It shares the
   front page's view (`web._instrument_view`) and its 5 s poll.  Its
   badge, SWITCH, replaced PATH: the CHOCO mark already leads to the
   front page.
@@ -40,7 +40,16 @@ devices directly where it can, for latency:
 
 - each node's kotekan `/metrics`, for the NIC counters: the rates are the
   change between two readings, timed by kotekan's own sample timestamps;
-- the switch's eAPI, given an account whose EOS role allows only `show`.
+- the Dell Z9664F (boards to X-engines, since 2026-12) over SNMP v2c
+  (`SwitchSnmp`), read directly rather than through the Prometheus
+  exporter so the page does not depend on Grafana's deployment.  Three
+  properties of the switch, measured 2026-12-15, shape the reader: the
+  etp3 and etp4 breakout ports have no counters and a walk of a counter
+  column ends at them, so counters are got port by port; a get of 72
+  values answers in 15 ms and one of 96 times out, so a get asks for 60;
+  it refreshes its counters every 3-7 s without saying when, so a rate is
+  taken over about 60 s (`WindowRates`) and appears 20 s after a start;
+- the Arista's eAPI, given an account whose EOS role allows only `show`.
   choco refuses any other command before it sends it (`SwitchEapi`), but
   the account is what makes the reader read-only.  The rates are timed by
   the switch's `lastUpdateTimestamp`, since it refreshes its counters every
@@ -140,23 +149,32 @@ hollow green is an unpowered feed bffs has not flagged yet.
   are pol 0 and 8–15 pol 1 of dish groups 0–7).  The 2026-10-17 cabling has
   one board per (dish group, pol), X on the odd crate slot, eight ADCs per
   board.  `missing_source_ids` marks a board as expected silent.
-- **Board → switch port:** the operator's 2026-10-17 table (crate slot ↔
-  Ethernet port), in `wiring.csv`.
-- **Switch port → node NIC port:** nothing recorded it.  The first table
+- **Board → switch port:** not recorded since the boards moved to the Dell
+  (2026-12).  etp41-56 receive them; which slot is on which is unknown, so
+  `wiring.csv` has `?` for the slot, the diagram draws those ports in port
+  order with dashed links, and a slot's card claims no port.  Replace each
+  `?` when a cable list exists.
+- **Switch port → node NIC port:** the Dell's static multicast table has one
+  group per stream (`0123.3467.89NN`), and each node's `/metrics` says which
+  stream its `readout_0` and `readout_1` hold (2026-12-15).
+- **The data network:** the nodes' 25G ports, cx40 and the link to the
+  Arista from the Dell's MAC table; recv1's Arista port from its traffic.
+  baseband is behind the Arista too, on a port nobody has recorded.  A row
+  with a node and no `nic_port` is such a device; only its link is judged.
+- **On the Arista, before the move,** nothing recorded the node ports.  The first table
   (2026-10-25) was inferred from Prometheus history: the 16 node-facing
   ports fall into eight pairs with identical link-change records, and each
   pair was matched to a node by the times its kotekan went down alone (the
   fleet-wide restarts match every node and were left out).  cx27 is
   certain (Et1/1 in July 2026, Et32/1 down until its port 1 was fixed on
   2026-10-23); the others are marked "inferred" and which port of a pair is
-  NUMA 0 is assumed.  The switch's static multicast MAC table (one group
-  per stream, `0123.3467.8900`–`890f`) would settle it once the monitor or a
-  read-only account can read it.
+  NUMA 0 was assumed.
 
 Because the switch wiring is kept by hand, the page checks it: a
-node-facing switch port whose sent packet rate differs by more than 5 %
+node-facing switch port whose sent packet rate differs by more than 15 %
 from the receive rate of the NIC port the table puts behind it is
-flagged.
+flagged.  (5 % on the Arista; the Dell's irregular counter refresh alone
+makes about 12 % over the 60 s window.)
 
 ## Thresholds
 
