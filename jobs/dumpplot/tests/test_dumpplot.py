@@ -81,7 +81,7 @@ class TestReduceBeams:
         red = dumpplot.reduce_beam_dump([path])
         assert list(red) == [0, 3]
         assert list(red[0]["freq_mhz"]) == [2000 * 0.1953125, 2001 * 0.1953125]
-        assert red[0]["power"].shape == (2, 8192 // dumpplot.DS)
+        assert red[0]["power"].shape == (2, dumpplot.beamdump.SAMPLES // dumpplot.DS)
         # |X|^2 + |Y|^2
         assert np.all(red[0]["power"][0] == 18) and np.all(red[0]["power"][1] == 8)
         assert np.all(red[3]["power"] == 2)

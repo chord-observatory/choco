@@ -46,8 +46,9 @@ HDR = np.dtype([("event_id", "<u8"), ("freq_id", "<u8"), ("event_start_fpga", "<
                 ("frame_fpga_seq", "<i8"), ("valid_to", "<i8"), ("fpga0_ns", "<u8"),
                 ("num_elements", "<i4"), ("beam_plus_one", "<i4")])
 #: Samples in a frame (``bb_dump_samples_per_frame``), and the bytes of a
-#: sample: two polarizations, real and imaginary.
-SAMPLES = 8192
+#: sample: two polarizations, real and imaginary.  Dumps written before
+#: 2026-12-15 have 8192.
+SAMPLES = 1024
 SAMPLE_BYTES = 4
 #: The length of a sample in seconds.
 SEQ_S = 5.12e-6

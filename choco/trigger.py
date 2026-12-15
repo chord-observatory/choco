@@ -75,7 +75,7 @@ DEFAULTS = {
     "min_freq_mhz": 150.0,      # the lowest channel; the others follow at 0.1953125 MHz
     "channels": 7424,
     "beams": 16,
-    "beam_frame_samples": 8192,
+    "beam_frame_samples": 1024,
     "raw_frame_samples": 4096,
     "raw_bytes_per_sample": 128,
     "max_dump_samples": 292969,

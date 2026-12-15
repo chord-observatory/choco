@@ -136,9 +136,9 @@ class TestParseRequest:
         assert e.value.reason == "unknown_sender"
 
     def test_a_dump_larger_than_choco_ever_forwards_is_refused(self):
-        _parse(duration_nano=10 ** 10, beamformed=True)          # every beam, 1.5 s: 144 GB
+        _parse(duration_nano=10 ** 10, beamformed=True)          # every beam, 1.5 s: 143 GB
         cfg = trigger.parse_config({**BLOCK, "max_backlog_gb": 100})
-        with pytest.raises(trigger.Refused, match="144 GB") as e:
+        with pytest.raises(trigger.Refused, match="143 GB") as e:
             trigger.parse_request(json.dumps({**BODY, "duration_nano": 10 ** 10,
                                               "beamformed": True}).encode(), cfg, "chime", NOW)
         assert e.value.reason == "out_of_range"
@@ -149,20 +149,21 @@ class TestParseRequest:
 
 
 class TestDumpBytes:
-    BEAM_FRAME = 8192 * 4 + 96              # a frame of one beam and its metadata
+    BEAM_FRAME = 1024 * 4 + 96              # a frame of one beam and its metadata
     RAW_FRAME = 4096 * 128 + 96
 
     def test_the_measured_beam_dump(self):
-        """2026-12-13: two beams, 0.5 s, 13 frames of every frequency, 6.34 GB."""
+        """Two beams, 0.5 s: 97 frames of every frequency (13 of 8192 samples
+        on 2026-12-13, 6.34 GB)."""
         req = {"duration_nano": 500_000_000, "dm_error": 0.0, "beamformed": True,
                "beams": [0, 1]}
-        assert trigger.dump_bytes(CFG, req) == 7424 * 2 * 13 * self.BEAM_FRAME
+        assert trigger.dump_bytes(CFG, req) == 7424 * 2 * 97 * self.BEAM_FRAME
 
     def test_the_longest_dumps(self):
         long = {"duration_nano": 10 ** 10, "dm_error": 0.0}
         assert trigger.dump_bytes(CFG, long) == 7424 * 73 * self.RAW_FRAME
         assert trigger.dump_bytes(CFG, {**long, "beamformed": True}) == \
-            274688 * 16 * self.BEAM_FRAME
+            7424 * 288 * 16 * self.BEAM_FRAME
 
     def test_a_beam_the_nodes_lack_is_not_counted(self):
         req = {"duration_nano": 1000, "dm_error": 0.0, "beamformed": True,
@@ -174,13 +175,13 @@ class TestDumpBytes:
         assert trigger.dump_bytes(CFG, {**req, "dm_error": 0.0}) == 7424 * 2 * self.BEAM_FRAME
         # 150 MHz: 2 x 4149 s MHz^2 x 5 x (1/150^2 - 1/400^2) = 1.58 s, cut to 1.5 s
         cfg = trigger.parse_config({**BLOCK, "channels": 1})
-        assert trigger.dump_bytes(cfg, {**req, "dm_error": 5.0}) == 37 * self.BEAM_FRAME
+        assert trigger.dump_bytes(cfg, {**req, "dm_error": 5.0}) == 288 * self.BEAM_FRAME
         # 400 MHz, the reference: no widening
         cfg = trigger.parse_config({**BLOCK, "channels": 1, "min_freq_mhz": 400})
         assert trigger.dump_bytes(cfg, {**req, "dm_error": 5.0}) == 2 * self.BEAM_FRAME
         # the whole band: every channel but those near 400 MHz is wider
         wide = trigger.dump_bytes(CFG, {**req, "dm_error": 1.0})
-        assert 7424 * 2 * self.BEAM_FRAME < wide < 7424 * 9 * self.BEAM_FRAME
+        assert 7424 * 2 * self.BEAM_FRAME < wide < 7424 * 72 * self.BEAM_FRAME
 
 
 class TestTriggerLog:
