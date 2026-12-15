@@ -48,7 +48,8 @@ devices directly where it can, for latency:
   column ends at them, so counters are got port by port; a get of 72
   values answers in 15 ms and one of 96 times out, so a get asks for 60;
   it refreshes its counters every 3-7 s without saying when, so a rate is
-  taken over about 60 s (`WindowRates`) and appears 20 s after a start;
+  taken over about 60 s (`WindowRates`) and appears 45 s after a start (over
+  20 s it was 22 % off, a false "rate differs");
 - the Arista's eAPI, given an account whose EOS role allows only `show`.
   choco refuses any other command before it sends it (`SwitchEapi`), but
   the account is what makes the reader read-only.  The rates are timed by

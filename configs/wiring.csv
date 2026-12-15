@@ -7,6 +7,7 @@
 # etpN: the Dell Z9664F.  EthernetN/M: the Arista 7060CX.  The page checks the
 # table against the live links and packet rates.
 #
+# etp7a, etp7b: the LLDP neighbour is the host's 25G card, 2026-12-15.
 # Board ports: in slot order (Andre, 2026-12-15).
 # X-engine ports: from the Dell's static multicast table (group
 # 0123.3467.89NN = stream NN) and the streams in each node's /metrics
@@ -50,6 +51,8 @@ etp3c,,cx47,,25G; no counters on this port
 etp3d,,cx44,,25G; no counters on this port
 etp4a,,cx52,,25G; no counters on this port
 etp4b,,cx27,,25G; no counters on this port
+etp7a,,cx00,,25G; being set up
+etp7b,,cx65,,25G; being set up
 etp7c,,cx51,,25G
 etp7d,,cx43,,25G
 etp5,,cx40,,GNSS services

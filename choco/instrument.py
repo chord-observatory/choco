@@ -495,7 +495,7 @@ class WindowRates:
     poll a rate would read zero or double."""
 
     #: Readings closer together than this give no rate.
-    MIN_S = 20.0
+    MIN_S = 45.0
 
     def __init__(self, window: float):
         self.window = window
