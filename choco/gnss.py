@@ -2,7 +2,7 @@
 windows between them.
 
 kvand's gnss-fengine service (kotekan ``scripts/gnss/site/fengine_gains.py``
-with ``transit_windows.py``; the gnss VM, port 12070) forecasts the next
+with ``transit_windows.py``; cx40, port 12070) forecasts the next
 hours of GNSS and GuoWang passes near the boresight and the quiet windows
 between them -- no satellite, Sun or bright source near the beam -- as
 JSON at ``GET /transit_windows`` (schema ``chord-gnss-transit-windows/0``),
