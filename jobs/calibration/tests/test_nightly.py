@@ -136,7 +136,7 @@ def test_load_config(tmp_path):
     path.write_text("nightly:\n  worker: 2\n")
     with pytest.raises(ValueError, match="unknown nightly keys"):
         nightly.load_config(path)
-    assert cfg["nightly"]["decomposition"] == "recompute"
+    assert cfg["nightly"]["decomposition"] == "file"
     path.write_text("nightly:\n  decomposition: kotekan\n")
     with pytest.raises(ValueError, match="nightly.decomposition"):
         nightly.load_config(path)
@@ -252,7 +252,8 @@ def at(text):
 
 def config(tmp_path):
     cfg = {**nightly.DEFAULTS, "product_dir": str(tmp_path / "products"),
-           "nightly": {**nightly.DEFAULTS["nightly"], "work_dir": str(tmp_path / "work")}}
+           "nightly": {**nightly.DEFAULTS["nightly"], "work_dir": str(tmp_path / "work"),
+                       "decomposition": "recompute"}}   # the nights' files are only names here
     return cfg
 
 

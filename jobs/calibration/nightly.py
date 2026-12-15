@@ -79,7 +79,7 @@ DEFAULTS = {
         # `recompute` decomposes the visibilities again; `file` takes
         # kotekan's real-time decomposition from the files when they have one
         # made with the pipeline's baseline mask, and recomputes when not
-        "decomposition": "recompute",
+        "decomposition": "file",
         # Also calibrate the rows that have sky below the band, there
         # (stage_configs.LOW_FREQ_RANGE, LOW_ROWS).  A night whose low band
         # fails still has the band's gains

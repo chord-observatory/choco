@@ -118,8 +118,8 @@ published without it, and `night.json` gives the reason in `low_band`.
 kotekan's EigenN2Iter decomposes each sample in real time, and the N² files
 keep the two largest eigenpairs. With `nightly.decomposition: file` the
 blocks use these eigenpairs and do not decompose the visibilities again.
-This removes about three quarters of the time of a block. The default is
-`recompute`.
+This removes about three quarters of the time of a block. This is
+the default.
 
 A night uses the decomposition in its files only if all of these are true.
 If one is not, the night is decomposed again and the log gives the reason.
@@ -134,12 +134,18 @@ If one is not, the night is decomposed again and the log gives the reason.
 divides the digital gains out of the stored eigenpairs and calculates the
 `erms` that EigenCalibration reads. This `erms` is the spread of the
 eigenvalues after the first two; the pipeline's own is the spread after the
-first four. On a test of 64 channels with a decomposition made as kotekan
-makes it (15 m mask, rank 2), the same channels and inputs have gains. The
-gains agree with those of `recompute` to 0.2 % in amplitude and 0.03 degrees
-in phase, and the weights are 0.6 times as large (2026-12-03). Compare the
-two on a night that kotekan recorded with the mask before you change the
-default.
+first four.
+
+Two full nights (2026-12-04 and 2026-12-15) were calibrated with `file` and
+with `recompute`. The RFI masks are identical and the same number of inputs
+have gains. The median difference of the gains is 0.015 degrees in phase and
+0.15 % in amplitude; 99 % agree to 0.16 degrees and 2.6 %. `file` has these
+costs:
+
+- Almost no channel from 300 to 308 MHz has a measured gain (3 of 41; with
+  `recompute`, 39). In the rest of the band, `file` loses less than 0.2 % of
+  the channels.
+- The weights are 0.6 times as large (median), and 0.3 times above 1315 MHz.
 
 ## calibration.py
 

@@ -43,7 +43,7 @@ nightly:
   # real-time decomposition from the files when it was made with the
   # pipeline's baseline mask (min_baseline_m of 15 m or more), and
   # decompose again when it was not.
-  decomposition: recompute
+  decomposition: file
   # Also calibrate rows G and H from 150 to 300 MHz, where only they have
   # sky.  A night whose low band fails keeps the gains of the band.
   low_band: true

@@ -224,9 +224,11 @@ the spread of the eigenvalues past the signal; the task computes the
 latter from the residual on the unmasked baselines, by trace and Frobenius
 norm, and keeps kotekan's sign as the convergence flag.  The driver checks
 the files before it trusts them and falls back to its own decomposition,
-so the option is safe to set before every node runs the mask.  ``recompute``
-stays the default until the two are compared on a night kotekan recorded
-with the mask.
+so the option is safe when not every node runs the mask.  It is the default
+since the two were compared on two full nights (2026-12-04 and 2026-12-15):
+the gains agree to 0.015 degrees and 0.15 % (median).  The cost, accepted, is
+the channels from 300 to 308 MHz and lower weights; the figures are in the
+job's README.
 
 The files span 150 to 1600 MHz since 2026-11-12; the calibration stopped at
 300 to 1500 until 2026-12-04.  At the top the sky ends at 1526 MHz: up to
