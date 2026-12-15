@@ -149,11 +149,12 @@ hollow green is an unpowered feed bffs has not flagged yet.
   are pol 0 and 8–15 pol 1 of dish groups 0–7).  The 2026-10-17 cabling has
   one board per (dish group, pol), X on the odd crate slot, eight ADCs per
   board.  `missing_source_ids` marks a board as expected silent.
-- **Board → switch port:** not recorded since the boards moved to the Dell
-  (2026-12).  etp41-56 receive them; which slot is on which is unknown, so
-  `wiring.csv` has `?` for the slot, the diagram draws those ports in port
-  order with dashed links, and a slot's card claims no port.  Replace each
-  `?` when a cable list exists.
+- **Board → switch port:** etp41-56 are crate slots 1-16 in order (Andre,
+  2026-12-15).  Nothing on the network confirms it: the boards send no
+  LLDP and the Dell learns no address from them.  The test is the next
+  time one board alone is off.  A port whose slot is unknown gets `?` in
+  `wiring.csv`: the diagram then draws it in port order with a dashed
+  link, and no slot's card claims it.
 - **Switch port → node NIC port:** the Dell's static multicast table has one
   group per stream (`0123.3467.89NN`), and each node's `/metrics` says which
   stream its `readout_0` and `readout_1` hold (2026-12-15).

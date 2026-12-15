@@ -7,26 +7,27 @@
 # etpN: the Dell Z9664F.  EthernetN/M: the Arista 7060CX.  The page checks the
 # table against the live links and packet rates.
 #
+# Board ports: in slot order (Andre, 2026-12-15).
 # X-engine ports: from the Dell's static multicast table (group
 # 0123.3467.89NN = stream NN) and the streams in each node's /metrics
 # (readout_0 = port 0), 2026-12-15.  25G ports and cx40: MAC table, same day.
 switch_port,crate_slot,node,nic_port,notes,peer_port
-etp41,?,,,
-etp42,?,,,
-etp43,?,,,
-etp44,?,,,
-etp45,?,,,
-etp46,?,,,
-etp47,?,,,
-etp48,?,,,
-etp49,?,,,
-etp50,?,,,
-etp51,?,,,
-etp52,?,,,
-etp53,?,,,
-etp54,?,,,
-etp55,?,,,
-etp56,?,,,
+etp41,1,,,
+etp42,2,,,
+etp43,3,,,
+etp44,4,,,
+etp45,5,,,
+etp46,6,,,
+etp47,7,,,
+etp48,8,,,
+etp49,9,,,
+etp50,10,,,
+etp51,11,,,
+etp52,12,,,
+etp53,13,,,
+etp54,14,,,
+etp55,15,,,
+etp56,16,,,
 etp39,,cx19,0,stream 6
 etp59,,cx19,1,stream 10
 etp40,,cx27,0,stream 7
