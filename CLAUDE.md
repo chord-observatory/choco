@@ -94,7 +94,6 @@ jobs/               # One dir per job: systemd units, code, tests; run-job.sh ru
 ├── mapmaker/       # Drift-scan sky maps, frequency as hue, sky + last day (2 min timer); CLEAN of the sky map (15 min timer)
 ├── pointing/       # Dish pointing from the site's angle table into vars.yaml (10 min timer); pauses the nodes it re-renders
 ├── tracking/       # kotekan's tracking beams on the Beams page's targets around transit, and the switch that writes their power (1 min timer)
-├── orbits/         # Satellite orbit elements into the orbit archive on cs00 (8 h timer); orbit_archive.py (stdlib) is the archive's layout and reader
 ├── eventmap/       # The incoherent search's candidate file, kept a day a file and drawn stacked by sidereal time for /incoherent (twice a day)
 ├── dumpplot/       # Each forwarded trigger's dump (raw, or a plot per beam of a beam dump), read once its files settle and drawn dedispersed for /triggers (5 min timer)
 └── acqnotes/       # Per-acquisition README + acq_info.yaml written into subset/ (hourly); timeline.yaml is curated history
@@ -477,17 +476,6 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   cannot read one.  The
   pointing is astropy's CIRS in the job; the web process only does the
   transit arithmetic, stdlib, good to a few seconds
-  ([jobs.md](docs/design/jobs.md)).
-- The orbits job asks a source at most once per `min_interval_h`, counted
-  from the last attempt, not the last success, and writes that time before
-  it sends the request.  No retry in a run, no `Restart=`
-  in its unit, no followed redirect, and `-n` fetches nothing: CelesTrak
-  blocks an address that repeats a download or collects errors, and the
-  address may be the whole site's.  The archive has no index: a file's name
-  is its source and fetch time, and `orbit_archive.elements_at` reads the
-  files around a time.  Expiry (`keep_days`) removes only what
-  `orbit_archive.fetches` lists for a configured source, by the time in
-  the name, and never a source's newest file
   ([jobs.md](docs/design/jobs.md)).
 - `jobs/eop/eop_utils.py` is vendored from kotekan: do not modify, update
   from upstream.  EOP merging is append-only and never overwrites a stored
