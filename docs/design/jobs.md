@@ -608,6 +608,14 @@ are whole; 1186178348 lacks the first one or two frames of the top channel
 of all 16 streams.  The record is read from its file: ``/api/triggers``
 has the replies as counts, and the job runs on the same host.
 
+**Gaps are zeros** (user, 2026-12-16).  A dump that is not whole after
+``give_up_s`` is assembled from the frames that came, each at the place
+its header gives.  The first few files, all whole, were made before this
+and have no ``samples_present`` and no ``missing``.  A frame off the
+promised grid, out of order or of another event still fails the dump.
+Reading code must look at ``samples_present``: a flagged sample is a byte 0
+as well, so zeros alone do not tell the two apart.
+
 **Not the archiver script.**  kotekan's ``baseband_archiver`` writes a
 file per frequency, and when a frame is missing inside a file it cuts as
 many samples off the end.

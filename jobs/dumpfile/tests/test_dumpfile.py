@@ -1,6 +1,7 @@
 """The dumpfile job: when a dump is whole, and the file made of it."""
 
 import json
+import os
 
 import h5py
 import numpy as np
@@ -117,6 +118,8 @@ def test_every_sample_is_in_the_file_at_its_time(setup):
         mid = f["first_sample"][:] + f["num_samples"][:] / 2
         assert np.ptp(mid) <= 2
         assert f.attrs["fpga0_unix_ns"] == FPGA0 and f.attrs["dm"] == 242.4
+        assert f.attrs["missing"] == ""
+        assert np.array_equal(f["samples_present"][:], f["num_samples"][:])
         assert f["index_map/freq"]["centre"][1] == 300.0
         assert f["index_map/label"][48] == b"G01X" and f["index_map/label"][127] == b"H08Y"
         assert f["digital_gains/update_id"][0] == b"digitalgain_1"
@@ -128,22 +131,55 @@ def test_every_sample_is_in_the_file_at_its_time(setup):
     assert dumpfile.run(s.cfg, s.state_dir, now=LATE)[1]["assembled"] is None   # once
 
 
-@pytest.mark.parametrize("spoil, said", [
-    (lambda s: s.raw(1536, drop=(0,)), "1 of 3 files not the promised size (frequency 1536)"),
-    (lambda s: (s.dump / f"baseband_{EVENT}_1537.data").unlink(), "1 of 3 files absent"),
-    (lambda s: (s.dump / ".baseband_1.lock").touch(), "lock file"),
-    (lambda s: (s.dump / "digital_gains.h5").unlink(), "no digital_gains.h5"),
-    (lambda s: (s.rec["nodes"].update({"cx/cx3": None}), s.record()), "nothing from cx/cx3"),
+@pytest.mark.parametrize("spoil, said, came", [
+    (lambda s: s.raw(1536, drop=(0,)), "1 of 3 files not the promised size (frequency 1536)",
+     {1536: [(4096, 8192)]}),
+    (lambda s: s.raw(1535, drop=(1,)), "not the promised size", {1535: [(0, 4096), (8192, 9000)]}),
+    (lambda s: os.truncate(s.dump / f"baseband_{EVENT}_1537.data", FRAME_BYTES + 5000),
+     "not the promised size", {1537: [(0, 4096)]}),
+    (lambda s: (s.dump / f"baseband_{EVENT}_1537.data").unlink(), "1 of 3 files absent",
+     {1537: []}),
+    (lambda s: (s.dump / f"baseband_{EVENT}_1535.data").unlink(), "1 of 3 files absent",
+     {1535: []}),
+    (lambda s: (s.dump / ".baseband_1.lock").touch(), "lock file", {}),
+    (lambda s: (s.dump / "digital_gains.h5").unlink(), "no digital_gains.h5", {}),
+    (lambda s: (s.rec["nodes"].update({"cx/cx3": None}), s.record()), "nothing from cx/cx3", {}),
 ])
-def test_a_dump_that_is_not_whole_gets_no_file(setup, spoil, said):
+def test_what_did_not_come_is_zero(setup, spoil, said, came):
     s = setup
     spoil(s)
     assert dumpfile.run(s.cfg, s.state_dir, now=T0 + 100)[1] == {"assembled": None,
                                                                  "waiting": [EVENT]}
-    assert said in s.entry()["lacks"][0]
+    assert said in s.entry()["lacks"][0] and not s.out.exists()         # it waits first
     assert dumpfile.run(s.cfg, s.state_dir, now=s.settled + LATE)[0] == 0
-    assert s.entry()["status"] == "incomplete" and said in s.entry()["lacks"][0]
-    assert not s.out.exists()
+    assert s.entry()["status"] == "assembled" and said in s.entry()["missing"][0]
+    with h5py.File(s.out) as f:
+        assert said in f.attrs["missing"] and f.attrs["fpga0_unix_ns"] == FPGA0
+        for i, freq_id in enumerate((1535, 1536, 1537)):
+            a, n = f["first_sample"][i], f["num_samples"][i]
+            expected = np.zeros_like(s.data[freq_id])
+            for lo, hi in came.get(freq_id, [(0, n)]):
+                expected[lo:hi] = s.data[freq_id][lo:hi]
+            assert np.array_equal(f["baseband"][i, a:a + n], expected)
+            assert f["samples_present"][i] == expected.any(axis=1).sum()
+            assert (f["start_fpga"][i] + a, n) == s.want[freq_id]
+
+
+def test_an_incomplete_entry_of_before_is_assembled(setup):
+    """Such dumps got no file until 2026-12-16."""
+    s = setup
+    s.raw(1536, drop=(0,))
+    (s.state_dir / "state.json").write_text(json.dumps(
+        {"events": {str(EVENT): {"status": "incomplete", "lacks": ["x"]}}}))
+    assert dumpfile.run(s.cfg, s.state_dir, now=s.settled + LATE)[1]["assembled"] == EVENT
+
+
+def test_a_dump_without_any_frame_fails(setup):
+    s = setup
+    for path in s.dump.glob("*.data"):
+        path.unlink()
+    rc, facts = dumpfile.run(s.cfg, s.state_dir, now=s.settled + LATE)
+    assert rc == 2 and "no frame" in facts["degraded"][0] and list(s.out.parent.iterdir()) == []
 
 
 def test_it_waits_for_quiet_and_for_the_plot(setup):
@@ -171,6 +207,7 @@ def test_a_frame_that_is_not_the_promised_one_fails(setup):
     lambda f: f["baseband"].__setitem__((1, 4000, 5), f["baseband"][1, 4000, 5] ^ 1),
     lambda f: f["first_sample"].__setitem__(0, 1),
     lambda f: f["start_fpga"].__setitem__(2, 1),
+    lambda f: f["samples_present"].__setitem__(1, 1),
     lambda f: f["digital_gains/gain_coeff"].__setitem__((0, 0, 0), 2),
 ])
 def test_the_verification_finds_a_difference(setup, monkeypatch, spoil):

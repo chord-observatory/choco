@@ -619,13 +619,13 @@ The job's files are in `/var/lib/choco/dumpplot`: `<event_id>.png`, `state.json`
 
 The [dumpfile job](jobs/dumpfile/) (`choco-dumpfile.timer`, every 5 minutes) puts each raw triggered dump (7424 files, 23 GB) into one HDF5 file, `baseband_<event_id>.h5` in `out_root` (`/mnt/cs00/data/baseband_dumps`). The file transfer to Fir sends these files and not the raw ones. The job deletes nothing.
 
-The job assembles a dump when all of these are true:
+The job assembles a dump as soon as all of these are true:
 
 - Each node that choco asked named its files, and each file has the size that the node promised.
 - No file changed for `settle_s` (10 minutes), and no file has a lock file.
 - `digital_gains.h5` is in the directory, and the dump plot is made.
 
-A dump that is not complete after `give_up_s` (6 hours) is `incomplete` and gets no file; the Triggered dumps page says what it lacks. While it reads, the job compares the header of every frame with the promise. Then it reads the new file back and compares every sample and the gains with the raw files. Only then does the file get its name. A difference is `failed`, and no file stays. To try a dump again, delete its entry from `/var/lib/choco/dumpfile/state.json`. To see what each dump lacks: `jobs/run-job.sh dumpfile/dumpfile.py /etc/choco/dumpfile.yaml -n`.
+A dump that is not complete after `give_up_s` (6 hours) is assembled with what arrived. The samples that did not arrive are 0, `samples_present` counts those that did, and the attribute `missing` and the Triggered dumps page say what is missing. The frequencies of a node that did not answer the trigger are not in the file. While it reads, the job compares the header of every frame with the promise. Then it reads the new file back and compares every sample and the gains with the raw files. Only then does the file get its name. A difference is `failed`, and no file stays. To try a dump again, delete its entry from `/var/lib/choco/dumpfile/state.json`. To see what each dump lacks: `jobs/run-job.sh dumpfile/dumpfile.py /etc/choco/dumpfile.yaml -n`.
 
 **The file.** `baseband` is `uint8 [freq, time, input]`, compressed with zstd, one chunk for each frequency. To read it with h5py, `import hdf5plugin` first. Several processes can read one file at the same time.
 
@@ -634,6 +634,7 @@ A dump that is not complete after `give_up_s` (6 hours) is `incomplete` and gets
 | a sample | real = `(byte >> 4) - 8`, imaginary = `(byte & 15) - 8`; a byte 0 is no data |
 | `start_fpga[freq]` | the FPGA count of time index 0. The time axis is dedispersed: each frequency is shifted by the delay of the trigger's DM, in whole samples |
 | `first_sample[freq]`, `num_samples[freq]` | where the data is on the time axis; the row is 0 outside |
+| `samples_present[freq]` | how many of these samples arrived; the others are 0 |
 | unix time, ns | `fpga0_unix_ns + sample_ns * (start_fpga[freq] + time)` (attributes of the file) |
 | `index_map/` | `freq` and `freq_id`; for the inputs `label` (`A01X`), `pol`, the place in the grid and the feed position, from the N² file of the time (`inputs_from`) |
 | `digital_gains/` | the F-engine's gain file, with its own input order |

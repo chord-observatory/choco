@@ -43,10 +43,9 @@
         <td data-label="HDF5">
         {%- if h and h.status == "assembled" and h.bytes is number -%}
             <span title="{{ h.file }}: every sample compared with the raw files">{{ "%.1f" | format(h.bytes / 1e9) }} GB</span>
+            {%- if h.missing %} <small class="t-warn" title="{{ h.missing | join('; ') }}: 0 in the file">incomplete</small>{% endif %}
         {%- elif h and h.status == "failed" -%}
             <small class="t-bad" title="{{ h.error }}">failed</small>
-        {%- elif h and h.status == "incomplete" -%}
-            <small class="t-warn" title="{{ h.lacks | join('; ') }}">incomplete</small>
         {%- elif h and h.status != "no_files" -%}
             <small class="t-info"{% if h.lacks %} title="Waits for: {{ h.lacks | join('; ') }}"{% endif %}>{{ h.status }}</small>
         {%- else -%}—{%- endif -%}

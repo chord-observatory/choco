@@ -113,7 +113,8 @@ class TestTriggersPage:
         (d / "10101.png").write_bytes(b"\x89PNG\r\n\x1a\n")
         (job_dir(app, "dumpfile") / "state.json").write_text(json.dumps({"events": {
             "10100": {"status": "assembled", "file": "/d/baseband_10100.h5", "bytes": 17.2e9},
-            "10101": {"status": "incomplete", "lacks": ["1 of 3 files absent"]},
+            "10101": {"status": "assembled", "file": "/d/baseband_10101.h5", "bytes": 9e9,
+                      "missing": ["1 of 3 files absent"]},
             "10102": {"status": "waiting", "lacks": ["no <gains>"]},
             "10103": "x"}}))
         body = client.get("/triggers").data.decode()
@@ -122,7 +123,7 @@ class TestTriggersPage:
             assert 'href="/triggers/10100.png">plot</a>' in text and "S/N 3.6 at -1.9 ms" in text
             assert "2 of 3" in text and 'title="bad &lt;file&gt;">failed' in text
             assert ">arriving<" in text
-            assert "17.2 GB" in text and 'title="1 of 3 files absent">incomplete' in text
+            assert "17.2 GB" in text and 'title="1 of 3 files absent: 0 in the file">incomplete' in text
             assert 'title="Waits for: no &lt;gains&gt;">waiting' in text
         assert 'src="/triggers/10101.png"' in body              # the newest plot
         assert client.get("/triggers/10101.png").data == b"\x89PNG\r\n\x1a\n"

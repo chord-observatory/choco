@@ -1,7 +1,7 @@
 # dumpfile job config: /etc/choco/dumpfile.yaml, seeded from this file by
 # ./choco.sh install.  Every 5 min the job looks at the raw baseband dumps
-# of the triggers choco forwarded and puts each one that arrived whole into
-# one HDF5 file.  state.json and run.json live in the job's state directory
+# of the triggers choco forwarded and puts each one into one HDF5 file.
+# state.json and run.json live in the job's state directory
 # (/var/lib/choco/dumpfile), not here.  All keys are optional; the defaults
 # shown are what an absent key means.
 
@@ -27,6 +27,6 @@ out_root: /mnt/cs00/data/baseband_dumps
 # long (s).
 settle_s: 600
 
-# A dump that is not whole this long (s) after its trigger is recorded as
-# incomplete, with what it lacks, and gets no file.
+# A dump that is not whole this long (s) after its trigger gets its file with
+# what came, and 0 for the rest.
 give_up_s: 21600

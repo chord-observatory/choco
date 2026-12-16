@@ -2,7 +2,7 @@
 """One HDF5 file of each triggered baseband dump.
 
 kotekan's receiver writes a dump as a file per frequency, 7424 of them.
-This job puts a dump that arrived whole into one file,
+This job puts each dump into one file,
 ``<out_root>/baseband_<event_id>.h5``, which is what goes to the archive:
 
 ``baseband``          uint8 [freq, time, input], the samples as kotekan
@@ -14,11 +14,14 @@ This job puts a dump that arrived whole into one file,
                       trigger's DM delay, in whole samples.
 ``first_sample``,     [freq] where the dump's samples are on the time axis;
 ``num_samples``       outside them the row is 0.
+``samples_present``   [freq] how many of ``num_samples`` arrived; the rest
+                      are 0.
 ``index_map/``        ``freq`` (centre, width in MHz), ``freq_id``, and for
                       the input axis the labels, polarizations and places
                       of the dishes, as the N2 file of the time has them.
 ``digital_gains/``    the F-engine's gain file (dumpgains.py).
-attributes            the trigger, and ``fpga0_unix_ns`` and ``sample_ns``:
+attributes            ``missing``, what did not arrive (empty for a whole
+                      dump); the trigger, and ``fpga0_unix_ns`` and ``sample_ns``:
                       a sample's unix time in ns is ``fpga0_unix_ns +
                       sample_ns * (start_fpga[freq] + time)``.
 ``telescope``         a group whose attributes are the array's geometry.
@@ -26,8 +29,8 @@ attributes            the trigger, and ``fpga0_unix_ns`` and ``sample_ns``:
 **Whole** is checked, not waited for: the trigger's record has what each
 node said it would send (the start and length of every frequency), so
 every file's size, and then every frame's header, is compared with it.  A
-dump that is not whole after ``give_up_s`` is recorded as ``incomplete``
-and gets no file.
+dump that is not whole after ``give_up_s`` gets its file with what came:
+each frame goes where its header says, and the rest is 0.
 
 The file is read back before it gets its name, and every sample is
 compared with the raw files.  Nothing is deleted.
@@ -82,7 +85,7 @@ INPUT_MAPS = ("label", "pol", "dish_idx", "grid_x_idx", "grid_y_idx", "feed_pos_
 GEOMETRY = ("instrument_name", "itrs_lat_deg", "itrs_lon_deg", "grid_orientation",
             "dish_orientation", "dish_coelev_deg", "feed_separation_x_m", "feed_separation_y_m",
             "input_order")
-FINAL = ("assembled", "incomplete", "failed", "no_files")
+FINAL = ("assembled", "failed", "no_files")
 
 
 def load_config(path) -> dict:
@@ -166,33 +169,45 @@ def lacks(dump: Path, event_id: int, want: dict, silent: list[str]) -> tuple[lis
 # --- reading -------------------------------------------------------------------
 
 def read_raw(path, event_id: int, freq_id: int, start: int, length: int):
-    """One raw file: its samples [time, input] and its first header.  Any
-    frame that is not the one promised raises ``ValueError``."""
-    raw = np.fromfile(path, np.uint8)
-    if raw.size != math.ceil(length / SAMPLES) * FRAME_BYTES:
-        raise ValueError(f"{path}: {raw.size} bytes")
-    frames = raw.reshape(-1, FRAME_BYTES)
+    """One raw file: the promised samples [time, input], 0 where no frame
+    came, how many came, and the time of FPGA count 0 (None without a
+    frame).  A frame that is not one of those promised raises
+    ``ValueError``."""
+    out = np.zeros((length, INPUTS), np.uint8)
+    try:
+        raw = np.fromfile(path, np.uint8)
+    except FileNotFoundError:
+        raw = np.zeros(0, np.uint8)
+    n = raw.size // FRAME_BYTES             # a frame cut short is not one
+    if not n:
+        return out, 0, None
+    frames = raw[:n * FRAME_BYTES].reshape(n, FRAME_BYTES)
     h = frames[:, :HDR.itemsize].copy().view(HDR).ravel()
-    seq = start + SAMPLES * np.arange(len(h))
-    valid = np.minimum(SAMPLES, start + length - seq)
+    at = h["frame_fpga_seq"].astype(np.int64) - start
+    if (at % SAMPLES).any() or (np.diff(at) <= 0).any() or at[0] < 0 or at[-1] >= length:
+        raise ValueError(f"{path}: frame_fpga_seq is not what the node promised")
+    valid = np.minimum(SAMPLES, length - at)
     for name, expected in (("event_id", event_id), ("freq_id", freq_id), ("num_elements", INPUTS),
                            ("event_start_fpga", start), ("event_end_fpga", start + length),
-                           ("frame_fpga_seq", seq), ("valid_to", valid),
+                           ("valid_to", valid),
                            ("fpga0_ns", h["fpga0_ns"][0])):
         if not np.all(h[name] == expected):
             raise ValueError(f"{path}: {name} is not what the node promised")
-    return frames[:, HDR.itemsize:].reshape(-1, INPUTS)[:length], h[0]
+    for frame, a, v in zip(frames, at, valid):
+        out[a:a + v] = frame[HDR.itemsize:].reshape(SAMPLES, INPUTS)[:v]
+    return out, int(valid.sum()), h["fpga0_ns"][0]
 
 
 def channels(dump: Path, event_id: int, want: dict):
-    """``(row, samples, header)`` of every frequency, in order."""
+    """``(row, samples, number that came, time of FPGA count 0)`` of every
+    frequency, in order."""
     ids = sorted(want)
     with ThreadPoolExecutor(READERS) as pool:
         for i in range(0, len(ids), BATCH):
-            for k, (data, h) in enumerate(pool.map(
+            for k, part in enumerate(pool.map(
                     lambda f: read_raw(raw_path(dump, event_id, f), event_id, f, *want[f]),
                     ids[i: i + BATCH])):
-                yield i + k, data, h
+                yield i + k, *part
 
 
 def n2_file(root, unix: float) -> Path:
@@ -228,7 +243,7 @@ def time_axis(want: dict, dm: float):
     return start - first, first, num, int((first + num).max())
 
 
-def write(path, rec: dict, want: dict, dump: Path, n2: Path) -> None:
+def write(path, rec: dict, want: dict, dump: Path, n2: Path, missing: list[str]) -> None:
     """The file of one dump at *path*."""
     req, event_id = rec["request"], rec["event_id"]
     ids = np.array(sorted(want))
@@ -241,7 +256,7 @@ def write(path, rec: dict, want: dict, dump: Path, n2: Path) -> None:
             "trigger_start_unix_s": req["start_unix_seconds"],
             "trigger_start_unix_ns": req["start_unix_nano"],
             "trigger_duration_ns": req["duration_nano"], "trigger_received": str(rec.get("time")),
-            "sample_ns": SAMPLE_NS, "inputs_from": str(n2)})
+            "sample_ns": SAMPLE_NS, "inputs_from": str(n2), "missing": "; ".join(missing)})
         for name, data in (("start_fpga", start), ("first_sample", first), ("num_samples", num),
                            ("index_map/freq_id", ids)):
             f.create_dataset(name, data=data.astype(np.int64)).attrs["axis"] = ["freq"]
@@ -256,26 +271,34 @@ def write(path, rec: dict, want: dict, dump: Path, n2: Path) -> None:
             telescope = f.create_group("telescope")
             for name in GEOMETRY:
                 telescope.attrs[name] = src.attrs[name]
-        with h5py.File(dump / DUMP_GAINS_NAME, "r") as src:
-            gains = f.create_group("digital_gains")
-            gains.attrs.update(src.attrs)
-            for name in src:
-                src.copy(name, gains)
+        if (dump / DUMP_GAINS_NAME).exists():
+            with h5py.File(dump / DUMP_GAINS_NAME, "r") as src:
+                gains = f.create_group("digital_gains")
+                gains.attrs.update(src.attrs)
+                for name in src:
+                    src.copy(name, gains)
 
         d = f.create_dataset("baseband", (ids.size, length, INPUTS), np.uint8,
                              chunks=(1, length, INPUTS), fillvalue=0, **hdf5plugin.Zstd(clevel=1))
         d.attrs["axis"] = ["freq", "time", "input"]
         d.attrs["encoding"] = ("offset binary 4+4 bits: real = (byte >> 4) - 8, "
                                "imaginary = (byte & 15) - 8; a byte 0 is no data")
-        fpga0 = None
-        for i, data, h in channels(dump, event_id, want):
-            if fpga0 is None:
-                fpga0 = f.attrs["fpga0_unix_ns"] = h["fpga0_ns"]
-            elif h["fpga0_ns"] != fpga0:
-                raise ValueError(f"frequency {h['freq_id']} has another time of FPGA count 0")
+        fpga0, present = None, np.zeros(ids.size, np.int64)
+        for i, data, present[i], ns in channels(dump, event_id, want):
+            if fpga0 is None and ns is not None:
+                fpga0 = f.attrs["fpga0_unix_ns"] = ns
+            elif ns is not None and ns != fpga0:
+                raise ValueError(f"frequency {ids[i]} has another time of FPGA count 0")
+            if not present[i]:
+                continue
             row = np.zeros((length, INPUTS), np.uint8)
             row[first[i]: first[i] + num[i]] = data
             d[i] = row
+        if not present.any():
+            raise ValueError("no frame in any of its files")
+        if not missing and (present != num).any():
+            raise ValueError("a file lost frames while it was read")
+        f.create_dataset("samples_present", data=present).attrs["axis"] = ["freq"]
 
 
 def same(a, b) -> bool:
@@ -305,19 +328,21 @@ def verify(path, event_id: int, want: dict, dump: Path) -> None:
         start, first, num = (f[k][()] for k in ("start_fpga", "first_sample", "num_samples"))
         if f["index_map/freq_id"][()].tolist() != sorted(want):
             raise ValueError("verification: the frequencies differ")
-        with h5py.File(dump / DUMP_GAINS_NAME, "r") as src:
-            if not same(src, f["digital_gains"]):
-                raise ValueError("verification: the digital gains differ")
-        fpga0 = f.attrs["fpga0_unix_ns"]
-        for i, data, h in channels(dump, event_id, want):
-            row = f["baseband"][i]
+        if (dump / DUMP_GAINS_NAME).exists():
+            with h5py.File(dump / DUMP_GAINS_NAME, "r") as src:
+                if not same(src, f["digital_gains"]):
+                    raise ValueError("verification: the digital gains differ")
+        fpga0, present = f.attrs["fpga0_unix_ns"], f["samples_present"][()]
+        for i, data, came, ns in channels(dump, event_id, want):
+            row, freq_id = f["baseband"][i], sorted(want)[i]
             a, b = int(first[i]), int(first[i] + num[i])
-            if (start[i] + a != h["frame_fpga_seq"] or fpga0 != h["fpga0_ns"]
+            if ((start[i] + a, num[i]) != want[freq_id] or present[i] != came
+                    or ns not in (None, fpga0)
                     or not np.array_equal(row[a:b], data) or row[:a].any() or row[b:].any()):
-                raise ValueError(f"verification: frequency {h['freq_id']} differs")
+                raise ValueError(f"verification: frequency {freq_id} differs")
 
 
-def assemble(cfg: dict, rec: dict, want: dict, dump: Path) -> dict:
+def assemble(cfg: dict, rec: dict, want: dict, dump: Path, missing: list[str]) -> dict:
     """The dump's file, written, verified and named: its state entry."""
     event_id, req = rec["event_id"], rec["request"]
     out = Path(cfg["out_root"]) / f"baseband_{event_id}.h5"
@@ -327,12 +352,13 @@ def assemble(cfg: dict, rec: dict, want: dict, dump: Path) -> dict:
     n2 = n2_file(cfg["n2_root"], req["start_unix_seconds"])
     log.info("event %d: %d files into %s, inputs from %s", event_id, len(want), out, n2)
     with atomic_output(out) as tmp:
-        write(tmp, rec, want, dump, n2)
+        write(tmp, rec, want, dump, n2, missing)
         written = time.monotonic()
         verify(tmp, event_id, want, dump)
     size = out.stat().st_size
     log.info("event %d: %.1f GB, every sample verified", event_id, size / 1e9)
     return {"status": "assembled", "file": str(out), "bytes": size, "assembled": time.time(),
+            "missing": missing,
             "write_s": round(written - began, 1),
             "verify_s": round(time.monotonic() - written, 1)}
 
@@ -381,24 +407,23 @@ def run(cfg: dict, state_dir, dry_run: bool = False, now: float | None = None) -
             events[key] = {"status": "failed", "error": str(e)}
             degraded.append(f"event {event_id}: {e}")
             continue
-        if missing and late and now - newest > cfg["settle_s"]:
-            events[key] = {"status": "incomplete", "lacks": missing}
-            log.warning("event %d is not whole: %s", event_id, "; ".join(missing))
-        elif missing or now - newest < cfg["settle_s"]:
+        if (missing and not late) or now - newest < cfg["settle_s"]:
             events[key] = {"status": "waiting", "lacks": missing or ["files that stopped changing"]}
         elif plots.get(key, {}).get("status") not in ("plotted", "failed") and not late:
             events[key] = {"status": "waiting", "lacks": ["the plot, which reads the same files"]}
         else:
-            events[key] = {"status": "ready"}
-            ready.append((rec, want, dump))
+            events[key] = {"status": "ready", "lacks": missing}
+            ready.append((rec, want, dump, missing))
     if dry_run:
         return 0, {"events": events}
     if ready:
-        rec, want, dump = ready[0]
+        rec, want, dump, missing = ready[0]
         assembled = rec["event_id"]
+        if missing:
+            log.warning("event %d is not whole: %s", assembled, "; ".join(missing))
         write_json_atomic(state, {"events": {**events, str(assembled): {"status": "assembling"}}})
         try:
-            events[str(assembled)] = assemble(cfg, rec, want, dump)
+            events[str(assembled)] = assemble(cfg, rec, want, dump, missing)
         except ValueError as e:
             log.error("event %d: %s", assembled, e)
             events[str(assembled)] = {"status": "failed", "error": str(e)}
