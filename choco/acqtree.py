@@ -34,6 +34,9 @@ MERGE_LOG_NAME = "merge.log"
 #: per frequency of every node that took the trigger.
 RAW_DUMP_NAME_RE = re.compile(r"^baseband_raw_(\d+)$")
 RAW_DUMP_FILE_RE = re.compile(r"^baseband_\d+_\d+\.data$")
+#: The F-engine's digital gains that a dump was taken with, in its
+#: directory (jobs/dumpplot/dumpgains.py).
+DUMP_GAINS_NAME = "digital_gains.h5"
 #: A calibrated night's product directory (jobs/calibration):
 #: ``<acquisition>_<YYYYMMDD>``, the UTC date of the transit.
 NIGHT_NAME_RE = re.compile(r"^acq_\d{8}_\d{6}_\d+_\d{8}$")

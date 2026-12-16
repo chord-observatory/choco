@@ -570,6 +570,29 @@ processes, one dump a run, the timer counted from the end of a run.  The
 plot of 10106 peaked at 1.8 GB.  The reduced power (190 MB) is not kept,
 only the PNG.  Not yet run on the choco VM (2026-12-09).
 
+**Rows G and H alone below 300 MHz (2026-12-16).**  The plot was the mean
+of all 128 inputs at every frequency.  Only rows G and H see the sky below
+300 MHz, and the digital gains bring every input to the same level, so
+three quarters of that mean was the other rows' noise.  Measured on event
+1186659368 (Tau A near transit): the mean correlation inside a group of
+eight inputs at 150–300 MHz is 0.022–0.025 for rows G and H and 0.005, the
+noise floor, for A–F.  Now those channels are the mean of rows G and H
+(``LOW_INPUTS``), and the noise against the radiometer level counts the
+inputs, or a quarter of the inputs would read as RFI.  Dead inputs inside
+the rows in use are still in the mean.  A beam needs none of this: its
+gains are 0 for the other rows there.  ``PLOT_VERSION`` draws the older
+plots again.
+
+**The digital gains beside a dump (2026-12-16, user).**  The F-engine
+stores each gain set on cs00 and loads the newest at its start; the stored
+file is byte for byte what fpga_master serves as current, so the job copies
+the file instead of asking fpga_master, and the same rule serves old dumps
+and one whose F-engine has stopped since.  "The newest set older than the
+dump" agrees with the ``digital_gains/update_id`` of every N² acquisition
+of December 2026.  The dump directories are uid 1002's, mode 755, so the
+copy is a unit of its own that runs as that uid (``setpriv``, because the
+account is not on the choco VM); dumpplot reports a dump left without.
+
 ## EOP merge policy
 
 ``jobs/eop/eop_update.py::merge_tables`` is **append-only and no-overwrite**.

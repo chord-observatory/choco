@@ -46,6 +46,15 @@ class TestReduce:
         (tmp_path / "f.data").write_bytes(b"\0" * 100)
         assert dumpplot.reduce_file(tmp_path / "f.data") is None
 
+    def test_rows_g_and_h_alone_below_300_mhz(self, tmp_path):
+        data = np.full((4096, 128), 0x99, np.uint8)        # |x|^2 = 2
+        data[:, 48:64] = data[:, 112:128] = 0xA8           # rows G and H: 4
+        for fid in (1535, 1536):                           # 299.8 and 300 MHz
+            frames(tmp_path / f"baseband_7_{fid}.data", fid, [5000], data)
+        red = dumpplot.reduce_dump(sorted(str(p) for p in tmp_path.iterdir()), 1)
+        assert np.all(red["power"][0] == 4) and np.all(red["power"][1] == 2.5)
+        assert list(red["inputs"]) == [32, 128]
+
     def test_dump_by_frequency(self, tmp_path):
         data = np.full((4096, 128), 0x99, np.uint8)
         for fid in (2001, 2000):
@@ -106,6 +115,15 @@ class TestPlot:
         assert facts["peak_snr"] > 20 and facts["channels"] == 256
         assert (tmp_path / "p.png").read_bytes()[:8] == PNG
 
+    def test_fewer_inputs_are_not_taken_for_rfi(self, tmp_path):
+        """The radiometer level of a channel goes with its number of inputs."""
+        rng = np.random.default_rng(1)
+        inputs = np.r_[np.full(64, 32), np.full(192, 128)]
+        power = (100 + rng.normal(0, 1, (256, 2000)) * np.sqrt(128 / inputs)[:, None]).astype(np.float32)
+        red = {"freq_mhz": np.linspace(200, 600, 256), "t_start": np.full(256, T0), "power": power,
+               "inputs": inputs}
+        assert dumpplot.plot(red, tmp_path / "p.png", 0.0, T0, 0.1, "test")["clean"] == 256
+
 
 class TestRun:
     @pytest.fixture
@@ -124,6 +142,7 @@ class TestRun:
                 frames(d / f"baseband_{event_id}_{fid}.data", fid, [1000 + fid],
                        np.full((4096, 128), 0x99, np.uint8))
             (d / "not_a_dump.txt").write_text("x")
+            (d / dumpplot.DUMP_GAINS_NAME).write_text("x")
             return d
         return cfg, state_dir, replies, dump
 
@@ -186,6 +205,7 @@ class TestRun:
         replies["forwards"] = [{**forward(files=928), "beamformed": True}]
         d = tmp_path / "beams" / "baseband_raw_7"
         d.mkdir(parents=True)
+        (d / dumpplot.DUMP_GAINS_NAME).write_text("x")
         beam_frames(d / "baseband_7_0.data", [(f, b, 3000, 1 + f % 3) for f in range(2000, 2016)
                                               for b in (1, 4)])
         rc, facts = dumpplot.run(cfg, state_dir, now=T0 + 10 ** 6)
@@ -196,6 +216,31 @@ class TestRun:
         for b in (1, 4):
             assert (state_dir / f"7_{b}.png").read_bytes()[:8] == PNG
         assert not (state_dir / "7.png").exists()
+
+    def test_a_plot_of_an_older_version_is_drawn_again_after_the_new_dumps(self, setup):
+        cfg, state_dir, replies, dump = setup
+        old = {"files": 2, "expected": 2, "status": "plotted", "peak_snr": 1.0}
+        (state_dir / "state.json").write_text(json.dumps({"events": {"7": old, "8": old}}))
+        replies["forwards"] = [forward(), forward(event_id=8), forward(event_id=9)]
+        dump()
+        dump(event_id=9)
+        now = T0 + 10 ** 6
+        assert dumpplot.run(cfg, state_dir, now=now)[1] == {"plotted": 9, "waiting": []}
+        assert self.events(state_dir)["7"] == old
+        assert dumpplot.run(cfg, state_dir, now=now)[1] == {"plotted": 7, "waiting": []}
+        assert self.events(state_dir)["7"]["version"] == dumpplot.PLOT_VERSION
+        # 8's files are gone: its old plot stays.
+        assert dumpplot.run(cfg, state_dir, now=now)[1] == {"plotted": None, "waiting": []}
+        assert self.events(state_dir)["8"] == old
+
+    def test_a_dump_without_gains_is_reported(self, setup):
+        cfg, state_dir, _, dump = setup
+        (dump() / dumpplot.DUMP_GAINS_NAME).unlink()
+        rc, facts = dumpplot.run(cfg, state_dir, now=T0 + 60)
+        assert rc == 0 and "degraded" not in facts            # not copied yet
+        rc, facts = dumpplot.run(cfg, state_dir, now=T0 + 10 ** 6)
+        assert rc == 2 and facts["plotted"] == 7
+        assert facts["degraded"] == ["event 7: no digital_gains.h5 (choco-dumpgains.service)"]
 
     def test_choco_down_is_degraded(self, setup, monkeypatch):
         cfg, state_dir, _, _ = setup

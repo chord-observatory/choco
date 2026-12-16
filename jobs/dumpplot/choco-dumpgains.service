@@ -1,0 +1,17 @@
+[Unit]
+Description=choco job: the F-engine's digital gains beside each triggered baseband dump
+After=remote-fs.target
+
+[Service]
+Type=oneshot
+# The gains go into the dump directories, which belong to the kotekan
+# account of the receiver (uid 1002, chord-sysops' kotekan_uid) with mode
+# 755, so neither User=choco nor a squashed root can write there.  That
+# account does not exist on this host and User= refuses a uid without one,
+# hence setpriv.
+ExecStart=/usr/bin/setpriv --reuid=1002 --regid=1002 --clear-groups --no-new-privs /opt/choco/jobs/run-job.sh dumpplot/dumpgains.py /etc/choco/dumpplot.yaml
+# No Restart: the next timer tick retries.  Exit 2 = a directory or a gain
+# file was unreadable, or a dump could not be written to.
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=512M

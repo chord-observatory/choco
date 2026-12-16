@@ -23,6 +23,10 @@ A trigger whose nodes named no files is not looked at; one whose files
 do not appear in ``give_up_s`` is recorded as ``no_files``; a dump that
 cannot be read or drawn is recorded as ``failed`` and not tried again.
 ``state.json`` holds every event's outcome; ``<event_id>.png`` the plot.
+
+Below 300 MHz only the dishes of rows G and H see the sky, so the power
+there is that of their inputs alone.  A dump drawn by an older version of
+the plot (``PLOT_VERSION``) is drawn again while its files are there.
 """
 import argparse
 import json
@@ -40,7 +44,7 @@ import numpy as np
 import yaml
 
 from choco import beamdump
-from choco.acqtree import COARSE_CHANNEL_MHZ, RAW_DUMP_FILE_RE
+from choco.acqtree import COARSE_CHANNEL_MHZ, DUMP_GAINS_NAME, RAW_DUMP_FILE_RE
 from choco.jobclient import (STATE_NAME, Degraded, atomic_output, failure, get_json,
                              job_state_dir, setup_logging, single_run, write_json_atomic,
                              write_run)
@@ -69,6 +73,12 @@ HDR = np.dtype([("event_id", "<u8"), ("freq_id", "<u8"), ("event_start_fpga", "<
                 ("frame_fpga_seq", "<i8"), ("valid_to", "<i8"), ("fpga0_ns", "<u8"),
                 ("num_elements", "<i4"), ("reserved", "<i4")])
 SAMPLES, INPUTS = 4096, 128
+#: Below LOW_MHZ only rows G and H have sky signal: dishes 48-63 of
+#: kotekan's [P][D] inputs, before and after the re-cabling of 2026-12-15.
+#: The digital gains bring the other rows' noise to the same level, so in
+#: the mean of all the inputs it would hide three quarters of the signal.
+LOW_MHZ = 300.0
+LOW_INPUTS = np.r_[48:64, 112:128]
 FRAME_BYTES = HDR.itemsize + SAMPLES * INPUTS
 _b = np.arange(256)
 #: |x|^2 of a byte; a flagged byte adds nothing.
@@ -81,6 +91,8 @@ FREF_MHZ = 400.0
 #: Samples averaged in the reduction (41 us), and the plot's rows (1.56 MHz)
 #: and columns (0.33 ms).
 DS, FBIN, TBIN = 8, 8, 8
+#: 2: rows G and H alone below LOW_MHZ (2026-12-16).
+PLOT_VERSION = 2
 
 
 def load_config(path) -> dict:
@@ -108,20 +120,23 @@ def load_config(path) -> dict:
 def reduce_file(path):
     """One frequency's file: ``(freq_id, first sample's FPGA seq, power per
     DS samples, time0_ctime, time0_fpga)``, or None when it holds no frame.
-    Power is the mean |x|^2 over the inputs not flagged; samples past a
-    frame's ``valid_to`` are dropped."""
+    Power is the mean |x|^2 over the inputs not flagged (below LOW_MHZ
+    those of LOW_INPUTS); samples past a frame's ``valid_to`` are dropped."""
     raw = np.fromfile(path, np.uint8)
     n = raw.size // FRAME_BYTES
     if n == 0:
         return None
     fr = raw[: n * FRAME_BYTES].reshape(n, FRAME_BYTES)
     h = fr[:, : HDR.itemsize].copy().view(HDR).ravel()
+    low = int(h["freq_id"][0]) * COARSE_CHANNEL_MHZ < LOW_MHZ
     seq0 = int(h["frame_fpga_seq"][0])
     nt = int(h["frame_fpga_seq"][-1] - seq0) + int(h["valid_to"][-1])
     pw = np.full(nt, np.nan, np.float32)
     for i in range(n):
         v = int(h["valid_to"][i])
         d = fr[i, HDR.itemsize:].reshape(SAMPLES, INPUTS)[:v]
+        if low:
+            d = d[:, LOW_INPUTS]
         p = POWER_LUT[d].sum(axis=1)
         cnt = (d != 0).sum(axis=1)
         off = int(h["frame_fpga_seq"][i] - seq0)
@@ -137,10 +152,13 @@ def reduce_file(path):
 def reduce_dump(files, procs: int) -> dict:
     """Every file of a dump through :func:`reduce_file`, in *procs*
     processes: ``freq_mhz``, ``t_start`` (unix of each channel's first
-    sample) and ``power`` (channel x sample, NaN-padded), by frequency."""
+    sample), ``power`` (channel x sample, NaN-padded) and ``inputs`` (how
+    many inputs each channel's power is the mean of), by frequency."""
     with multiprocessing.get_context("fork").Pool(procs) as pool:
         res = [r for r in pool.imap_unordered(reduce_file, files, chunksize=4) if r]
-    return _stack([(r[0], r[3] + (r[1] - r[4]) * SEQ_S, r[2]) for r in res])
+    red = _stack([(r[0], r[3] + (r[1] - r[4]) * SEQ_S, r[2]) for r in res])
+    red["inputs"] = np.where(red["freq_mhz"] < LOW_MHZ, LOW_INPUTS.size, INPUTS)
+    return red
 
 
 def _stack(res) -> dict:
@@ -204,7 +222,7 @@ def plot(red: dict, path, dm: float, t400: float, duration_s: float, title: str)
         sig = np.nanmedian(np.abs(P - med[:, None]), axis=1) * 1.4826
         with np.errstate(invalid="ignore", divide="ignore"):
             X = (P - med[:, None]) / sig[:, None]
-            rel = sig / med
+            rel = sig / med * np.sqrt(red.get("inputs", 1))
             rel /= np.nanmedian(rel)                # 1 = the band's radiometer level
         # The band sum uses the clean channels only; the waterfall shows all.
         clean = np.isfinite(rel) & (rel < 1.5) & (rel > 0.5) & (np.nanmean(X ** 2, axis=1) < 3)
@@ -266,6 +284,11 @@ def plot(red: dict, path, dm: float, t400: float, duration_s: float, title: str)
         axr.axvspan(1.5, max(top, 2), color="C3", alpha=0.12)
         axr.set_xlabel("noise / radiometer\n(row max; shaded: RFI-like)")
         axr.tick_params(labelleft=False)
+        if np.ptp(red.get("inputs", 1)):
+            ax1.axhline(LOW_MHZ, color="w", lw=0.6, ls=":")
+            axr.axhline(LOW_MHZ, color="0.6", lw=0.6, ls=":")
+            axr.text(0.97, LOW_MHZ, "rows G, H\nonly below", transform=axr.get_yaxis_transform(),
+                     ha="right", va="top", fontsize=7)
         for ax in (ax0, ax1):
             for x in (0, duration_s * 1e3):
                 ax.axvline(x, color="w" if ax is ax1 else "C3", lw=0.6, ls="--")
@@ -328,17 +351,27 @@ def run(cfg: dict, state_dir, dry_run: bool = False, now: float | None = None) -
     except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as e:
         raise Degraded(f"choco's trigger list: {e}") from None
     events = read_events(state_dir)
-    ready = []
+    ready, redraws, no_gains = [], [], []
     for fwd in forwards:
         event_id = fwd.get("event_id")
         if not isinstance(event_id, int) or not fwd.get("files"):
             continue
         held = events.get(str(event_id), {})
-        if held.get("status") in ("plotted", "no_files", "failed"):
+        since = fwd.get("unix") or fwd.get("start_unix") or now
+        d = Path(dump_root(cfg, fwd)) / f"baseband_raw_{event_id}"
+        if now - since > cfg["give_up_s"] and d.is_dir() and not (d / DUMP_GAINS_NAME).exists():
+            no_gains.append(event_id)
+        redraw = (held.get("status") == "plotted" and not fwd.get("beamformed")
+                  and held.get("version", 1) < PLOT_VERSION)
+        if held.get("status") in ("plotted", "no_files", "failed") and not redraw:
             continue
         files, newest = dump_files(dump_root(cfg, fwd), event_id)
+        if redraw:
+            # The entry stays as it is, with its plot, until the new one is drawn.
+            if files:
+                redraws.append((fwd, files))
+            continue
         entry = {"files": len(files), "expected": fwd["files"]}
-        since = fwd.get("unix") or fwd.get("start_unix") or now
         if not files:
             entry["status"] = "no_files" if now - since > cfg["give_up_s"] else "waiting"
         elif now - newest < cfg["settle_s"]:
@@ -347,6 +380,7 @@ def run(cfg: dict, state_dir, dry_run: bool = False, now: float | None = None) -
             entry["status"] = "ready"
             ready.append((fwd, files))
         events[str(event_id)] = {**held, **entry}
+    ready += redraws
     plotted = None
     if ready and not dry_run:
         fwd, files = ready[0]
@@ -358,8 +392,11 @@ def run(cfg: dict, state_dir, dry_run: bool = False, now: float | None = None) -
         return 0, {"ready": [f["event_id"] for f, _ in ready], "waiting": waiting}
     write_json_atomic(state_dir / STATE_NAME, {"events": events})
     facts = {"plotted": plotted, "waiting": waiting}
+    degraded = [f"event {e}: no {DUMP_GAINS_NAME} (choco-dumpgains.service)" for e in no_gains]
     if plotted is not None and events[str(plotted)]["status"] == "failed":
-        facts["degraded"] = [f"event {plotted}: {events[str(plotted)]['error']}"]
+        degraded.append(f"event {plotted}: {events[str(plotted)]['error']}")
+    if degraded:
+        facts["degraded"] = degraded
         return 2, facts
     return 0, facts
 
@@ -394,7 +431,7 @@ def plot_event(cfg: dict, state_dir: Path, fwd: dict, files: list[str]) -> dict:
     for beam, f in facts.get("beams", {"-": facts}).items():
         log.info("event %d%s: plotted, band sum peak %s at %s ms", event_id,
                  "" if beam == "-" else f" beam {beam}", f["peak_snr"], f["peak_ms"])
-    return {**entry, **facts, "status": "plotted", "plotted": time.time(),
+    return {**entry, **facts, "status": "plotted", "version": PLOT_VERSION, "plotted": time.time(),
             "reduce_s": round(reduced, 1), "total_s": round(time.monotonic() - started, 1)}
 
 
