@@ -1077,6 +1077,7 @@ _GAIN_DATASET_RE = re.compile(r"[A-Za-z0-9_./\-]+")
 # and gain_coeff is 8.4 MB — so the panel polls slowly and asks for the
 # whole dataset (a byte prefix would cut the frequency axis in half).
 GAIN_POLL_MS = 30000
+GAIN_CHECK_S = 30       # an open card asks whether it is still current
 GAIN_FETCH_BYTES = 16 * 1024 * 1024
 
 
@@ -1258,9 +1259,36 @@ def partial_fpga_gains():
     whose first job is showing whether the F-engine is up, so the card
     arrives on its own (``hx-trigger="load"``) and a failure degrades to
     a note inside it.
+
+    An open card then asks every ``GAIN_CHECK_S`` with the ``have`` it was
+    rendered with, and gets a 204 (htmx leaves the card and its plot
+    alone) unless there is something else to show.  The file is read
+    again only while fpga_master is not well, after a failed read, or
+    after a start, which is when gains are loaded.
     """
-    return render_template("_fpga_gains.html", gains=_gain_context(), transits=_transit_context(with_timeline=False),
-                           poll_ms=GAIN_POLL_MS, fetch_bytes=GAIN_FETCH_BYTES)
+    have = request.args.get("have")
+    archive = _component("gain_archive")
+    monitor = current_app.config.get("fpga_monitor")
+    if (have is not None and archive is not None and archive.error is None
+            and monitor is not None and monitor.health == "ok"
+            and have == _gain_card_id(archive)):
+        return "", 204
+    gains = _gain_context()
+    card_id = _gain_card_id(archive) if archive is not None else ""
+    if have is not None and have == card_id:
+        return "", 204
+    return render_template("_fpga_gains.html", gains=gains, transits=_transit_context(with_timeline=False),
+                           poll_ms=GAIN_POLL_MS, fetch_bytes=GAIN_FETCH_BYTES,
+                           card_id=card_id, check_s=GAIN_CHECK_S)
+
+
+def _gain_card_id(archive) -> str:
+    """What a gain card shows: the gains, whether they are current, and the
+    fpga_master start they were read under."""
+    monitor = current_app.config.get("fpga_monitor")
+    update_id = _first_scalar(archive.to_dict()["scalars"].get("update_id"))
+    return (f"{update_id}|{'old' if archive.error else 'current'}"
+            f"|{monitor.frame0_ns if monitor is not None else None}")
 
 
 @bp.route("/service/fpga/gain.h5")
@@ -1324,6 +1352,7 @@ def _gain_context() -> dict:
     info["update_id"] = _first_scalar(info["scalars"].get("update_id"))
     info["update_fmt"] = (fmt_utc(update_time)
                           if isinstance(update_time, (int, float)) else None)
+    info["fetched_fmt"] = fmt_utc(info["fetched_at"]) if info["fetched_at"] else None
     return info
 
 

@@ -6,6 +6,8 @@
 {% if gains.configured %}
 <section>
     <h3>Digital gains</h3>
+    <span hidden hx-get="{{ request.script_root }}/partials/fpga-gains?have={{ card_id | urlencode }}"
+          hx-trigger="every {{ check_s }}s" hx-target="#fpga-gains" hx-swap="innerHTML"></span>
     <p class="note">
     The F-engine's current gain archive, read from
     <code>/get-current-gain-file</code>. Read-only.</p>
@@ -20,6 +22,11 @@
     {% if gains.error and not gains.datasets %}
     <p class="err" style="font-size: 0.9em;">Gain file unavailable: {{ gains.error }}</p>
     {% else %}
+    {% if gains.error %}
+    <div class="notice notice-warn">&#9888; <strong>These may not be the current gains.</strong>
+    They were read {{ gains.fetched_fmt or "earlier" }}; the file cannot be read now ({{ gains.error }}).
+    fpga_master serves it, and is stopped during a gain session. This card updates when it answers again.</div>
+    {% endif %}
     <table class="table-sm" style="margin-bottom: 1em;">
         <tbody>
         <tr><th scope="row">update id</th>

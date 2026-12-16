@@ -54,7 +54,12 @@ half.  The card is a **lazily loaded partial** (``/partials/fpga-gains``,
 ``hx-trigger="load"``) because filling it means pulling 8.4 MB while the
 page's first job is saying whether the F-engine is up — measured against the
 live daemon, the page paints in 19 ms and the card follows in ~265 ms cold, 1
-ms cached.  Dataset names are checked against the manifest before reaching
+ms cached.  When a read fails the card keeps the last file and says so
+(fpga_master is stopped for the whole of a gain session; on 2026-12-16 the
+old gains were shown as the current ones).  An open card checks every 30 s
+with the id it was rendered with and is replaced only when the gains, their
+currency or frame0 changed, so the plot keeps its settings and the file is
+not downloaded for nothing.  Dataset names are checked against the manifest before reaching
 h5py, the same never-pass-the-caller's-string rule as the journalctl
 allowlist.  There is **no write path**: nothing here applies or uploads gains.
 The ``index_map`` also hands over a real MHz axis and per-input names, which

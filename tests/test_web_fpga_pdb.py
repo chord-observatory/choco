@@ -110,6 +110,49 @@ class TestFpgaGains:
         assert "unavailable" in body
         assert "no route to host" in body
 
+    def test_card_says_when_its_gains_are_old(self, client, app):
+        archive = configure_gain_archive(app)
+        login(client)
+        assert "may not be the current gains" not in client.get("/partials/fpga-gains").data.decode()
+        # fpga_master stops: the read fails and the last file is kept.
+        archive.error = "HTTPError: 503"
+        archive.refresh = lambda force=False: True
+        body = client.get("/partials/fpga-gains").data.decode()
+        assert "may not be the current gains" in body and "503" in body
+        assert "digitalgain_20260808T053625.917371Z" in body
+
+    def test_open_card_is_replaced_only_when_it_changes(self, client, app):
+        archive = configure_gain_archive(app)
+        monitor = app.config["fpga_monitor"]
+        monitor.frame0_ns, monitor.health = 1, "ok"
+        login(client)
+
+        def have():
+            card = client.get("/partials/fpga-gains").data.decode()
+            return re.search(r'/partials/fpga-gains\?have=([^"]+)"', card).group(1)
+
+        def check(card_id):
+            return client.get(f"/partials/fpga-gains?have={card_id}").status_code
+
+        reads = []
+        archive.refresh = lambda force=False: reads.append(1) or True
+        current = have()
+        reads.clear()
+        assert check(current) == 204 and not reads      # unchanged: no read
+        monitor.health = "down"                         # stopped: tried
+        assert check(current) == 204 and reads
+        monitor.health = "ok"
+        reads.clear()
+        monitor.frame0_ns = 2                           # a new start
+        assert check(current) == 200 and reads
+        archive.error = "HTTPError: 503"
+        assert check(current) == 200                    # now old
+        old = have()
+        reads.clear()
+        assert check(old) == 204 and reads              # still old: tried again
+        archive.error = None
+        assert check(old) == 200                        # back
+
     def test_page_without_an_archive_still_renders(self, client, app):
         login(client)
         app.config["fpga_monitor"].host = "fpga.example"
