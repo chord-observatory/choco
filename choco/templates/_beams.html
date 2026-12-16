@@ -100,11 +100,17 @@
     <text class="ax" x="{{ '%.1f' % t.x }}" y="{{ tl.axis_y + 14 }}" text-anchor="middle">{{ t.label }}</text>
     {% if t.local %}<text class="ax" x="{{ '%.1f' % t.x }}" y="{{ tl.axis_y + 28 }}" text-anchor="middle">{{ t.local }}</text>{% endif %}
     {% endfor %}
+    {% for m in tl.marks %}
+    <g><title>{{ m.title }}</title>
+    <line class="source" x1="{{ '%.1f' % m.x }}" x2="{{ '%.1f' % m.x }}" y1="{{ tl.top - 4 }}" y2="{{ tl.axis_y }}"/>
+    <text class="ax" x="{{ '%.1f' % m.x }}" y="{{ tl.top - 8 }}" text-anchor="middle">{{ m.label }}</text></g>
+    {% endfor %}
     <line class="now" x1="{{ '%.1f' % tl.now_x }}" x2="{{ '%.1f' % tl.now_x }}" y1="{{ tl.top - 3 }}" y2="{{ tl.axis_y + 2 }}"/>
 </svg>
 <figcaption class="tl-key">
     <span><i class="win"></i>window</span><span><i class="open"></i>open now</span>
     <span><i class="some"></i>beams in use</span><span><i class="full"></i>every beam in use</span>
+    <span><i class="source"></i>bright source transits (new gains come some hours after Tau A)</span>
     &middot; times UTC{% if tl.tz_name %} and {{ tl.tz_name }}{% endif %}, now in red; the windows come 3 min 56 s earlier each day
 </figcaption>
 </figure>

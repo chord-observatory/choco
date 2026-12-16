@@ -179,6 +179,9 @@ class TestPage:
         assert max(u["count"] for u in tl["use"]) == 3
         assert all(u["kind"] == "some" for u in tl["use"])
         assert tl["gutter"] <= tl["now_x"] <= tl["plot_x1"]
+        marks = {m["label"]: m["x"] for m in tl["marks"]}
+        assert set(marks) == {"Tau A", "Vir A", "Cyg A", "Cas A"}
+        assert all(tl["gutter"] <= x <= tl["plot_x1"] for x in marks.values())
         assert tracking.timeline([], NOW)["lanes"] == []
         full = tracking.timeline(spaced(3, 5), NOW, num=3)
         assert any(u["kind"] == "full" for u in full["use"])

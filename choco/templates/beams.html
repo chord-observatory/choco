@@ -7,13 +7,15 @@
 /* The timeline (tracking.timeline): the count of beams in use on top (the
    info tint; the warn tone when every beam is taken), then a lane per
    target on the surface tint with its windows in the info tone, the open
-   one in the ok tone; now as a line in the bad tone. */
+   one in the ok tone; the bright sources' transits as dashed lines in the
+   warn tone; now as a line in the bad tone. */
 svg.tl { display: block; width: 100%; max-width: 1100px; height: auto; margin: 0.5em 0; }
 svg.tl .lane { fill: var(--surface); stroke: var(--surface-border); stroke-width: 0.5; }
 svg.tl .some { fill: var(--info-soft); }
 svg.tl .full { fill: var(--warn); }
 svg.tl .win { fill: var(--info); }
 svg.tl .win.open { fill: var(--ok); }
+svg.tl .source { stroke: var(--warn); stroke-width: 1.5; stroke-dasharray: 4 3; }
 svg.tl .now { stroke: var(--bad); stroke-width: 1.5; }
 svg.tl .tick { stroke: var(--surface-border); stroke-width: 0.5; }
 svg.tl .lbl { font-family: var(--pico-font-family-monospace); font-size: 11px; fill: var(--pico-muted-color); }
@@ -24,6 +26,7 @@ svg.tl .ax { font-family: var(--pico-font-family-monospace); font-size: 10.5px; 
 .tl-key i { display: inline-block; width: 1.4em; height: 0.8em; vertical-align: -0.05em; margin-right: 0.3em; border-radius: 2px; }
 .tl-key .win { background: var(--info); } .tl-key .open { background: var(--ok); }
 .tl-key .some { background: var(--info-soft); } .tl-key .full { background: var(--warn); }
+.tl-key .source { width: 0; height: 1em; border-left: 2px dashed var(--warn); border-radius: 0; }
 table.targets td, table.targets th { font-size: 0.9em; padding: 0.3em 0.8em; white-space: nowrap; }
 table.targets td.num { text-align: right; font-family: var(--pico-font-family-monospace); }
 table.targets tr.disabled td { color: var(--pico-muted-color); }

@@ -30,7 +30,7 @@ from pathlib import Path
 import yaml
 
 from .jobclient import write_text_atomic
-from .observatory import SITE_LAT_DEG, SITE_LON_DEG
+from .observatory import SITE_LAT_DEG, SITE_LON_DEG, SOURCES
 
 #: The tracking beams kotekan forms (``bb_num_beams`` in its
 #: ``telescope.j2``: the count the generated beamformer kernel is built
@@ -437,7 +437,10 @@ TL_WIDTH = 1000
 TL_GUTTER = 190
 TL_LANE_H = 20
 TL_AXIS_H = 34
-TL_TOP = 6
+TL_TOP = 20             # room for the names of the bright sources
+#: The sources whose transits the timeline marks: Sgr A* stays 12 degrees
+#: above the horizon.
+TL_SOURCES = ("Tau A", "Vir A", "Cyg A", "Cas A")
 TL_SPAN_S = 86400.0
 TL_LOOKBACK_S = 3600.0
 TL_TICK_S = 7200
@@ -473,8 +476,9 @@ def rows(targets: list[dict], now: float, slots: dict[str, int] | None = None,
 
 def timeline(targets: list[dict], now: float, tz=None, num: int = NUM_BEAMS) -> dict:
     """The next day as lanes for the page's SVG: the count of beams in use
-    on top, then a lane per enabled target with its windows.  Positions
-    are SVG x coordinates; the axis is UTC, with the site's zone under it
+    on top, then a lane per enabled target with its windows, and the
+    transits of the bright sources (Tau A's gives the night's gains) as
+    marks across them.  Positions are SVG x coordinates; the axis is UTC, with the site's zone under it
     given *tz*."""
     t0, t1 = now - TL_LOOKBACK_S, now - TL_LOOKBACK_S + TL_SPAN_S
     plot_w = TL_WIDTH - TL_GUTTER - 10
@@ -510,6 +514,13 @@ def timeline(targets: list[dict], now: float, tz=None, num: int = NUM_BEAMS) -> 
         ticks.append({"x": x(t), "label": fmt_hm(t),
                       "local": fmt_hm(t, tz) if tz is not None else None})
         t += TL_TICK_S
+    marks = []
+    for name in TL_SOURCES:
+        ra, dec = SOURCES[name]
+        transit = next_transit({"ra_deg": ra, "dec_deg": dec}, t0)
+        if transit <= t1:
+            marks.append({"x": x(transit), "label": name,
+                          "title": f"{name} transits at {fmt_hm(transit)} UTC"})
     n = len(lanes) + 1
     for i, lane in enumerate(lanes):
         lane["y"] = TL_TOP + (i + 1) * TL_LANE_H
@@ -518,6 +529,7 @@ def timeline(targets: list[dict], now: float, tz=None, num: int = NUM_BEAMS) -> 
         "gutter": TL_GUTTER, "lane_h": TL_LANE_H, "plot_x1": TL_GUTTER + plot_w,
         "top": TL_TOP, "axis_y": TL_TOP + n * TL_LANE_H,
         "now_x": x(now), "ticks": ticks, "use": use, "lanes": lanes,
+        "marks": marks,
         "t0_fmt": fmt_hm(t0), "t1_fmt": fmt_hm(t1),
         "tz_name": dt.datetime.fromtimestamp(now, tz).strftime("%Z") if tz is not None else None,
     }
