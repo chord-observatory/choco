@@ -1,0 +1,32 @@
+# dumpfile job config: /etc/choco/dumpfile.yaml, seeded from this file by
+# ./choco.sh install.  Every 5 min the job looks at the raw baseband dumps
+# of the triggers choco forwarded and puts each one that arrived whole into
+# one HDF5 file.  state.json and run.json live in the job's state directory
+# (/var/lib/choco/dumpfile), not here.  All keys are optional; the defaults
+# shown are what an absent key means.
+
+# choco's loopback API (localhost bypasses auth; TLS is unverified on
+# purpose, the cert is self-signed), and its record of the triggers, which
+# has what each node said it would send.
+choco_url: https://localhost:5000
+trigger_record: /var/lib/choco/server/baseband_triggers.jsonl
+
+# The dumpplot job's outcomes: a dump is assembled after its plot, because
+# both read every raw file.
+dumpplot_state: /var/lib/choco/dumpplot/state.json
+
+# The raw dumps, baseband_raw_<event_id>/, and the N2 acquisitions, which
+# have the labels of the inputs as they were wired at the time.
+dump_root: /mnt/cs00/data/baseband_raw
+n2_root: /mnt/cs00/data/kotekan_vis_files/subset
+
+# Where the files go, as baseband_<event_id>.h5: what is sent to Fir.
+out_root: /mnt/cs00/data/baseband_dumps
+
+# A dump is read when it is whole and nothing in it has changed for this
+# long (s).
+settle_s: 600
+
+# A dump that is not whole this long (s) after its trigger is recorded as
+# incomplete, with what it lacks, and gets no file.
+give_up_s: 21600

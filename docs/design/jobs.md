@@ -593,6 +593,36 @@ of December 2026.  The dump directories are uid 1002's, mode 755, so the
 copy is a unit of its own that runs as that uid (``setpriv``, because the
 account is not on the choco VM); dumpplot reports a dump left without.
 
+## dumpfile: a raw dump as one file (2026-12-16)
+
+The user asked for one HDF5 file of each dump, with the gains, for Fir.
+Nothing is deleted yet, by the user's choice ("just in case").
+
+**Whole, by the nodes' word.**  Each node's reply to a trigger has the
+start and the length of every frequency it will send, and choco records
+it.  A raw file is whole frames, so its size alone says whether it is
+complete; a pass over 7424 sizes costs seconds, where reading every header
+over NFS took more than 20 minutes.  The headers are checked during the
+assembly, when the files are read anyway.  Of the first five dumps four
+are whole; 1186178348 lacks the first one or two frames of the top channel
+of all 16 streams.  The record is read from its file: ``/api/triggers``
+has the replies as counts, and the job runs on the same host.
+
+**Not the archiver script.**  kotekan's ``baseband_archiver`` writes a
+file per frequency, and when a frame is missing inside a file it cuts as
+many samples off the end.
+
+**The block.**  Time is relative to each channel's dedispersed start: on
+one absolute axis the Crab's sweep (10 s for 0.11 s of data) makes a block
+of 1.9 TB.  Only whole-sample shifts, so nothing is altered.  The padding
+is what the DM error adds at other frequencies (dump 10106: 19.5 to 50.5
+thousand samples) and it compresses away.  A padded or lost sample is a
+byte 0, kotekan's own mark of a flagged one.  Zstd without a shuffle makes
+4-bit noise 1.36 times smaller; bitshuffle gains nothing on it.
+
+**The labels** come from the N2 acquisition that was running, not from
+today's config: rows G and H were re-cabled on 2026-12-15.
+
 ## EOP merge policy
 
 ``jobs/eop/eop_update.py::merge_tables`` is **append-only and no-overwrite**.

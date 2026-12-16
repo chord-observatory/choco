@@ -1,15 +1,17 @@
 {% from "_service_macros.html" import since %}
 {# The Triggered dumps page's list (web._triggers_context): the newest
    records of the trigger log in brief (trigger.summarize), newest first,
-   each forwarded one with the dumpplot job's outcome for its dump. #}
+   each forwarded one with the dumpplot and dumpfile jobs' outcomes for
+   its dump. #}
 {% if not triggers %}<p class="note">No baseband trigger on record.</p>
 {% else %}
 <table class="triggers stack">
     <thead><tr><th>Event</th><th>UTC</th><th></th><th>Sender</th><th class="num">DM</th><th class="num">Length</th>
-        <th>Result</th><th class="num">Nodes</th><th class="num">Files</th><th>Plot</th></tr></thead>
+        <th>Result</th><th class="num">Nodes</th><th class="num">Files</th><th>Plot</th><th>HDF5</th></tr></thead>
     <tbody>
     {% for t in triggers %}
     {% set p = plots.get(t.event_id | string) if t.result == "forwarded" and t.event_id is not none else none %}
+    {% set h = dump_files.get(t.event_id | string) if t.result == "forwarded" and t.event_id is not none else none %}
     <tr>
         <td class="num stack-lead">{{ t.event_id if t.event_id is not none else "—" }}</td>
         <td class="num" data-label="UTC">{{ utc(t.unix) if t.unix else "—" }}</td>
@@ -36,6 +38,17 @@
             <small class="t-warn" title="No file of the dump arrived">no files</small>
         {%- elif p -%}
             <small class="t-info" title="Plotted when no file has changed for a few minutes">{{ p.status }}</small>
+        {%- else -%}—{%- endif -%}
+        </td>
+        <td data-label="HDF5">
+        {%- if h and h.status == "assembled" and h.bytes is number -%}
+            <span title="{{ h.file }}: every sample compared with the raw files">{{ "%.1f" | format(h.bytes / 1e9) }} GB</span>
+        {%- elif h and h.status == "failed" -%}
+            <small class="t-bad" title="{{ h.error }}">failed</small>
+        {%- elif h and h.status == "incomplete" -%}
+            <small class="t-warn" title="{{ h.lacks | join('; ') }}">incomplete</small>
+        {%- elif h and h.status != "no_files" -%}
+            <small class="t-info"{% if h.lacks %} title="Waits for: {{ h.lacks | join('; ') }}"{% endif %}>{{ h.status }}</small>
         {%- else -%}—{%- endif -%}
         </td>
     </tr>

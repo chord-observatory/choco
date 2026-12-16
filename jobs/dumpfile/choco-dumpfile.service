@@ -1,0 +1,24 @@
+[Unit]
+Description=choco job: one HDF5 file of each triggered baseband dump
+Requires=choco.service
+After=choco.service remote-fs.target
+
+[Service]
+Type=oneshot
+# systemd owns /var/lib/choco/dumpfile (creates it with the right
+# ownership) and exports it as $STATE_DIRECTORY; state.json and run.json
+# live there.  The files go to /mnt/cs00/data/baseband_dumps, which the
+# job creates.  It only reads the raw dumps, which are kotekan's.
+StateDirectory=choco/dumpfile
+User=choco
+Group=choco
+ExecStart=/opt/choco/jobs/run-job.sh dumpfile/dumpfile.py /etc/choco/dumpfile.yaml
+# No Restart: the next timer tick looks again.  Exit 2 = degraded (choco or
+# the mount unreachable, a dump that failed); 1 = config error / bug.
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=200%
+CPUWeight=20
+# The job holds up to 64 raw files (3-7 MB each).
+MemoryHigh=2G
+MemoryMax=3G

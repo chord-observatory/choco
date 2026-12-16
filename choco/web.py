@@ -1819,6 +1819,13 @@ _JOBS: dict[str, dict] = {
         "state": STATE_NAME, "run": RUN_NAME, "stale_after_s": 3600,
         "mtime_label": "last run", "page": "/triggers",
     },
+    # dumpfile rewrites its state file on every run (every 5 min), like
+    # dumpplot, and a run with no dump to assemble is the normal case.
+    "dumpfile": {
+        "label": "Dump files", "unit": "choco-dumpfile.service",
+        "state": STATE_NAME, "run": RUN_NAME, "stale_after_s": 3600,
+        "mtime_label": "last run", "page": "/triggers",
+    },
     # orbits rewrites its state file on every run that asks a source,
     # failed or not, and its timer asks one every day: an older state
     # means the timer has stopped.  run.json names a source that failed.
@@ -3794,8 +3801,8 @@ def beam_waterfall():
 # --- Triggered dumps: the baseband triggers choco relayed --------------------
 
 def _triggers_context() -> dict:
-    """The trigger list, and the dumpplot job's outcome for each event
-    (its ``state.json``, keyed by event id as a string).  The newest
+    """The trigger list, and the dumpplot and dumpfile jobs' outcomes for
+    each event (their ``state.json``, keyed by event id as a string).  The newest
     plot is ``(event_id, beam)``, the beam None for a dump of the inputs
     and the lowest for one of the beams."""
     state = read_state_json(_state_root() / "dumpplot" / STATE_NAME) or {}
@@ -3813,7 +3820,10 @@ def _triggers_context() -> dict:
         else:
             plotted.append((e.get("plotted") or 0, int(k), None))
     newest = max(plotted, key=lambda p: p[:2]) if plotted else None
+    state = read_state_json(_state_root() / "dumpfile" / STATE_NAME) or {}
+    files = state.get("events") if isinstance(state.get("events"), dict) else {}
     return {"triggers": list(reversed(_trigger_log().recent)), "plots": plots,
+            "dump_files": {k: e for k, e in files.items() if isinstance(e, dict)},
             "newest_plot": newest[1:] if newest else None,
             "utc": lambda ts: time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ts)),
             "now_ts": time.time()}

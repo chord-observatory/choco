@@ -96,6 +96,7 @@ jobs/               # One dir per job: systemd units, code, tests; run-job.sh ru
 ├── tracking/       # kotekan's tracking beams on the Beams page's targets around transit, and the switch that writes their power (1 min timer)
 ├── orbits/         # Satellite orbit elements into the orbit archive on cs00 (daily timer); orbit_archive.py (stdlib) is the archive's layout and reader
 ├── eventmap/       # The incoherent search's candidate file, kept a day a file and drawn stacked by sidereal time for /incoherent (twice a day)
+├── dumpfile/       # Each raw triggered dump that arrived whole (by the nodes' replies) as one HDF5 file, read back and compared before it is named; what goes to Fir. Deletes nothing (5 min timer)
 ├── dumpplot/       # Each forwarded trigger's dump (raw, or a plot per beam of a beam dump), read once its files settle and drawn dedispersed for /triggers; dumpgains.py copies the F-engine gain file into each dump directory, as kotekan's uid (5 min timers)
 └── acqnotes/       # Per-acquisition README + acq_info.yaml written into subset/ (hourly); timeline.yaml is curated history
 configs/            # nodes.yaml, vars.yaml, pdb_map.csv, wiring.csv, the config library (<dir>/<file>.j2, legacy <group>/<node>.yaml|.j2)

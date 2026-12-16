@@ -227,7 +227,7 @@ Below the grid, the page shows the **master channel map** — the dish-input ↔
 
 The incoherent beam page (`/incoherent`, the Incoherent beam item; the old addresses `/beam` and `/triggering` redirect to it) shows the incoherent beam: the summed power of every feed, which kotekan's pulse search (`IncoherentBeamSearch`, on the receiver node) reads. At the top is the list of the newest events: the search's candidates that passed the intensity dump cut or have no flag, from the end of the stage's `candidate_file`. Beside the list (below it in a window narrower than 1280 px) is a small copy of the [event map](#event-map); a click on it opens the full map. Below them is a live waterfall of the samples as the search sees them, after the raw data mask: frequency across, time down, the newest row at the top, one row per 42 ms. The colour scale is afmhot or inferno. The normalization is histogram (the default: the colours are spread evenly over the bins on the screen), linear (0.5th to 99.5th percentile), log (to the largest value, with the low end stretched) or fixed (−2 to +6 σ). A masked bin has the same colours, darkened by the slider beside the key (from black to no darkening): it shows the samples as they were before the mask. A blank bin has no data. The stage writes the last 20 s to its `waterfall_buf` on every search pass and the page asks for the rows it has not drawn about three times a second, so no row is skipped while the page is open; if the browser was away for longer than 20 s, the page draws a line and counts the rows it missed. The page needs a kotekan build and a `recv.j2` that have `waterfall_buf`; without them it says so.
 
-The triggered dumps page (`/triggers`, the Triggered dumps item) lists the baseband dump triggers that choco relayed (`baseband_trigger`), newest first, with the refused ones. For each forwarded trigger it shows the number of nodes that answered with files, the files that arrived of the number they said they would send, and the plot of the dump that the [dumpplot job](#dump-plots) made. A trigger with `beamformed` shows *beams* and the beams it asked for. Its Files cell shows the files that arrived and the frequencies that the nodes named, because the receiver writes the frequencies of an event into one file. It has one plot for each beam. Below the list are the newest plot and the job's status. The Acquisitions page lists the dumps on disk.
+The triggered dumps page (`/triggers`, the Triggered dumps item) lists the baseband dump triggers that choco relayed (`baseband_trigger`), newest first, with the refused ones. For each forwarded trigger it shows the number of nodes that answered with files, the files that arrived of the number they said they would send, the plot of the dump that the [dumpplot job](#dump-plots) made, and the size of the one file that the [dumpfile job](#dump-files) made of it. A trigger with `beamformed` shows *beams* and the beams it asked for. Its Files cell shows the files that arrived and the frequencies that the nodes named, because the receiver writes the frequencies of an event into one file. It has one plot for each beam. Below the list are the newest plot and the job's status. The Acquisitions page lists the dumps on disk.
 
 The transit forecast (`/transits`, the GNSS transits item) is what the gnss-fengine service predicts for the next two hours: when a GNSS or GuoWang satellite is inside the transit radius of the boresight, which of the five F-engine lobes it lights, and the quiet windows between (no satellite within the quiet radius, the Sun and the bright sources away from the beam). The page leads with the sky now and the next transit, then the quiet windows at least `gnss.min_quiet_s` long that are still ahead — when to measure the F-engine's digital gains, which is what the forecast is for — then a timeline, one lane per band, with the passes as bars (filled inside the transit radius, dashed when only near) over the quiet windows, and every pass in a table, every time in UTC and in the site's zone (`waterfall.timezone`, the zone the waterfall viewer uses). It refreshes every minute; the forecast's own refresh is every five, and the facts say when it was made and what it added since the one before. The FPGA page's gains card carries the next quiet window as one line. Grafana holds the history (the *GNSS F-engine gains and transits* dashboard; Prometheus scrapes the service itself).
 
@@ -396,7 +396,7 @@ and provisions the **CHOCO** Grafana dashboard and the `Choco*` alerts from it.
   unconfigured / unknown; `data` and `instrument`: ok / degraded / down / unconfigured / unknown;
   `archive`: ok / down / unconfigured / unknown;
   `gnss`: ok / stale / degraded / down / unconfigured / unknown;
-  `eop`, `bffs`, `calibration`, `waterfall`, `pointing`, `mapmaker`, `acqnotes`, `tracking`, `orbits`, `eventmap`, `dumpplot`: ok / degraded / stale /
+  `eop`, `bffs`, `calibration`, `waterfall`, `pointing`, `mapmaker`, `acqnotes`, `tracking`, `orbits`, `eventmap`, `dumpplot`, `dumpfile`: ok / degraded / stale /
   failed / never_run / unknown — degraded = the job exited 2, meaning a
   dependency or input problem rather than a broken job)
 - `choco_monitor_last_polled_timestamp_seconds{monitor}`, `choco_monitor_last_seen_timestamp_seconds{monitor}`
@@ -615,6 +615,30 @@ The job's files are in `/var/lib/choco/dumpplot`: `<event_id>.png`, `state.json`
 
 **The digital gains of a dump.** A second unit (`choco-dumpgains.timer`, every 5 minutes) copies the F-engine's digital gain file into the directory of each dump as `digital_gains.h5`. It is the newest gain set under `gain_root` that is older than the dump, which is the set that the F-engine had loaded. `update_id` in the file names the set. The unit does this for every dump that has no copy, old dumps and beam dumps too, and never replaces a copy. If a dump has no gains one hour after its trigger, the dumpplot job is `degraded` and names the dump. To see which set each dump would get: `jobs/run-job.sh dumpplot/dumpgains.py /etc/choco/dumpplot.yaml -n -v`.
 
+## Dump files
+
+The [dumpfile job](jobs/dumpfile/) (`choco-dumpfile.timer`, every 5 minutes) puts each raw triggered dump (7424 files, 23 GB) into one HDF5 file, `baseband_<event_id>.h5` in `out_root` (`/mnt/cs00/data/baseband_dumps`). The file transfer to Fir sends these files and not the raw ones. The job deletes nothing.
+
+The job assembles a dump when all of these are true:
+
+- Each node that choco asked named its files, and each file has the size that the node promised.
+- No file changed for `settle_s` (10 minutes), and no file has a lock file.
+- `digital_gains.h5` is in the directory, and the dump plot is made.
+
+A dump that is not complete after `give_up_s` (6 hours) is `incomplete` and gets no file; the Triggered dumps page says what it lacks. While it reads, the job compares the header of every frame with the promise. Then it reads the new file back and compares every sample and the gains with the raw files. Only then does the file get its name. A difference is `failed`, and no file stays. To try a dump again, delete its entry from `/var/lib/choco/dumpfile/state.json`. To see what each dump lacks: `jobs/run-job.sh dumpfile/dumpfile.py /etc/choco/dumpfile.yaml -n`.
+
+**The file.** `baseband` is `uint8 [freq, time, input]`, compressed with zstd, one chunk for each frequency. To read it with h5py, `import hdf5plugin` first. Several processes can read one file at the same time.
+
+| | |
+|---|---|
+| a sample | real = `(byte >> 4) - 8`, imaginary = `(byte & 15) - 8`; a byte 0 is no data |
+| `start_fpga[freq]` | the FPGA count of time index 0. The time axis is dedispersed: each frequency is shifted by the delay of the trigger's DM, in whole samples |
+| `first_sample[freq]`, `num_samples[freq]` | where the data is on the time axis; the row is 0 outside |
+| unix time, ns | `fpga0_unix_ns + sample_ns * (start_fpga[freq] + time)` (attributes of the file) |
+| `index_map/` | `freq` and `freq_id`; for the inputs `label` (`A01X`), `pol`, the place in the grid and the feed position, from the N² file of the time (`inputs_from`) |
+| `digital_gains/` | the F-engine's gain file, with its own input order |
+| `telescope` | the geometry and the pointing, as attributes |
+
 ## Satellite orbits
 
 The [orbits job](jobs/orbits/) (`choco-orbits.timer`, once a day) fetches the current orbit elements of the catalogued objects and keeps every fetch. The sources publish only the newest element set of each object. To find where a satellite was during an observation, you need the set that was current at that time, so the job keeps them all. It sends nothing to choco or kotekan.
@@ -694,6 +718,7 @@ jobs/               # One dir per job: systemd units, code, tests; run-job.sh ru
 ├── mapmaker/       # Drift-scan sky maps, frequency as hue, sky + last day (2 min timer); CLEAN of the sky map (15 min timer)
 ├── orbits/         # Satellite orbit elements into the orbit archive (daily timer); orbit_archive.py reads it
 ├── eventmap/       # The incoherent search's events stacked by sidereal time (twice a day)
+├── dumpfile/       # One verified HDF5 file of each raw triggered dump, for the archive (5 min timer)
 ├── dumpplot/       # A dedispersed plot of each triggered baseband dump, and the F-engine gains beside it (5 min timers)
 └── acqnotes/       # Per-acquisition README + acq_info.yaml written into subset/ (hourly); timeline.yaml is curated history
 configs/            # nodes.yaml, vars.yaml, pdb_map.csv, the config library (<dir>/<file>.j2, legacy <group>/<node>.yaml|.j2)

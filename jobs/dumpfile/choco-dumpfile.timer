@@ -1,0 +1,12 @@
+[Unit]
+Description=one HDF5 file of each triggered baseband dump (every 5 min)
+
+[Timer]
+# Counted from the end of the last run: a run that writes a file takes
+# minutes.
+OnBootSec=7min
+OnUnitInactiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
