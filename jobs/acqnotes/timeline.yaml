@@ -205,6 +205,17 @@ entries:
     are dishes H01, H02, H03 and H04.  The inputs with the labels H01, H02, H03 and H04 are
     dishes G05, G06, G07 and G08.  X and Y are correct.  All other labels are correct.
   summary: "labels G05-G08 and H01-H04 are exchanged"
+- topic: labels
+  from: 2026-12-16T22:15
+  to: null
+  source: "user 2026-12-16; PDB channel states (the C01 channel is on from 22:15 UTC); kotekan chord 911649fd6"
+  text: >-
+    From 2026-12-16 22:15 UTC, the two inputs of dish C01 carry the RFI antenna A1.  Dish C01
+    is disconnected.  Files with the new dish table label these inputs `RFIA1X` and `RFIA1Y`,
+    type RFIDish.  In files from this time with the labels `C01X` and `C01Y`, these inputs
+    are also the RFI antenna, not a dish.  Do not use them for sky analysis.  kotekan masks an RFIDish input always, and does not
+    fringestop it.
+  summary: "the inputs of dish C01 carry the RFI antenna RFIA1"
 
 # ---- polarization ---------------------------------------------------------------------
 - topic: polarization
@@ -433,6 +444,32 @@ entries:
     From 2026-10-18 12:53 UTC boards 9 and 10 (E01-E04 and F01-F04) send data again.
     Boards 12 (E05-E08 and F05-F08, Y) and 13 (G01-G08, X) send no data.  From the
     acquisition of 2026-10-19 21:28 all four boards send data.
+- topic: badfeed
+  from: 2026-12-15T17:12
+  to: null
+  source: "PDB channel states; raw autocorrelations (auto / digital gain squared) at 200-1500 MHz in one file of each acquisition from 2026-12-15 00:09 to 2026-12-16 21:08"
+  text: >-
+    From 2026-12-15 17:12 UTC, the PDB power of dishes E03 and F07 is off, both
+    polarizations.  Their inputs have no
+    signal, and bffs flags them.
+- topic: badfeed
+  from: 2026-12-15T17:11
+  to: 2026-12-16T22:15
+  source: "PDB channel states; raw autocorrelations in one file of each acquisition"
+  text: >-
+    From 2026-12-15 17:11 to 2026-12-16 22:15 UTC, the PDB power of dish C01 is off, both
+    polarizations.  Its inputs have no signal, and bffs flags them.
+- topic: badfeed
+  from: 2026-12-16T00:05
+  to: null
+  source: "PDB channel states; raw autocorrelations in one file of each acquisition; bffs state history"
+  text: >-
+    From 2026-12-16 00:05 UTC, the PDB power of dishes C08 and F01 is on again.  F01 has a
+    normal signal.  C08 has no signal.  Above 400 MHz its raw autocorrelations are about
+    25 dB below those of the other dishes, and it has no coherence with them.  bffs flags C08 only part of the time, because the
+    digital gains hide the low level.  Do not use C08X and C08Y, also where `flags` shows
+    them as good.
+  summary: "C08 has no signal, and is not always flagged"
 
 # ---- data / software ----------------------------------------------------------------
 - topic: data
