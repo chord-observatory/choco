@@ -232,7 +232,7 @@ def calibration(tmp_path):
 
 
 def _app(configs_dir, roots, archive=None, baseband=None, calibration=None, baseband_raw=None,
-         baseband_beams=None):
+         baseband_beams=None, baseband_dumps=None):
     from choco.app import _DEFAULT_CONFIG
     config = dict(_DEFAULT_CONFIG)
     config["vis_files"] = {"roots": [str(r) for r in roots], "ttl": 30}
@@ -246,6 +246,8 @@ def _app(configs_dir, roots, archive=None, baseband=None, calibration=None, base
         config["vis_files"]["baseband_raw"] = str(baseband_raw)
     if baseband_beams:
         config["vis_files"]["baseband_beams"] = str(baseband_beams)
+    if baseband_dumps:
+        config["vis_files"]["baseband_dumps"] = str(baseband_dumps)
     app = create_app(configs_dir=configs_dir, config=config)
     app.config["TESTING"] = True
     app.config["state_dir"] = configs_dir.parent / "state"
@@ -453,58 +455,44 @@ class TestBasebandTable:
         assert "No part file to read" in body and "start on corrcal" in body
 
 
-class TestTriggeredTable:
-    def test_dumps_with_their_triggers(self, configs_dir, roots, tmp_path):
-        import json
-        raw = tmp_path / "baseband_raw"
-        for event_id, n in ((11, 2), (1796422454832, 1)):
-            d = raw / f"baseband_raw_{event_id}"
-            d.mkdir(parents=True)
-            for i in range(n):
-                f = d / f"baseband_{event_id}_{1000 + i}.data"
-                f.write_bytes(b"d" * 100)
-                os.utime(f, (5000, 5000))
-        app = _app(configs_dir, roots, baseband_raw=raw)
-        log = app.config["state_dir"] / "server" / "baseband_triggers.jsonl"
-        log.parent.mkdir(parents=True)
-        request = {"dm": 242.4, "duration_nano": 100000000}
-        with open(log, "w") as fh:
-            for event_id, nodes in ((11, {"cx/a": {"1000": {}, "1001": {}}}),
-                                    (12, {"cx/a": {"1000": {}}, "cx/b": {}})):
-                fh.write(json.dumps({"time": "2026-11-27T17:31:58.395+00:00", "result": "forwarded",
-                                     "sender": "chime", "event_id": event_id, "request": request,
-                                     "nodes": nodes}) + "\n")
-        client = app.test_client()
-        login(client)
-        body = client.get("/partials/files").get_data(as_text=True)
-        tail = body[body.index(str(raw)):]
-        assert re.search(r"2 triggered dumps ·\s+3 files ·\s+300 B", tail)
-        assert re.search(r'>11</td>.*?chime.*?242\.4.*?0\.1 s.*?class="t-ok"[^>]*>2 of 2<', tail, re.S)
-        assert re.search(r'>12</td>.*?class="t-bad"[^>]*>0 of 1<', tail, re.S)
-        assert re.search(r">1796422454832</td>.*?not by choco", tail, re.S)
+class TestTriggeredLines:
+    """The triggered dumps: a line for the files Fir gets, one for each raw root."""
 
-    def test_beam_dumps_have_their_own_table(self, configs_dir, roots, tmp_path):
-        import json
-        raw, beams = tmp_path / "baseband_raw", tmp_path / "beams"
-        raw.mkdir()
-        d = beams / "baseband_raw_21"
-        d.mkdir(parents=True)
-        (d / "baseband_21_0.data").write_bytes(b"d" * 100)
-        os.utime(d / "baseband_21_0.data", (5000, 5000))
-        app = _app(configs_dir, roots, baseband_raw=raw, baseband_beams=beams)
-        log = app.config["state_dir"] / "server" / "baseband_triggers.jsonl"
-        log.parent.mkdir(parents=True)
-        log.write_text(json.dumps({
-            "time": "2026-11-27T17:31:58.395+00:00", "result": "forwarded", "sender": "chime",
-            "event_id": 21, "request": {"dm": 56.8, "beamformed": True},
-            "nodes": {"cx/a": {"1000": {}, "1001": {}}}}) + "\n")
+    @pytest.fixture
+    def dirs(self, tmp_path):
+        out = {k: tmp_path / k for k in ("baseband_raw", "baseband_beams", "baseband_dumps")}
+        for d in out.values():
+            d.mkdir()
+        (out["baseband_raw"] / "baseband_raw_11").mkdir()
+        (out["baseband_raw"] / "baseband_raw_11" / "baseband_11_1000.data").write_bytes(b"d" * 100)
+        for event_id in (11, 12, 13):
+            f = out["baseband_dumps"] / f"baseband_{event_id}.h5"
+            f.write_bytes(b"d" * 100)
+            os.utime(f, (5000, 5000))
+        return out
+
+    def test_how_many_fir_holds(self, configs_dir, roots, dirs, verify_socket):
+        verify_socket["reply"] = SUBSET_LISTING + listing(
+            ("baseband_dumps", "baseband_11.h5", 100, 5000),
+            ("baseband_dumps", "baseband_12.h5", 60, 5000),         # half sent: not held
+            ("baseband_dumps", "baseband_7.h5", 100, 4000))
+        app = _app(configs_dir, roots, archive=_archive(verify_socket, roots), **dirs)
         client = app.test_client()
         login(client)
+        _polled(app)
         body = client.get("/partials/files").get_data(as_text=True)
-        assert re.search(r"No triggered dumps\.", body[body.index(str(raw)):])
-        tail = body[body.index(str(beams)):]
-        assert re.search(r"1 triggered beam dump ·\s+1 file ·\s+100 B", tail)
-        assert re.search(r'>21</td>.*?chime.*?56\.8.*?class="t-ok"[^>]*>1<', tail, re.S)
+        tail = body[body.index(str(dirs["baseband_dumps"])):]
+        assert re.search(r"3 HDF5 files ·\s+300 B", tail)
+        assert re.search(r"Fir holds 1 of 3; 1 only there", tail)
+        assert re.search(r"1 raw dump ·\s+1 file ·\s+100 B", tail)
+        assert re.search(r"0 beam dumps ·\s+0 files", tail)
+        assert "baseband_11" not in tail and ">11<" not in tail     # no row per event
+
+    def test_without_an_archive(self, configs_dir, roots, dirs):
+        client = _app(configs_dir, roots, **dirs).test_client()
+        login(client)
+        body = client.get("/partials/files").get_data(as_text=True)
+        assert "3 HDF5 files" in body and "Fir" not in body[body.index("3 HDF5 files"):]
 
     def test_absent_without_the_key(self, configs_dir, roots):
         client = _app(configs_dir, roots).test_client()

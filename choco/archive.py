@@ -5,8 +5,8 @@ baseband dumps to Fir with rsync and holds the only key that can ask
 Fir anything.  Its ``kotekan-vis-verify`` socket (chord-sysops,
 ``roles/kotekan_vis_transfer``) answers one request per connection; the
 one asked here is ``list -l``: one ``ls`` on Fir, one line per file it
-holds, ``<dir>/<file> <bytes> <mtime>``, over every acquisition and
-merged dump there (or ``error <text>``).
+holds, ``<dir>/<file> <bytes> <mtime>``, over every acquisition, merged
+dump and assembled triggered dump there (or ``error <text>``).
 
 :class:`ArchiveMonitor` asks on a timer, like the header strip's
 monitors, and keeps the latest listing; the ``/files`` page reads that
@@ -24,15 +24,16 @@ import re
 import socket
 import time
 
-from .acqtree import MERGED_NAME_RE, NIGHT_NAME_RE
+from .acqtree import DUMP_FILES_NAME, MERGED_NAME_RE, NIGHT_NAME_RE
 from .datafiles import H5_SUFFIX
 from .monitor import PolledMonitor
 
 logger = logging.getLogger(__name__)
 
 #: The names the transfer host lists: an acquisition directory (its own
-#: strict spelling), a merged baseband dump (``acqtree.MERGED_NAME_RE``)
-#: and a calibrated night (``acqtree.NIGHT_NAME_RE``).
+#: strict spelling), a merged baseband dump (``acqtree.MERGED_NAME_RE``),
+#: a calibrated night (``acqtree.NIGHT_NAME_RE``) and the directory of the
+#: triggered dumps' files (``acqtree.DUMP_FILES_NAME``).
 #: Any other first path component fails the answer, which a listing from
 #: anything but that script would.
 ACQ_NAME_RE = re.compile(r"^acq_[0-9]{8}_[0-9]{6}_[0-9]+$")
@@ -147,7 +148,7 @@ def parse_listing(text: str) -> dict[str, dict[str, tuple[int, int]]]:
         parts = line.rsplit(None, 2)
         name, _, path = parts[0].partition("/") if len(parts) == 3 else ("", "", "")
         if not path or not (ACQ_NAME_RE.match(name) or MERGED_NAME_RE.match(name)
-                            or NIGHT_NAME_RE.match(name)):
+                            or NIGHT_NAME_RE.match(name) or name == DUMP_FILES_NAME):
             raise ValueError(f"unexpected answer line: {line[:80]!r}")
         try:
             size, mtime = int(parts[1]), int(parts[2])
@@ -251,3 +252,19 @@ def gains_item(root: dict, dirs: dict | None) -> dict:
         "newest": max((d["newest"] for d in here), default=None),
         "summary": summary,
     }
+
+
+def dumps_item(scan: dict, dirs: dict | None) -> dict:
+    """The triggered dumps' files as one item: the page's line for them.
+
+    *scan* is their directory's ``scan_dir``; *dirs* the archive's
+    listing, or None without an archive.  ``held`` is how many of the
+    files here the archive has, ``archive_only`` how many it has of which
+    nothing is here (both None without an archive).
+    """
+    item = {k: scan[k] for k in ("files", "bytes", "newest")}
+    if dirs is None:
+        return {**item, "held": None, "archive_only": None}
+    there, here = dirs.get(DUMP_FILES_NAME) or {}, scan.get("h5") or {}
+    return {**item, "held": compare_dir(there, here)["held"],
+            "archive_only": len(set(there) - set(here))}

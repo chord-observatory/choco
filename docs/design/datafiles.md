@@ -171,45 +171,25 @@ directory read is a threadpool call with a timeout like the notes; the
 subprocess is cooperative under the monkey-patching and its manifest is
 cached by the part's path, mtime and size, so a dump is read once.
 
-### Triggered dumps (2026-12-07)
+### Triggered dumps (2026-12-07; lines since 2026-12-16)
 
 kotekan's receiver (``BasebandWriter``, #1954) writes a triggered dump as
 ``baseband_raw_<event_id>/baseband_<event_id>_<freq_id>.data``, a file per
 frequency of every node that took the trigger, under
-``/mnt/cs00/data/baseband_raw``.  The Triggering page's list was the record
-of what choco asked for; nothing showed what arrived (user, 2026-12-07).
-``vis_files.baseband_raw`` names the root: one more ``scan_root`` walk,
-filtered to those names (``acqtree.RAW_DUMP_NAME_RE`` and
-``RAW_DUMP_FILE_RE``), probed by the badge with the other roots.  No
-Transfer column: the transfer does not send the raw dumps.
+``vis_files.baseband_raw``; a dump of the formed beams (kotekan #2022) goes
+under ``vis_files.baseband_beams`` with the same names.  The page had a
+table for each, a row per event with its trigger.  The user asked for the
+number of HDF5 files transferred instead (2026-12-16): the dumpfile job
+makes one of each raw dump, only that goes to Fir, and /triggers shows
+each event with its files, its plot and its HDF5 file.
 
-``datafiles.join_triggers`` matches each directory to its trigger by
-``event_id``.  The expected count is the nodes' own: each node's
-``/baseband`` reply has an entry per frequency it will send, so the sum
-over the replies is the number of files a complete dump has, and a
-trigger whose nodes named files but whose directory never appeared is
-listed with none (the 11-27 test events: cx47, on another build, named
-928 files that never reached cs00).  *Arriving* is a newest file younger
-than ``DUMP_ARRIVING_S`` (180 s: the receiver closes a file after 60 s
-idle and the nodes send over 1 GbE for minutes).  A dump sent to the
-nodes another way (the 12-04 test tool) has no trigger and no verdict.
-
-A dump of the formed beams (a request with ``beamformed``, kotekan
-#2022) is written by a second ``BasebandWriter`` under ``beams/triggered``
-with the same directory names, and since 12-13 with ``frequencies_per_file``
-above every ``freq_id``: one file per event.  ``vis_files.baseband_beams``
-is that root, a second table on the page; ``join_triggers`` takes the
-triggers of one kind for each, by the summary's ``beamformed``.  The
-nodes' reply still has an entry per frequency, so it gives no file count:
-a beam dump is *written* once its files are older than
-``DUMP_ARRIVING_S``, and how much of each frequency is there is for the
-reader (``choco.beamdump``).
-
-The trigger record is not read for the page.  A forwarded line carries
-every node's reply, about 90 kB per node, so a full event's line is
-0.7 MB; ``TriggerLog`` already reads the whole file at start, and now
-keeps a summary per forwarded event (``trigger.forward_summary``) from
-that pass and from each new record, which the page joins in memory.
+``vis_files.baseband_dumps`` is the directory of those files, with no
+subdirectories, so it is one ``scan_dir``.  The transfer host lists
+Fir's copies as ``baseband_dumps/<file>``, and ``archive.dumps_item``
+joins the two by name, size and mtime.  A choco from before this refuses
+the whole listing at such a line: deploy choco before the transfer host.
+Both raw roots stay as a line with their number and size, because nothing
+deletes the raw dumps yet.
 
 ### Calibration gains (2026-12-03)
 

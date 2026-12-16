@@ -346,6 +346,7 @@ def create_app(
         baseband=vis_cfg.get("baseband") or None,
         baseband_raw=vis_cfg.get("baseband_raw") or None,
         baseband_beams=vis_cfg.get("baseband_beams") or None,
+        baseband_dumps=vis_cfg.get("baseband_dumps") or None,
         calibration=vis_cfg.get("calibration") or None,
     )
     # What the remote archive holds of one of those roots and of the

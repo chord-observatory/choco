@@ -34,6 +34,10 @@ MERGE_LOG_NAME = "merge.log"
 #: per frequency of every node that took the trigger.
 RAW_DUMP_NAME_RE = re.compile(r"^baseband_raw_(\d+)$")
 RAW_DUMP_FILE_RE = re.compile(r"^baseband_\d+_\d+\.data$")
+#: A triggered dump as one file (jobs/dumpfile), what goes to the archive.
+#: The transfer host lists the archive's as ``baseband_dumps/<file>``.
+DUMP_FILE_RE = re.compile(r"^baseband_\d+\.h5$")
+DUMP_FILES_NAME = "baseband_dumps"
 #: The F-engine's digital gains that a dump was taken with, in its
 #: directory (jobs/dumpplot/dumpgains.py).
 DUMP_GAINS_NAME = "digital_gains.h5"
