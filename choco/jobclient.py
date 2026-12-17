@@ -244,6 +244,54 @@ def failure(exc: BaseException, log: logging.Logger) -> tuple[int, str]:
     return EXIT_FAILED, reason
 
 
+def run_job(name: str, load_config, run, log: logging.Logger, argv=None, *,
+            description: str, state_help: str, dry_help: str) -> int:
+    """The ``main`` of a job of the usual shape; returns the exit code.
+
+    The flags are ``--config``, ``--state-dir``, ``-n`` and ``-v``.  The
+    config is loaded (``load_config(path)``), then one run is made under
+    the job's lock: ``run(cfg, state_dir, dry_run=...)`` returns ``(exit
+    code, facts)`` and the facts go to ``run.json``.  A config that does
+    not load and an exception that ends the run are the run's outcome
+    (:func:`failure`), in ``run.json`` with the reason, never a traceback.
+    A dry run writes no ``run.json``; a run that finds the lock held does
+    nothing and exits 0.
+    """
+    import argparse
+
+    import yaml         # here: the CLI imports this module and has no yaml
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--config", default=None, help=f"{name}.yaml")
+    parser.add_argument("--state-dir", default=None,
+                        help=f"{state_help} (default: systemd's $STATE_DIRECTORY, "
+                             f"else {STATE_ROOT / name})")
+    parser.add_argument("-n", "--dry-run", action="store_true", help=dry_help)
+    parser.add_argument("-v", "--verbose", action="count", default=0)
+    args = parser.parse_args(argv)
+    setup_logging(args.verbose, log)
+    state_dir = job_state_dir(name, args.state_dir)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    errors = (Degraded, OSError, ValueError, yaml.YAMLError)
+    try:
+        cfg = load_config(args.config)
+    except errors as e:
+        rc, reason = failure(e, log)
+        write_run(state_dir, rc, reason=f"bad config: {reason}")
+        return rc
+    with single_run(state_dir / f"{name}.lock") as acquired:
+        if not acquired:
+            log.warning("another run holds the lock; nothing done")
+            return 0
+        try:
+            rc, facts = run(cfg, state_dir, dry_run=args.dry_run)
+        except errors as e:
+            rc, reason = failure(e, log)
+            facts = {"reason": reason}
+        if not args.dry_run:
+            write_run(state_dir, rc, **facts)
+    return rc
+
+
 @contextlib.contextmanager
 def single_run(path):
     """Hold an exclusive lock on *path* for a run, or yield False if another

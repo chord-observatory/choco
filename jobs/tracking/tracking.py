@@ -26,7 +26,6 @@ holds the beams in force and what was sent, ``history.jsonl`` a line per
 change (which target each beam followed, and when), ``run.json`` every
 run.
 """
-import argparse
 import json
 import logging
 import sys
@@ -35,9 +34,8 @@ import time
 import yaml
 
 from choco import tracking
-from choco.jobclient import (STATE_NAME, Degraded, failure, job_state_dir, push_updatable,
-                             refuse_unknown, setup_logging, single_run, write_json_atomic,
-                             write_run)
+from choco.jobclient import (STATE_NAME, Degraded, push_updatable, refuse_unknown, run_job,
+                             write_json_atomic)
 
 log = logging.getLogger("tracking")
 
@@ -224,38 +222,10 @@ def run(cfg: dict, state_dir, now: float, dry_run: bool = False,
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--config", default=None, help="tracking.yaml")
-    parser.add_argument("--state-dir", default=None,
-                        help="targets.yaml, state.json, history.jsonl and run.json (default: "
-                             "systemd's $STATE_DIRECTORY, else /var/lib/choco/tracking)")
-    parser.add_argument("-n", "--dry-run", action="store_true",
-                        help="work the beams out and log them; send and write nothing")
-    parser.add_argument("-v", "--verbose", action="count", default=0)
-    args = parser.parse_args(argv)
-    setup_logging(args.verbose, log)
-    state_dir = job_state_dir("tracking", args.state_dir)
-    state_dir.mkdir(parents=True, exist_ok=True)
-
-    try:
-        cfg = load_config(args.config)
-    except (OSError, ValueError, yaml.YAMLError) as e:
-        log.error("bad config %s: %s", args.config, e)
-        write_run(state_dir, 1, reason=f"bad config: {e}")
-        return 1
-
-    with single_run(state_dir / "tracking.lock") as acquired:
-        if not acquired:
-            log.warning("another run holds the lock; nothing done")
-            return 0
-        try:
-            rc, facts = run(cfg, state_dir, time.time(), dry_run=args.dry_run)
-        except (Degraded, OSError, ValueError) as e:
-            rc, reason = failure(e, log)
-            facts = {"reason": reason}
-        if not args.dry_run:
-            write_run(state_dir, rc, **facts)
-    return rc
+    return run_job("tracking", load_config, lambda cfg, state_dir, dry_run: run(cfg, state_dir, time.time(), dry_run=dry_run), log, argv,
+                   description=__doc__.splitlines()[0],
+                   state_help="targets.yaml, state.json, history.jsonl and run.json",
+                   dry_help="work the beams out and log them; send and write nothing")
 
 
 if __name__ == "__main__":

@@ -432,7 +432,9 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   requirement.  Do not copy either into a job.  The run plumbing is
   jobclient's too (`Degraded`, `failure`, `setup_logging`, `single_run`,
   `refuse_retired`, `refuse_unknown`, `atomic_output`, `write_run`, `push_updatable`): a job
-  uses it rather than writing its own, and every unit runs its script
+  uses it rather than writing its own; a job whose `main` is flags, config,
+  one locked run and `run.json` is `jobclient.run_job` (pointing, orbits,
+  eventmap, tracking, dumpplot), and every unit runs its script
   through `jobs/run-job.sh`.  bffs also shares `choco.pdbmap` (power_db's
   wire conventions) and `choco.manualflags` (the override file) with the
   web process; neither imports anything the jobs' venv lacks.

@@ -16,7 +16,6 @@ parsed value, and the history gets floats and the labels that matched.
 Anything short of a fully valid table changes nothing and exits degraded,
 so the last applied value stands until a valid table arrives.
 """
-import argparse
 import csv
 import io
 import json
@@ -29,9 +28,8 @@ import urllib.request
 
 import yaml
 
-from choco.jobclient import (STATE_NAME, Degraded, failure, get_json, job_state_dir, put_json,
-                             refuse_unknown, setup_logging, single_run, write_json_atomic,
-                             write_run)
+from choco.jobclient import (STATE_NAME, Degraded, get_json, put_json, refuse_unknown, run_job,
+                             write_json_atomic)
 
 log = logging.getLogger("pointing")
 
@@ -268,38 +266,10 @@ def run(cfg: dict, state_dir, dry_run: bool = False) -> tuple[int, dict]:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--config", default=None, help="pointing.yaml")
-    parser.add_argument("--state-dir", default=None,
-                        help="history and run.json (default: systemd's "
-                             "$STATE_DIRECTORY, else /var/lib/choco/pointing)")
-    parser.add_argument("-n", "--dry-run", action="store_true",
-                        help="fetch and compare, write nothing")
-    parser.add_argument("-v", "--verbose", action="count", default=0)
-    args = parser.parse_args(argv)
-    setup_logging(args.verbose, log)
-    state_dir = job_state_dir("pointing", args.state_dir)
-    state_dir.mkdir(parents=True, exist_ok=True)
-
-    try:
-        cfg = load_config(args.config)
-    except (ValueError, yaml.YAMLError) as e:
-        rc, reason = failure(e, log)
-        write_run(state_dir, rc, reason=reason)
-        return rc
-
-    with single_run(state_dir / "pointing.lock") as acquired:
-        if not acquired:
-            log.warning("another run holds the lock; nothing done")
-            return 0
-        try:
-            rc, facts = run(cfg, state_dir, dry_run=args.dry_run)
-        except (Degraded, OSError, ValueError, yaml.YAMLError) as e:
-            rc, reason = failure(e, log)
-            facts = {"reason": reason}
-        if not args.dry_run:
-            write_run(state_dir, rc, **facts)
-    return rc
+    return run_job("pointing", load_config, run, log, argv,
+                   description=__doc__.splitlines()[0],
+                   state_help="history and run.json",
+                   dry_help="fetch and compare, write nothing")
 
 
 if __name__ == "__main__":

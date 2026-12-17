@@ -18,7 +18,6 @@ replaced or shorter than the offset, it is read again from the start;
 the events already kept are not counted twice, because a day file holds
 each event once (``merge``).  Nothing is pushed to choco or kotekan.
 """
-import argparse
 import json
 import logging
 import os
@@ -29,9 +28,8 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from choco.jobclient import (STATE_NAME, Degraded, atomic_output, failure, job_state_dir,
-                             refuse_unknown, setup_logging, single_run, write_json_atomic,
-                             write_run)
+from choco.jobclient import (STATE_NAME, Degraded, atomic_output, refuse_unknown, run_job,
+                             write_json_atomic)
 from choco.observatory import SIDEREAL_DAY_S, SITE_LON_DEG
 
 import matplotlib
@@ -306,38 +304,10 @@ def run(cfg: dict, state_dir, dry_run: bool = False) -> tuple[int, dict]:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--config", default=None, help="eventmap.yaml")
-    parser.add_argument("--state-dir", default=None,
-                        help="the kept events, the map, state.json and run.json (default: "
-                             "systemd's $STATE_DIRECTORY, else /var/lib/choco/eventmap)")
-    parser.add_argument("-n", "--dry-run", action="store_true",
-                        help="read the new lines and say how many; write nothing")
-    parser.add_argument("-v", "--verbose", action="count", default=0)
-    args = parser.parse_args(argv)
-    setup_logging(args.verbose, log)
-    state_dir = job_state_dir("eventmap", args.state_dir)
-    state_dir.mkdir(parents=True, exist_ok=True)
-
-    try:
-        cfg = load_config(args.config)
-    except (ValueError, yaml.YAMLError) as e:
-        rc, reason = failure(e, log)
-        write_run(state_dir, rc, reason=reason)
-        return rc
-
-    with single_run(state_dir / "eventmap.lock") as acquired:
-        if not acquired:
-            log.warning("another run holds the lock; nothing done")
-            return 0
-        try:
-            rc, facts = run(cfg, state_dir, dry_run=args.dry_run)
-        except (Degraded, OSError, ValueError) as e:
-            rc, reason = failure(e, log)
-            facts = {"reason": reason}
-        if not args.dry_run:
-            write_run(state_dir, rc, **facts)
-    return rc
+    return run_job("eventmap", load_config, run, log, argv,
+                   description=__doc__.splitlines()[0],
+                   state_help="the kept events, the map, state.json and run.json",
+                   dry_help="read the new lines and say how many; write nothing")
 
 
 if __name__ == "__main__":

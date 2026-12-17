@@ -128,3 +128,40 @@ class TestAtomicOutput:
         jobclient.write_text_atomic(path, "k: 1\n")
         assert path.read_text() == "k: 1\n"
         assert path.stat().st_mode & 0o777 == 0o644
+
+
+class TestRunJob:
+    """The main the jobs of the usual shape share."""
+
+    def _main(self, tmp_path, load_config, run, *extra):
+        import logging
+        return jobclient.run_job("demo", load_config, run, logging.getLogger("demo"),
+                                 ["--state-dir", str(tmp_path), *extra],
+                                 description="d", state_help="run.json", dry_help="nothing")
+
+    def _run_json(self, tmp_path):
+        import json
+        return json.loads((tmp_path / "run.json").read_text())
+
+    def test_a_run_writes_its_facts(self, tmp_path):
+        rc = self._main(tmp_path, lambda path: {"k": path}, lambda cfg, d, dry_run: (0, {"seen": cfg["k"]}),
+                        "--config", "c.yaml")
+        assert rc == 0 and self._run_json(tmp_path)["seen"] == "c.yaml"
+
+    def test_a_dry_run_writes_nothing(self, tmp_path):
+        seen = []
+        rc = self._main(tmp_path, lambda path: {}, lambda cfg, d, dry_run: (seen.append(dry_run), (0, {}))[1], "-n")
+        assert rc == 0 and seen == [True] and not (tmp_path / "run.json").exists()
+
+    @pytest.mark.parametrize("error, rc", [(ValueError("unknown key grup"), 1), (FileNotFoundError("c.yaml"), 2)])
+    def test_a_config_that_does_not_load_is_the_runs_outcome(self, tmp_path, error, rc):
+        def load_config(path):
+            raise error
+        assert self._main(tmp_path, load_config, None) == rc
+        assert "bad config" in self._run_json(tmp_path)["reason"]
+
+    def test_an_error_in_the_run_is_degraded_or_failed(self, tmp_path):
+        def run(cfg, d, dry_run):
+            raise jobclient.Degraded("the mount is away")
+        assert self._main(tmp_path, lambda path: {}, run) == 2
+        assert "the mount is away" in self._run_json(tmp_path)["reason"]
