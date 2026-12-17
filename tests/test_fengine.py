@@ -482,7 +482,7 @@ class TestPage:
         fpga, fengine = self._configure(app, master={**MASTER, "state": "stopped", "pid": None})
         login(client)
         token = csrf(client)
-        with patch.object(fengine, "poll_once"), patch("choco.web.gevent.spawn") as spawn:
+        with patch.object(fengine, "poll_once"), patch("choco.web_fpga.gevent.spawn") as spawn:
             first = client.post("/service/fpga/gains/run", data={"_csrf_token": token})
             second = client.post("/service/fpga/gains/run", data={"_csrf_token": token})
         assert first.status_code == 302 and second.status_code == 302
@@ -493,7 +493,7 @@ class TestPage:
         fpga, fengine = self._configure(app, psu={**PSU, "output_on": False})
         login(client)
         token = csrf(client)
-        with patch.object(fengine, "poll_once"), patch("choco.web.gevent.spawn") as spawn:
+        with patch.object(fengine, "poll_once"), patch("choco.web_fpga.gevent.spawn") as spawn:
             client.post("/service/fpga/gains/run", data={"_csrf_token": token})
         spawn.assert_not_called()
 

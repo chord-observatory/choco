@@ -93,7 +93,7 @@ which read nothing like the rack): sixteen boards in two rows of eight, each
 board two chip columns, channels down.  The top row holds boards 15 down to 8
 and is mounted the other way up, so it reads chip B then A left to right with
 channel 0 at the top; the bottom row holds boards 0 to 7, chip A then B,
-channel 7 at the top.  ``web._pdb_layout`` states that orientation once as
+channel 7 at the top.  ``powerdb.frame_layout`` states that orientation once as
 rows of board slots; a row is drawn only if one of its boards reported in, a
 slot whose board did not is drawn empty so the columns stay where the hardware
 is, and boards above 15 (no such frame today) get extra rows rather than being
@@ -102,11 +102,11 @@ dropped.  ``_pdb_buses`` indexes the monitor's flat chip rows as
 page's default; a switch between the summary facts and the grid
 (``?layout=dish``, carried on
 the 5 s poll and on every control post by ``hx-vals`` on ``#pdb-status``, and
-validated against ``web.PDB_LAYOUTS`` — the name only picks a template
+validated against ``web_power.PDB_LAYOUTS`` — the name only picks a template
 branch) shows the same channels as the **dishes stand in the field**:
 rows A..H of eight dishes (columns 01..08), each dish its X and Y amplifier
 channels named from the channel map, the RFI antennas a row of their own
-(``pdbmap.dish_layout``, pure; ``web._pdb_dish_grid`` joins in the live
+(``pdbmap.dish_layout``, pure; ``powerdb.dish_grid`` joins in the live
 states, with a channel the controller did not report drawn as an empty
 dashed slot and a frame slot the map does not name drawn empty).  Labels
 that parse as neither a dish nor an RFI antenna land in an ``other`` row,

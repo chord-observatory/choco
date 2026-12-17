@@ -388,7 +388,7 @@ where noise alone gives two cells a minute, and counts from 6.5):
 and the mask ramp's amber from the threshold up (``flagColor``), so amber
 means flagged; ``axis_values`` gives the ``DM`` axis round DM ticks at the
 nearest trial (the grid is not evenly spaced: 0.12 below DM 100, then a
-power law).  The DM list is ``web.trial_dms``, a mirror of the stage's loop,
+power law).  The DM list is ``beam.trial_dms``, a mirror of the stage's loop,
 and is used only when it is exactly as long as the axis, so a drift shows
 as an axis numbered by trial, never as wrong DMs.  Amber alone left no
 reference for what a real or a faint event looks like (user, 2026-11-18),
@@ -428,7 +428,7 @@ builds; kotekan develop (PR #1658, 2026-09-11) sends a ``DishInputs``
 descriptor with nothing but the count, because the selection is *implied* —
 every dish whose ``type`` is not ``Missing``, in [P][D] order — by the
 ``dish_inputs`` table kotekan runs with, which is the table choco pushed.
-So the ``len=0`` proxy (``web._fill_implicit_input_list``) derives it from
+So the ``len=0`` proxy (``dishlabels.fill_implicit_input_list``) derives it from
 the node's desired config with ``dishlabels.connected_elements`` and fills
 ``input_list`` in, only when the result is exactly ``num_elements`` long
 (a rule drift then reads as "no identities", never as the wrong ones), and

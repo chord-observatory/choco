@@ -1,10 +1,17 @@
-"""Flask routes for the choco web UI."""
+"""Flask routes for the choco web UI: the blueprint, what every page area
+shares, the menu, sign-in, the job pages, the front page, the X-engine
+pages and the JSON API.
+
+The config library, the data files, the F-engine, the power pages and
+the beam pages are in ``web_configs``, ``web_files``, ``web_fpga``,
+``web_power`` and ``web_beams``: routes of this one blueprint, registered
+when ``app.py`` imports them.
+"""
 
 import base64
 import hashlib
 import json
 import logging
-import math
 import re
 import secrets
 import time
@@ -12,44 +19,28 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 import gevent
+from flask import (abort, Blueprint, current_app, flash, redirect, render_template, request,
+                   Response, send_file, session, url_for)
 
-from flask import (
-    Blueprint, Response, render_template, request, redirect, url_for, flash,
-    current_app, session, abort, send_file,
-)
-
-from . import auth, library
+from . import auth, beam, dishlabels, library, trigger
 from .auth import current_user, localhost_or_login_required, login_required, logout_user
-from .jobclient import STATE_NAME, STATE_ROOT
-from .acqtree import MERGED_NAME_RE
-from .archive import ACQ_NAME_RE as ARCHIVE_ACQ_RE, dumps_item, gains_item, join_root
-from .datafiles import (TIMELINE_NAME, baseband_facts, human_bytes, notes_html,
-                        read_baseband_dir, read_notes, run_blocking, timeline_rows, utc_minute)
-from . import dishlabels
-from .instrument import (CRATE_OUTLET, PAGE_POLL_S, SWITCH_OUTLET, worst_tone, ago, board_layout, flow_diagram,
-                         health_tone, host_health, job_tone, job_word, node_tone, outlet_watts,
-                         overview as instrument_overview, transfer_state)
-from .powerdb import bus_grids, channel_state, dish_grid
-from .pdbmap import (PdbMap, cross_check, dish_layout, kotekan_dish_labels, row_entries,
-                     valid_channel_address)
-from .waterfalls import (coarse_image as wf_coarse_image, coarse_view_context as wf_coarse_view_context,
-                         mask_columns as wf_mask_columns, sheet_context as wf_sheet_context,
-                         matrix_context as wf_matrix_context, matrix_image as wf_matrix_image,
-                         open_stream, overview_of, parse_elements, rendered_index,
-                         strips as wf_strips, triangle as wf_triangle,
-                         view_context as wf_view_context)
-from .jobdetail import (JOB_DETAILS, JOBS, MAPMAKER_IMAGES, float_or_none, fmt_utc,
-                        job_manual_path, same_path)
+from .datafiles import human_bytes, utc_minute
+from .gnss import timeline as transit_timeline
+from .instrument import (ago, board_layout, CRATE_OUTLET, flow_diagram, health_tone, host_health,
+                         job_tone, job_word, node_tone, outlet_watts,
+                         overview as instrument_overview, PAGE_POLL_S, SWITCH_OUTLET,
+                         transfer_state, worst_tone)
+from .jobclient import STATE_ROOT
+from .jobdetail import fmt_utc, JOB_DETAILS, job_manual_path, JOBS, MAPMAKER_IMAGES, same_path
 from .jobstatus import job_logs, job_status, read_state_json, timer_status
 from .manualflags import toggle_manual_flag
 from .metrics import render as render_metrics
-from .fengine import fengine_busy, fpga_board_rows, fpga_start_blocked, gain_run_context
-from .gnss import timeline as transit_timeline
 from .pipeline_svg import PIPELINE_LAYOUTS, render_dot_svg, sanitize_pipeline_svg
-from .state import Mode, NodeStatus, find_updatable_blocks, fits_block, validate_nodes_payload
+from .powerdb import bus_grids, channel_state
+from .state import find_updatable_blocks, fits_block, Mode, NodeStatus, validate_nodes_payload
 from .sync import ChangeItem, ChangeType
-from . import beam, tracking, trigger
-from .updatable import FULL_MAX, endpoint_block, fleet_rows, node_states, summarize as summarize_block, switch_values
+from .updatable import (endpoint_block, fleet_rows, FULL_MAX, node_states,
+                        summarize as summarize_block, switch_values)
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +49,9 @@ bp = Blueprint("web", __name__)
 # Module import happens once at startup, so this doubles as the process
 # start time (surfaced via /api/status and /metrics).
 _STARTED_AT = time.time()
+
+
+# --- Shared by every page area -------------------------------------------------
 
 
 def _csrf_token() -> str:
@@ -88,6 +82,27 @@ def _orchestrator():
     return current_app.config["orchestrator"]
 
 
+def _component(key: str):
+    """The app's *key* -- a monitor, an archive, the scan, the store --
+    when it is there and configured, else None: one test per route, not
+    two."""
+    obj = current_app.config.get(key)
+    return obj if obj is not None and obj.configured else None
+
+
+def _state_root() -> Path:
+    """Where the jobs keep their files: ``state_dir`` (default
+    ``/var/lib/choco``), the root systemd's ``StateDirectory=choco/<job>``
+    lays out.  Everything choco reads back from a job sits under it."""
+    return Path(current_app.config.get("state_dir") or STATE_ROOT)
+
+
+def _audit_user() -> str:
+    """Who to name in an audit line: the session user, else the caller's
+    address (the localhost bypass has no session)."""
+    return getattr(current_user, "username", None) or request.remote_addr
+
+
 def _control_reply(partial: str, context: dict, notice: tuple[str, str] | None = None):
     """Reply to a dashboard control: *partial* for htmx, with *notice*
     (category, text) as its out-of-band flash when there is one; else
@@ -99,29 +114,301 @@ def _control_reply(partial: str, context: dict, notice: tuple[str, str] | None =
     return redirect(url_for("web.dashboard"))
 
 
-def _dashboard_context() -> dict:
-    """The nodes, each node's config and updatable states (``states``, by
-    key), and each node's server as the instrument monitor last read it:
-    node_exporter and the PDU outlets (``hosts``; None when the monitor
-    is not configured)."""
-    nodes = _registry().nodes
+def _send_png(path: Path | None):
+    """A job's PNG as it stands, revalidated on every request."""
+    if path is None or not path.is_file():
+        abort(404)
+    return send_file(path, mimetype="image/png", conditional=True, max_age=0)
+
+
+# Kotekan buffer names are config keys; anything else is rejected before
+# the name is placed in a kotekan URL path.
+_BUFFER_NAME_RE = re.compile(r"[A-Za-z0-9_.\-]+")
+
+# Bounds for the buffer-data proxy: the default keeps a 5 s poll cheap;
+# the cap keeps one request from streaming a whole 400 MB voltage frame
+# through choco.  These are byte counts of frame *prefix* — every pathfinder
+# buffer is C-order with time leading, so a prefix is complete early
+# timesamples with all inner structure intact.
+_BUFFER_DATA_DEFAULT_LEN = 4 * 1024 * 1024
+
+_BUFFER_DATA_MAX_LEN = 32 * 1024 * 1024
+
+
+def _len_arg():
+    """The ``len`` query parameter of a data request, clamped to the cap,
+    with the error reply when it is not a non-negative integer."""
+    try:
+        length = int(request.args.get("len", _BUFFER_DATA_DEFAULT_LEN))
+    except ValueError:
+        length = -1
+    if length < 0:
+        return None, ({"error": "'len' must be a non-negative integer"}, 400)
+    return min(length, _BUFFER_DATA_MAX_LEN), None
+
+
+def _journal_lines_arg() -> int:
+    """How many journal lines a page asked for (``?lines=``), 10 to 1000."""
+    try:
+        nlines = int(request.args.get("lines", 100))
+    except (TypeError, ValueError):
+        nlines = 100
+    return max(10, min(nlines, 1000))
+
+
+bp.add_app_template_filter(human_bytes, "filesize")
+bp.add_app_template_filter(utc_minute, "utc_minute")
+
+
+# --- The menu, and the health behind its tags ----------------------------------
+
+
+#: Stellarium: the public sky view (chord-observatory/chord-stellarium, on
+#: GitHub Pages), which replaced choco's skymap job in 2026-11.  Linked at
+#: its own address (the site proxy's /observatory/ only redirects there),
+#: so the link works over an ssh tunnel too.
+STELLARIUM_URL = "https://chord-observatory.github.io/chord-stellarium/"
+
+#: The menu: groups of pages, each item ``(label, href, badge, also)``.
+#: ``badge`` names the health snapshot the item's tag shows (``nodes``, a
+#: monitor, ``data`` or a job; None for a plain link).  An item is
+#: current for its href and everything under it, plus the paths in
+#: ``also`` (a path, or a prefix ending in /); the longest match wins, so
+#: a node page is X-engine and the registry editor Node registry.  The front
+#: page is the CHOCO mark's, not an item's.  ``_menu.html`` renders it;
+#: ``menu_group`` is the active group, for a page's crumb.  An https://
+#: href is another site's page, linked as it stands and never current.
+MENU = (
+    ("Instrument", (
+        ("X-engine", "/nodes", "nodes", ("/nodes/edit/", "/pipeline/", "/plot/")),
+        ("Switch", "/switch", "instrument", ()),
+        ("F-engine", "/fpga", "fpga", ("/service/fpga",)),
+    )),
+    ("Power", (
+        ("Analog power", "/power/analog", "power", ("/service/power", "/service/pdb")),
+        ("Rack power", "/power/rack", "rack", ()),
+    )),
+    ("Positioning", (
+        ("Earth orientation", "/service/eop", "eop", ()),
+        ("Dish pointing", "/service/pointing", "pointing", ()),
+        ("GNSS transits", "/transits", "gnss", ()),
+        ("Satellite orbits", "/service/orbits", "orbits", ()),
+    )),
+    ("Calibration", (
+        ("Bad feeds", "/service/bffs", "bffs", ()),
+        ("Gain calibration", "/service/calibration", "calibration", ()),
+    )),
+    ("Data", (
+        ("Acquisitions", "/files", "data", ("/waterfall/",)),
+        ("Tracking beams", "/beams", "tracking", ()),
+        ("Incoherent beam", "/incoherent", "eventmap", ("/beam", "/triggering")),
+        ("Triggered dumps", "/triggers", "dumpplot", ()),
+        ("Sky maps", "/service/mapmaker", "mapmaker", ()),
+        ("Stellarium", STELLARIUM_URL, None, ()),
+    )),
+    ("Config", (
+        ("Config library", "/configs", None, ()),
+        ("Node registry", "/nodes/edit", None, ()),
+        ("choco", "/service/choco", "choco", ()),
+    )),
+)
+
+#: Each item's label by its href: the page's title is its menu item's name.
+_MENU_LABELS = {href: label for _group, items in MENU for label, href, _badge, _also in items}
+
+
+def _menu_match(path: str, pattern: str) -> bool:
+    if pattern == "/":
+        return path == "/"
+    return path == pattern or path.startswith(pattern.rstrip("/") + "/")
+
+
+def menu_active(path: str) -> tuple[str | None, str | None]:
+    """``(group, href)`` of the menu item *path* belongs to, or Nones."""
+    best, best_len = (None, None), -1
+    for group, items in MENU:
+        for _label, href, _badge, also in items:
+            for m in (href, *also):
+                if len(m) > best_len and _menu_match(path, m):
+                    best, best_len = (group, href), len(m)
+    return best
+
+
+@bp.app_context_processor
+def _menu_context() -> dict:
+    """``menu`` (the groups) and the page's ``menu_group`` and
+    ``menu_active`` href, for the aside and the crumbs."""
+    group, href = menu_active(request.path)
+    return {"menu": MENU, "menu_group": group, "menu_active": href, "menu_label": _MENU_LABELS.get(href)}
+
+
+def _node_counts(registry) -> dict:
+    """Every roll-up's node numbers: the count per runtime status, the
+    total, and how many are desired started / in maintenance."""
+    counts = {s.value: 0 for s in NodeStatus}
+    for node in registry.nodes.values():
+        counts[node.status.value] += 1
+    return {
+        "total": len(registry.nodes),
+        "started_desired": sum(1 for n in registry.nodes.values() if n.started),
+        "maintenance": sum(1 for n in registry.nodes.values() if n.maintenance),
+        "development": sum(1 for n in registry.nodes.values()
+                           if n.mode is Mode.DEVELOPMENT),
+        **counts,
+    }
+
+
+def _nodes_health() -> dict:
+    """Cluster-level roll-up of per-node status for the NODES badge.
+
+    Green when every node is STARTED, red when every node is DOWN, grey
+    when there are no nodes or nothing has been polled yet (all
+    UNKNOWN); anything in between — some up, all idle, a mix — is
+    yellow.  ``node.status`` is a plain attribute the sync loop keeps
+    fresh, so this is an in-memory sweep, not a probe.
+    """
+    counts = _node_counts(_registry())
+    total, started, idle, down = counts["total"], counts["started"], counts["idle"], counts["down"]
+    if total == 0:
+        health, label = "unknown", "no nodes"
+    elif started == total:
+        health, label = "ok", "all up"
+    elif down == total:
+        health, label = "down", "all down"
+    elif counts["unknown"] == total:
+        health, label = "unknown", "unknown"
+    elif started:
+        health, label = "degraded", f"{started}/{total} up"
+    elif idle == total:
+        health, label = "degraded", "idle"
+    else:
+        # No node started, not all idle: some mix of idle, down,
+        # syncing and unknown.  The tooltip carries the exact counts.
+        health, label = "degraded", "mixed"
+    return {
+        "health": health,
+        "label": label,
+        "total": total,
+        "started": started,
+        "idle": idle,
+        "down": down,
+        "unknown": counts["unknown"],
+        "syncing": counts["syncing"],
+        "maintenance": counts["maintenance"],
+        "development": counts["development"],
+    }
+
+
+def _power_badge(pdb: dict | None) -> dict | None:
+    """The POWER badge: the PDB controller's snapshot, made worse when the
+    dish supply reports a fault, its output off or no answer."""
     monitor = current_app.config.get("instrument_monitor")
-    hosts = None
-    if monitor is not None and monitor.configured:
-        hosts = {n.name: host_health(n.name, monitor.devices) for n in nodes.values()}
+    psu = monitor.psu if monitor is not None and monitor.supply is not None else None
+    if pdb is None and not psu:
+        return None
+    badge = dict(pdb or {"health": "ok", "error": None, "host": None, "port": None, "last_seen": None})
+    supply = None
+    if psu:
+        supply = ("not answering" if not psu.get("up") else "fault" if psu.get("fault")
+                  else "output off" if not psu.get("output_on") else None)
+        badge["supply"] = supply or "on"
+    if supply and badge["health"] == "ok":
+        badge["health"], badge["error"] = "degraded", f"dish supply {supply}"
+    return badge
+
+
+def _rack_badge() -> dict | None:
+    """The rack PDU's badge, from the instrument monitor's last SNMP read:
+    ok with outlets read, down when the PDU did not answer or gave no
+    outlets, unknown before the first read; None without a PDU."""
+    monitor = current_app.config.get("instrument_monitor")
+    if monitor is None or monitor.pdu is None:
+        return None
+    devices = monitor.devices or {}
+    outlets = devices.get("outlets") or []
+    src = monitor.sources.get("pdu")
+    badge = {"host": monitor.pdu.host, "port": 161, "pdus": [monitor.pdu.name], "n_outlets": len(outlets),
+             "inlet_w": devices.get("inlet_w"), "last_seen": monitor.last_seen, "error": None}
+    if src is None:
+        badge["health"] = "unknown"
+    elif not src.get("ok"):
+        badge["health"], badge["error"] = "down", src.get("error")
+    elif outlets:
+        badge["health"] = "ok"
+    else:
+        badge["health"], badge["error"] = "down", "the PDU listed no outlet power"
+    return badge
+
+
+def _fmt_bps(bps: float) -> str:
+    return f"{bps / 1e9:.1f} Gb/s" if bps >= 1e9 else f"{bps / 1e6:.0f} Mb/s"
+
+
+def _transfer_status() -> dict | None:
+    """The acquisitions' transfer to Fir, as the instrument monitor last
+    read it from the transfer host's node_exporter (the job's textfile
+    series; ``instrument.transfer_state``): ``tone``, ``word``, ``detail``
+    (the host's send rate during a run, else what the last run sent) and
+    ``title``; None when no transfer host is configured.  No series reads
+    "no data", grey, rather than nothing."""
+    inst = current_app.config.get("instrument_monitor")
+    if inst is None or not inst.transfer_host:
+        return None
+    t = inst.transfer or {}
     now = time.time()
-    states = {n.key: node_states(n, now) for n in nodes.values()}
-    return {"nodes": nodes, "states": states, "hosts": hosts}
+    tone, word = transfer_state(inst.transfer, now)
+    host = t.get("host") or inst.transfer_host.split(".")[0]
+    tx = ((inst.devices or {}).get("hosts", {}).get(host) or {}).get("tx_bps") if t.get("running") else None
+    last = t.get("last_run_bytes")
+    title = ("The acquisitions' transfer to Fir, the Alliance (Compute Canada) cluster "
+             f"(kotekan-vis-transfer on {host})")
+    if not t:
+        title += f"\nno kotekan_vis_transfer series from {host}'s node_exporter"
+    else:
+        if t.get("running"):
+            title += ("\nsending" + (f" since {ago(t['last_start'], now)}" if t.get("last_start") else "")
+                      + (f", at {_fmt_bps(tx)}" if tx else ""))
+        title += f"\nlast success: {ago(t.get('last_success'), now)}"
+        if t.get("failures"):
+            title += f"\n{t['failures']:.0f} failed run(s) in a row"
+        if last is not None:
+            title += f"\nthe last run sent {human_bytes(last)}"
+    detail = _fmt_bps(tx) if tx else f"last run {human_bytes(last)}" if last else ""
+    return {"tone": tone, "word": word, "detail": detail, "title": title}
 
 
-# The words a URL or form may carry: the started routes' actions, the
-# modes, and the updatable panel's switch actions.
-_STARTED_ACTIONS = {"start": True, "idle": False}
-_MODES = {mode.value: mode for mode in Mode}
-_SWITCH_ACTIONS = {"on": True, "off": False}
+@bp.route("/partials/menu")
+@login_required
+def partial_menu():
+    """The menu's items with their badges (htmx, on load and every 30 s):
+    NODES, the monitors (FPGA, POWER, SWITCH, DATA, TRANSITS) and the
+    jobs; DATA covers the mounts and the jobs that read them.  The page
+    the viewer is on comes from HX-Current-URL, so its item stays marked
+    through the swap."""
+    registry = _service_registry()
+    services = _services_health(registry)
+    current = urlsplit(request.headers.get("HX-Current-URL", "")).path
+    root = request.script_root
+    if root and current.startswith(root):
+        current = current[len(root):] or "/"
+    return render_template(
+        "_menu.html",
+        menu_active=menu_active(current)[1] if current else None,
+        nodes=_nodes_health(),
+        fpga=services["fpga"],
+        power=_power_badge(services["pdb"]),
+        instrument=services["instrument"],
+        data=services["data"],
+        gnss=services["gnss"],
+        rack=_rack_badge(),
+        services=services,
+        svc=registry,
+        now_ts=time.time(),
+    )
 
 
-# --- Authentication routes ---
+# --- Sign-in, and who is here --------------------------------------------------
+
 
 def _next_target() -> str:
     """The post-login destination: ?next= when it is a same-site path.
@@ -144,8 +431,30 @@ def _next_target() -> str:
     return request.script_root + next_page
 
 
-# --- who is here -----------------------------------------------------------
-#
+@bp.route("/login")
+def login():
+    """Where an unauthenticated request is sent.  choco has no login of its
+    own: the page points to the site proxy (``proxy_auth.public_url``),
+    where Authelia signs people in; the trusted hosts are signed in by
+    address and never land here."""
+    if current_user.is_authenticated:
+        return redirect(_next_target())
+    proxy = current_app.config.get("PROXY_AUTH") or {}
+    return render_template("login.html", proxy_url=proxy.get("public_url"))
+
+
+@bp.route("/logout")
+@login_required
+def logout():
+    logout_user()
+    # Behind the site proxy the session comes from Authelia: sign out
+    # there too, or the next request signs straight back in.
+    if auth.is_proxied():
+        return redirect(current_app.config["PROXY_AUTH"]["logout_url"])
+    flash("You have been logged out.", "success")
+    return redirect(url_for("web.login"))
+
+
 # Per-user last-seen, in process (ephemeral like every other runtime fact):
 # any authenticated request is presence, a page load or a POST is an
 # action, and a request a page makes for itself (an htmx poll, a script's
@@ -154,6 +463,7 @@ def _next_target() -> str:
 # the last PRESENCE_WINDOW_S, with the list in a tooltip.
 
 PRESENCE_WINDOW_S = 600
+
 #: Under these a page's name carries the rest of the path (the node).
 _PAGE_DETAIL = ("/nodes/edit/", "/pipeline/", "/plot/")
 
@@ -237,1344 +547,7 @@ def partial_presence():
                            window_min=PRESENCE_WINDOW_S // 60)
 
 
-@bp.route("/login")
-def login():
-    """Where an unauthenticated request is sent.  choco has no login of its
-    own: the page points to the site proxy (``proxy_auth.public_url``),
-    where Authelia signs people in; the trusted hosts are signed in by
-    address and never land here."""
-    if current_user.is_authenticated:
-        return redirect(_next_target())
-    proxy = current_app.config.get("PROXY_AUTH") or {}
-    return render_template("login.html", proxy_url=proxy.get("public_url"))
-
-
-@bp.route("/logout")
-@login_required
-def logout():
-    logout_user()
-    # Behind the site proxy the session comes from Authelia: sign out
-    # there too, or the next request signs straight back in.
-    if auth.is_proxied():
-        return redirect(current_app.config["PROXY_AUTH"]["logout_url"])
-    flash("You have been logged out.", "success")
-    return redirect(url_for("web.login"))
-
-
-# --- Main routes (all require login) ---
-
-@bp.route("/")
-@login_required
-def landing():
-    """The front door: the instrument flowchart, the signal path with every
-    service on it, and the hardware tables below.
-    """
-    # ?wall=1: a wall display -- no chrome, the diagram alone (base.html / css).
-    monitor = current_app.config["instrument_monitor"]
-    monitor.poll_if_stale(PAGE_POLL_S)
-    return render_template("instrument.html", wall=request.args.get("wall") == "1",
-                           **_instrument_context())
-
-
-def _state_root() -> Path:
-    """Where the jobs keep their files: ``state_dir`` (default
-    ``/var/lib/choco``), the root systemd's ``StateDirectory=choco/<job>``
-    lays out.  Everything choco reads back from a job sits under it."""
-    return Path(current_app.config.get("state_dir") or STATE_ROOT)
-
-
-def _send_png(path: Path | None):
-    """A job's PNG as it stands, revalidated on every request."""
-    if path is None or not path.is_file():
-        abort(404)
-    return send_file(path, mimetype="image/png", conditional=True, max_age=0)
-
-
-def _component(key: str):
-    """The app's *key* -- a monitor, an archive, the scan, the store --
-    when it is there and configured, else None: one test per route, not
-    two."""
-    obj = current_app.config.get(key)
-    return obj if obj is not None and obj.configured else None
-
-
-@bp.route("/service/mapmaker/<name>.png")
-@login_required
-def mapmaker_png(name):
-    """One of the mapmaker job's PNGs (sky, daily, clean and their -strip
-    forms), read from its state directory; 404 until rendered.
-    The name is looked up in an allowlist, never joined into a path."""
-    fname = MAPMAKER_IMAGES.get(name)
-    if fname is None:
-        abort(404)
-    return _send_png(_state_root() / "mapmaker" / fname)
-
-
-@bp.route("/nodes")
-@login_required
-def dashboard():
-    return render_template("dashboard.html", **_dashboard_context(), **_updatable_context())
-
-
-@bp.route("/nodes/edit/<path:node_key>", methods=["GET", "POST"])
-@login_required
-def node_edit(node_key):
-    """A node's page: desired state and maintenance, live status, which
-    library file it renders (the selector; a nodes.yaml edit), re-push
-    and one-off controls, and its updatable config values.  The config
-    text itself is edited in the library (/configs/edit/<path>)."""
-    registry = _registry()
-    node = registry.get_node(node_key)
-    if node is None:
-        flash(f"Node {node_key} not found", "error")
-        return redirect(url_for("web.dashboard"))
-
-    if request.method == "POST":
-        _check_csrf()
-        orchestrator = _orchestrator()
-        action = request.form.get("action", "push_config")
-
-        if action == "push_config":
-            orchestrator.submit_node(node_key, ChangeItem(ChangeType.RESYNC))
-            flash(f"Config re-push queued for {node_key}", "success")
-
-        elif action == "oneshot":
-            # A library file's text, started but never recorded as this
-            # node's config (see _run_oneshot).  The helper's JSON body
-            # is folded into a flash message since this caller is a
-            # form post.  The path is validated before it is read.
-            rel = request.form.get("config", "")
-            try:
-                path = library.file_path(registry, rel)
-            except ValueError as e:
-                flash(f"One-off not started: {e}", "error")
-                return redirect(url_for("web.node_edit", node_key=node_key))
-            if not path.is_file():
-                flash(f"One-off not started: no such config file {rel}", "error")
-                return redirect(url_for("web.node_edit", node_key=node_key))
-            body, status = _run_oneshot([node], path.read_text(), _audit_user())
-            if status == 400:
-                flash(body["error"], "error")
-            elif node_key in body["started"]:
-                flash(f"One-off {rel} started on {node_key} "
-                      f"(sha256 {body['sha256']}); nothing saved.",
-                      "success")
-            else:
-                flash(f"One-off not started on {node_key}: "
-                      f"{body['skipped'][node_key]}", "error")
-
-        elif action == "set_config":
-            # Which library file this node renders: a nodes.yaml edit,
-            # so a registry rebuild (see library.set_node_configs).
-            body, status = library.set_node_configs(
-                _registry(), _orchestrator(), [node], request.form.get("config") or None,
-                _audit_user())
-            if status == 200:
-                fresh = registry.get_node(node_key)
-                flash(f"{node_key} now renders {fresh.config_filename}; "
-                      "the registry was rebuilt, so every node is in "
-                      "maintenance mode.", "success")
-            else:
-                flash(body["error"], "error")
-
-        elif action == "update_config":  # updatable_config change
-            endpoint = request.form.get("endpoint", "")
-            raw_json = request.form.get("updatable_content", "")
-            try:
-                values = json.loads(raw_json)
-            except json.JSONDecodeError as e:
-                flash(f"Invalid JSON: {e}", "error")
-                return redirect(url_for("web.node_edit", node_key=node_key))
-            orchestrator.submit_node(node_key, ChangeItem(
-                ChangeType.UPDATABLE_CONFIG, endpoint=endpoint, values=values))
-            flash(f"Update queued for /{endpoint}", "success")
-
-        return redirect(url_for("web.node_edit", node_key=node_key))
-
-    # Extract updatable config blocks from the desired config (rendered
-    # base + stored overrides). Using desired_config instead of the live
-    # kotekan config means the UI still shows fields when a node is down
-    # or when a newly added updatable block hasn't been pushed yet.
-    # Pre-serialize to compact JSON strings so Jinja2 auto-escaping
-    # safely handles quotes inside HTML attributes.  A block too long for
-    # a text field (the gains) shows as its summary, without the form.
-    desired = node.desired_config
-    updatable_blocks = find_updatable_blocks(desired) if desired else {}
-    updatable_json, updatable_long = {}, {}
-    for endpoint, values in updatable_blocks.items():
-        text = json.dumps(values, separators=(",", ": "))
-        if len(text) <= FULL_MAX:
-            updatable_json[endpoint] = text
-        else:
-            updatable_long[endpoint] = summarize_block(values)
-
-    # Other nodes rendering the same file: a save here is a save for
-    # them too, which the page says beside the file name.
-    direct, _ = registry.users_of(node.config_filename)
-    shared_with = [n.key for n in direct if n is not node]
-
-    return render_template(
-        "edit.html",
-        node=node,
-        node_key=node_key,
-        updatable_json=updatable_json,
-        updatable_long=updatable_long,
-        shared_with=shared_with,
-        config_files=registry.config_files(),
-        nlines=_journal_lines_arg(),
-        states=node_states(node),
-    )
-
-
-@bp.route("/pipeline/<path:node_key>")
-@login_required
-def node_pipeline_page(node_key):
-    """Full-page interactive pipeline view.
-
-    The graph pane fills the viewport (drag to pan, scroll to zoom,
-    Fit/1:1 buttons) and buffer nodes with ``peek_hold`` are clickable —
-    a click opens the live plot in a popup overlay pinned to the
-    bottom-right corner, so the graph keeps the whole viewport.  The SVG
-    is inlined after ``sanitize_pipeline_svg`` whitelist reconstruction.
-
-    ``?layout=`` preselects an edge-routing preset (allowlisted against
-    PIPELINE_LAYOUTS) so a layout choice survives a refresh and can be
-    bookmarked; pipeline.js keeps the URL in step with the selector.
-    """
-    registry = _registry()
-    node = registry.get_node(node_key)
-    if node is None:
-        flash(f"Node {node_key} not found", "error")
-        return redirect(url_for("web.dashboard"))
-    layout = request.args.get("layout", "")
-    if layout not in PIPELINE_LAYOUTS:
-        layout = "curves"
-    return render_template(
-        "pipeline.html", node=node, node_key=node_key,
-        layout=layout, layouts=list(PIPELINE_LAYOUTS),
-    )
-
-
-@bp.route("/plot/<path:node_key>")
-@login_required
-def node_plot_page(node_key):
-    """Full-viewport live plot of one buffer.
-
-    The same panel the pipeline page opens in its corner overlay, given
-    the whole window: ``bufferplot.js`` renders into ``#buffer-plot``
-    either way, and the ``data-buffer`` attribute here is what tells it
-    to open full screen instead of waiting for a click.
-
-    The view — dimension dispositions, series selection, mode, zoom —
-    rides in the URL *fragment*, which is why nothing here parses it:
-    it never reaches the server, and the page is bookmarkable and
-    shareable without a round trip.  The buffer name is validated
-    against the same allowlist the data API uses before it is handed to
-    a template that puts it in an attribute.
-    """
-    registry = _registry()
-    node = registry.get_node(node_key)
-    if node is None:
-        flash(f"Node {node_key} not found", "error")
-        return redirect(url_for("web.dashboard"))
-    buffer_name = request.args.get("buffer", "")
-    if not _BUFFER_NAME_RE.fullmatch(buffer_name):
-        flash("Invalid buffer name", "error")
-        return redirect(url_for("web.node_pipeline_page", node_key=node_key))
-    return render_template(
-        "plot.html", node_key=node_key, title=buffer_name,
-        subtitle=node.key,
-        source_url=request.script_root + "/api/node-buffer-data/" + node_key
-                   + "?buffer=" + quote(buffer_name, safe=""),
-        source_id=node_key + "|" + buffer_name,
-        back_url=url_for("web.node_pipeline_page", node_key=node_key),
-        back_label="pipeline",
-    )
-
-
-@bp.route("/partials/node-pipeline-svg/<path:node_key>")
-@login_required
-def partial_node_pipeline_svg(node_key):
-    """Sanitized inline SVG for the full-page pipeline view.
-
-    ``?layout=`` selects an edge-routing preset; the value is an
-    allowlist key into PIPELINE_LAYOUTS, never a raw dot argument.
-    """
-    registry = _registry()
-    node = registry.get_node(node_key)
-    if node is None:
-        abort(404)
-    layout = request.args.get("layout", "curves")
-    layout_args = PIPELINE_LAYOUTS.get(layout, PIPELINE_LAYOUTS["curves"])
-    dot = node.get_pipeline_dot()
-    svg_markup = None
-    # Which buffers are clickable needs a second kotekan read, and it can
-    # fail on its own: distinguish "asked, got nothing" (buffers_ok, an
-    # idle kotekan or a pipeline with no peek_hold) from "couldn't ask"
-    # so the template doesn't leave the page promising amber buffers
-    # that were never marked.
-    buffers_ok = True
-    clickable = set()
-    if dot is not None:
-        svg = render_dot_svg(dot, layout_args=layout_args)
-        if svg is not None:
-            buffers = node.get_buffers()
-            buffers_ok = buffers is not None
-            clickable = {name for name, info in (buffers or {}).items()
-                         if isinstance(info, dict) and info.get("peek_hold")}
-            svg_markup = sanitize_pipeline_svg(svg, clickable, node_key)
-    return render_template(
-        "_node_pipeline_svg.html",
-        node_key=node_key, dot=dot, svg_markup=svg_markup,
-        buffers_ok=buffers_ok, clickable_count=len(clickable),
-    )
-
-
-# --- Nodes-registry editor (nodes.yaml) ---
-
-@bp.route("/nodes/edit", methods=["GET"])
-@login_required
-def nodes_edit():
-    """Render the nodes.yaml editor with drag-and-drop groups."""
-    registry = _registry()
-    groups: dict[str, list] = {}
-    for node in registry.nodes.values():
-        groups.setdefault(node.group, []).append(node)
-    return render_template("nodes.html", groups=groups,
-                           config_files=registry.config_files())
-
-
-@bp.route("/nodes/edit", methods=["POST"])
-@login_required
-def nodes_save():
-    """Validate the posted JSON structure, save nodes.yaml, and reload."""
-    _check_csrf_header()
-
-    try:
-        new_data = validate_nodes_payload(request.get_json(silent=True) or {},
-                                          _registry().configs_dir)
-    except ValueError as e:
-        return {"error": str(e)}, 400
-    try:
-        _orchestrator().apply_nodes_update(new_data)
-    except Exception as e:
-        logger.exception("Failed to apply nodes update")
-        return {"error": str(e)}, 500
-
-    flash("Node registry saved; all nodes placed in maintenance mode.",
-          "success")
-    return {"status": "ok"}
-
-
-@bp.route("/configs")
-@login_required
-def configs_page():
-    """The config library: every config file under configs_dir, with
-    the nodes that render or include each."""
-    registry = _registry()
-    files = [library.entry(registry, rel) for rel in registry.config_files()]
-    return render_template("configs.html", files=files,
-                           upstream=current_app.config.get("upstream"))
-
-
-def _library_pull(dry_run: bool) -> tuple[dict, int]:
-    """``library.pull`` with the app's upstream, by the request's user."""
-    return library.pull(_registry(), _orchestrator(), current_app.config.get("upstream"),
-                        dry_run, _audit_user())
-
-
-@bp.route("/configs/pull", methods=["POST"])
-@login_required
-def configs_pull():
-    """The library page's "Pull <dir> from GitHub" button: mirror the
-    upstream config directory and say what changed (``library.pull``)."""
-    _check_csrf()
-    result, status = _library_pull(dry_run=False)
-    if status != 200:
-        flash(f"Not pulled: {result['error']}", "error")
-    else:
-        flash(result["summary"], "success")
-    return redirect(url_for("web.configs_page"))
-
-
-@bp.route("/configs/new", methods=["POST"])
-@login_required
-def config_new():
-    """Create an empty library file and open it in the editor."""
-    _check_csrf()
-    registry = _registry()
-    name = request.form.get("name", "").strip()
-    try:
-        path = library.file_path(registry, name)
-    except ValueError as e:
-        flash(f"Not created: {e}", "error")
-        return redirect(url_for("web.configs_page"))
-    if path.exists():
-        flash(f"{name} already exists", "error")
-    else:
-        library.write_file(registry, _orchestrator(), name, "", _audit_user())
-        flash(f"Created {name}", "success")
-    return redirect(url_for("web.config_edit", name=name))
-
-
-@bp.route("/configs/edit/<path:name>", methods=["GET", "POST"])
-@login_required
-def config_edit(name):
-    """Edit one library file.
-
-    A save is rendered through every node that uses the file before it
-    is written; a change that would break any of them is refused with
-    that node's error.  The path comes from the URL, so it is validated
-    (``resolve_config_path``) before anything is opened: 404 otherwise.
-    """
-    registry = _registry()
-    try:
-        path = library.file_path(registry, name)
-    except ValueError:
-        abort(404)
-    if not path.is_file():
-        abort(404)
-    entry = library.entry(registry, name)
-    if request.method == "POST":
-        _check_csrf()
-        # Browsers submit textarea text with CRLF line endings.
-        content = request.form.get("content", "").replace("\r\n", "\n")
-        affected, error = library.check_save(registry, name, content)
-        if error:
-            flash(f"Not saved: {error}", "error")
-            return render_template("config_edit.html", entry=entry,
-                                   content=content)
-        library.write_file(registry, _orchestrator(), name, content, _audit_user())
-        flash(f"Saved {name}"
-              + (f"; re-rendered {', '.join(affected)}" if affected else ""),
-              "success")
-        return redirect(url_for("web.config_edit", name=name))
-    return render_template("config_edit.html", entry=entry,
-                           content=path.read_text())
-
-
-# --- htmx partial endpoints for live updates ---
-
-def _node_control(node_key: str, partial: str, apply):
-    """One node's control: *apply(node)* changes it and returns the flash
-    (text, category).  htmx gets *partial* back in place; a plain form
-    post the flash and a redirect to where it came from."""
-    _check_csrf()
-    node = _registry().get_node(node_key)
-    if node is None:
-        abort(404)
-    text, category = apply(node)
-    if request.headers.get("HX-Request"):
-        return render_template(partial, node=node, key=node_key)
-    flash(text, category)
-    return redirect(request.referrer or url_for("web.dashboard"))
-
-
-def _bulk(words: dict, word: str, group: str | None, apply):
-    """A bulk control: *apply(nodes, value)* with *word*'s value from
-    *words* on every node, or on *group*'s; the dashboard table back."""
-    _check_csrf()
-    if word not in words:
-        abort(400)
-    registry = _registry()
-    nodes = registry.in_group(group) if group is not None else list(registry.nodes.values())
-    if group is not None and not nodes:
-        abort(404)
-    apply(nodes, words[word])
-    return _control_reply("_dashboard_table.html", _dashboard_context())
-
-
-def _enter_mode(nodes, mode: Mode):
-    """The mode step for a scope: normal lifts maintenance (each node in
-    it to its resting mode, the others untouched); any other mode is
-    entered outright.  Returns what the orchestrator does."""
-    orchestrator = _orchestrator()
-    return orchestrator.lift(nodes) if mode is Mode.NORMAL else orchestrator.set_mode(nodes, mode)
-
-
-@bp.route("/nodes/set-started/<action>/<path:node_key>", methods=["POST"])
-@login_required
-def set_node_started(action, node_key):
-    """Set one node's desired run state, ``start`` or ``idle``.  htmx
-    gets the control back in place."""
-    if action not in _STARTED_ACTIONS:
-        abort(400)
-
-    def want(node):
-        _orchestrator().set_started([node], _STARTED_ACTIONS[action])
-        return f"{node_key} {'started' if node.started else 'idle'}", "success"
-    return _node_control(node_key, "_start_control.html", want)
-
-
-@bp.route("/nodes/set-started-all/<action>", methods=["POST"])
-@bp.route("/nodes/set-started-group/<group>/<action>", methods=["POST"])
-@login_required
-def set_started(action, group=None):
-    """Set every node, or every node in *group*, to started or idle."""
-    return _bulk(_STARTED_ACTIONS, action, group,
-                 lambda nodes, on: _orchestrator().set_started(nodes, on))
-
-
-@bp.route("/nodes/set-mode/<mode>/<path:node_key>", methods=["POST"])
-@login_required
-def set_node_mode(mode, node_key):
-    """Put one node in *mode*.  htmx gets the control back in place,
-    refused or not: the control offers only the steps the node may take
-    (``Node.open_modes``), so a refused step came from a stale page and
-    the control as it now stands is the answer.  A plain form post gets
-    a flash (the refusal's reason, ``Node.refusal``) and a redirect."""
-    if mode not in _MODES:
-        abort(400)
-
-    def enter(node):
-        if _orchestrator().set_mode([node], _MODES[mode]):
-            return f"{node_key}: {node.refusal(_MODES[mode])}", "error"
-        return f"{node_key} {mode}", "success"
-    return _node_control(node_key, "_mode_control.html", enter)
-
-
-@bp.route("/nodes/set-mode-all/<mode>", methods=["POST"])
-@bp.route("/nodes/set-mode-group/<group>/<mode>", methods=["POST"])
-@login_required
-def set_bulk_mode(mode, group=None):
-    """The group mode control: put every node, or every node in
-    *group*, in maintenance or development, or (``normal``) lift
-    maintenance (``_enter_mode``)."""
-    return _bulk(_MODES, mode, group, _enter_mode)
-
-
-@bp.route("/nodes/updatable/<path:endpoint>", methods=["POST"])
-@login_required
-def set_updatable(endpoint):
-    """Bulk-edit one updatable endpoint from the X-engine panel: queue a
-    value on every node that has it, as that node's override (one
-    ``UPDATABLE_CONFIG`` item per node; the sync loop pushes it).  A node
-    has the endpoint when its file renders it or, in development, when
-    its running config does (``updatable.endpoint_block``); a node whose
-    block cannot take the value's fields (``fits_block``) is skipped and
-    named.  The form carries ``action``: ``on`` / ``off`` for a switch
-    (``valid_at_time_ns: 0`` rides along where the block has it), or
-    ``library``, which drops the stored override on every node that has
-    one (the node keeps its value until it restarts or another is set);
-    else ``values``, a JSON object.  htmx gets the panel back with the
-    outcome as an out-of-band flash; a form post a flash."""
-    _check_csrf()
-
-    def reply(category, text):
-        return _control_reply("_updatable_table.html", _updatable_context(), (category, text))
-
-    action = request.form.get("action", "")
-    values = None
-    if action in _SWITCH_ACTIONS or action == "library":
-        pass
-    elif "values" in request.form:
-        try:
-            values = json.loads(request.form["values"])
-        except json.JSONDecodeError as e:
-            return reply("error", f"/{endpoint}: invalid JSON ({e})")
-        if not isinstance(values, dict):
-            return reply("error", f"/{endpoint}: the value must be a JSON object")
-    else:
-        abort(400)
-    orchestrator = _orchestrator()
-    nodes = list(_registry().nodes.values())
-    queued, skipped = [], []
-    if action == "library":
-        for node in nodes:
-            if endpoint in (node.updatable_config or {}):
-                orchestrator.submit_node(node.key, ChangeItem(
-                    ChangeType.UPDATABLE_CONFIG, endpoint=endpoint))
-                queued.append(node.key)
-    else:
-        for node in nodes:
-            block = endpoint_block(node, endpoint)
-            if block is None:
-                continue
-            value = (switch_values(block, _SWITCH_ACTIONS[action])
-                     if action in _SWITCH_ACTIONS else dict(values))
-            if not fits_block(value, block):
-                skipped.append(node.key)
-                continue
-            orchestrator.submit_node(node.key, ChangeItem(
-                ChangeType.UPDATABLE_CONFIG, endpoint=endpoint, values=value))
-            queued.append(node.key)
-    what = ("override dropped" if action == "library"
-            else action if action in _SWITCH_ACTIONS else "value")
-    logger.warning(f"updatable /{endpoint} {what} by {_audit_user()}: "
-                   f"queued {queued}; skipped {skipped}")
-    text = f"/{endpoint}: {what} queued on " + (", ".join(queued) if queued else "no node")
-    if skipped:
-        text += f"; skipped {', '.join(skipped)} (the block it runs cannot take the value)"
-    return reply("success" if queued else "error", text)
-
-
-@bp.route("/nodes/partials/node-status/<path:node_key>")
-@login_required
-def partial_node_status(node_key):
-    """The edit page's status rows, rendered from the worker's last probe.
-
-    Deliberately no probe of its own: the node's worker is the only
-    writer of ``node.status``, and its cadence (``poll_interval`` while
-    reachable) already bounds how fresh this can be.
-    """
-    registry = _registry()
-    node = registry.get_node(node_key)
-    if node is None:
-        abort(404)
-    return render_template("_node_status.html", node=node, states=node_states(node))
-
-
-#: How a kotekan log level is painted on the node page: errors and
-#: worse red, warnings amber, the rest plain.
-_LOG_LEVEL_TONES = {"EMERGENCY": "bad", "ALERT": "bad", "CRITICAL": "bad",
-                    "ERROR": "bad", "WARNING": "warn"}
-
-
-def _log_line(entry) -> dict:
-    """One entry of kotekan's ``/logs`` reply as the node page shows it:
-    the time to the millisecond in UTC, the level and its tone, the
-    text.  A field of the wrong type shows blank, never raises."""
-    if not isinstance(entry, dict):
-        entry = {}
-    ts, level, msg = entry.get("time"), entry.get("level"), entry.get("msg")
-    stamp = ""
-    if isinstance(ts, (int, float)) and not isinstance(ts, bool):
-        try:
-            stamp = (time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ts))
-                     + f".{int(ts * 1000) % 1000:03d}")
-        except (ValueError, OverflowError, OSError):
-            pass
-    level = level if isinstance(level, str) else ""
-    return {"time": stamp, "level": level,
-            "msg": msg if isinstance(msg, str) else "",
-            "tone": _LOG_LEVEL_TONES.get(level)}
-
-
-@bp.route("/nodes/partials/node-logs/<path:node_key>")
-@login_required
-def partial_node_logs(node_key):
-    """The newest lines of kotekan's log buffer on one node.
-
-    A read of the node (``GET /logs``) per request, like the pipeline
-    partial, so it works in every mode; nothing the worker owns is
-    written.  kotekan sends its whole buffer (1000 lines at most) and
-    ``?lines=`` trims what is shown.
-    """
-    registry = _registry()
-    node = registry.get_node(node_key)
-    if node is None:
-        abort(404)
-    nlines = _journal_lines_arg()
-    reply = node.get_logs()
-    lines = error = total = None
-    if isinstance(reply, dict):
-        error = reply["error"]
-    elif reply is not None:
-        total = len(reply)
-        lines = [_log_line(entry) for entry in reply[-nlines:]]
-    return render_template(
-        "_node_logs.html", node=node, node_key=node_key, lines=lines,
-        error=error, total=total, nlines=nlines,
-    )
-
-
-# Kotekan buffer names are config keys; anything else is rejected before
-# the name is placed in a kotekan URL path.
-_BUFFER_NAME_RE = re.compile(r"[A-Za-z0-9_.\-]+")
-
-
-# Bounds for the buffer-data proxy: the default keeps a 5 s poll cheap;
-# the cap keeps one request from streaming a whole 400 MB voltage frame
-# through choco.  These are byte counts of frame *prefix* — every pathfinder
-# buffer is C-order with time leading, so a prefix is complete early
-# timesamples with all inner structure intact.
-_BUFFER_DATA_DEFAULT_LEN = 4 * 1024 * 1024
-_BUFFER_DATA_MAX_LEN = 32 * 1024 * 1024
-
-
-@bp.route("/api/node-buffer-data/<path:node_key>")
-@localhost_or_login_required
-def api_node_buffer_data(node_key):
-    """Frame-data proxy for the live buffer plots (``bufferplot.js``).
-
-    ``?len=0`` returns kotekan's JSON reply as-is (frame descriptor,
-    metadata, frame id) — the plotter fetches it once to learn the
-    value type and extents.  ``?len>0`` (clamped, default 4 MiB)
-    returns the newest frame's leading bytes as raw
-    ``application/octet-stream`` — kotekan base64-encodes frame data
-    inside its JSON reply, so choco decodes here rather than making
-    the browser do it — with the frame id in ``X-Frame-Id`` so the
-    poller can spot a stalled pipeline serving the same held frame.
-
-    Errors are JSON: 400 bad buffer name / ``len``, 404 unknown node
-    or no full frame in the buffer, 502 kotekan unreachable or reply
-    malformed.
-    """
-    registry = _registry()
-    node = registry.get_node(node_key)
-    if node is None:
-        return {"error": f"Node '{node_key}' not found"}, 404
-    buffer_name = request.args.get("buffer", "")
-    if not _BUFFER_NAME_RE.fullmatch(buffer_name):
-        return {"error": "bad buffer name"}, 400
-    length, error = _len_arg()
-    if error:
-        return error
-
-    frame = node.get_buffer_frame(buffer_name, length=length)
-    if frame is None:
-        return {"error": "kotekan unreachable"}, 502
-    if frame.get("error"):
-        return {"error": frame["error"]}, 404
-    if length == 0:
-        dishlabels.fill_implicit_input_list(node.desired_config, frame)
-        beam.fill_search_image_hints(node.desired_config, frame, buffer_name)
-        return frame
-
-    encoded = frame.get("data")
-    if not isinstance(encoded, str) or frame.get("encoding") != "base64":
-        return {"error": "unexpected kotekan reply: no base64 frame data"}, 502
-    try:
-        raw = base64.b64decode(encoded)
-    except ValueError:
-        return {"error": "unexpected kotekan reply: bad base64 frame data"}, 502
-    resp = Response(raw, mimetype="application/octet-stream")
-    # int-check before echoing kotekan-supplied values into headers —
-    # Werkzeug rejects control characters with a 500, so don't let a
-    # malformed reply get that far.
-    frame_id = frame.get("frame_id")
-    frame_size = frame.get("frame_size")
-    resp.headers["X-Frame-Id"] = str(frame_id) if isinstance(frame_id, int) else ""
-    resp.headers["X-Frame-Size"] = str(frame_size) if isinstance(frame_size, int) else ""
-    resp.headers["Cache-Control"] = "no-store"
-    return resp
-
-
-_GAIN_DATASET_RE = re.compile(r"[A-Za-z0-9_./\-]+")
-# The archive changes when someone recalibrates, not every few seconds,
-# and gain_coeff is 8.4 MB — so the panel polls slowly and asks for the
-# whole dataset (a byte prefix would cut the frequency axis in half).
-GAIN_POLL_MS = 30000
-GAIN_CHECK_S = 30       # an open card asks whether it is still current
-GAIN_FETCH_BYTES = 16 * 1024 * 1024
-
-
-@bp.route("/api/fpga/gain-data")
-@login_required
-def api_fpga_gain_data():
-    """The F-engine's digital gains, in the buffer-plot protocol.
-
-    Deliberately the *same* wire format as ``/api/node-buffer-data``:
-    ``?len=0`` returns a descriptor (``value_type`` / ``extents`` /
-    ``dimnames``) plus metadata, ``?len>0`` returns leading bytes as
-    ``application/octet-stream``.  An HDF5 dataset is already a C-order
-    array with named axes, so speaking this protocol means the whole
-    plotting stack — dimension table, folds, series, zoom, full-screen
-    page — works on gains with no client-side special case.
-
-    ``X-Frame-Id`` carries the archive's ``update_id``, so the plotter's
-    staleness note reads as "the gains have not changed" rather than
-    pretending to a liveness the file does not have.
-    """
-    archive = _component("gain_archive")
-    if archive is None:
-        return {"error": "fpga_master is not configured"}, 404
-    dataset = request.args.get("dataset", "")
-    if not _GAIN_DATASET_RE.fullmatch(dataset):
-        return {"error": "bad dataset name"}, 400
-    length, error = _len_arg()
-    if error:
-        return error
-
-    info = archive.to_dict()
-    update_id = _first_scalar(info["scalars"].get("update_id"))
-    return _archive_data_response(archive, dataset, length, update_id)
-
-
-def _len_arg():
-    """The ``len`` query parameter of a data request, clamped to the cap,
-    with the error reply when it is not a non-negative integer."""
-    try:
-        length = int(request.args.get("len", _BUFFER_DATA_DEFAULT_LEN))
-    except ValueError:
-        length = -1
-    if length < 0:
-        return None, ({"error": "'len' must be a non-negative integer"}, 400)
-    return min(length, _BUFFER_DATA_MAX_LEN), None
-
-
-def _archive_data_response(archive, dataset: str, length: int, frame_id):
-    """One HDF5 dataset in the buffer-plot wire format (see
-    api_fpga_gain_data); *frame_id* is what the plotter's staleness note
-    compares, the archive's update id or its file identity."""
-    desc = archive.describe(dataset)
-    if desc is None:
-        return {"error": archive.error or f"no dataset '{dataset}'"}, 404
-    info = archive.to_dict()
-    if length == 0:
-        return {
-            "frame_desc": {
-                "value_type": desc["value_type"],
-                "extents": desc["extents"],
-                "dimnames": desc["dimnames"],
-            },
-            "frame_id": frame_id,
-            "frame_size": desc["bytes"],
-            "metadata": {
-                "dataset": dataset,
-                "attrs": info["attrs"],
-                "scalars": info["scalars"],
-                "index_map": info["index_map"],
-                "fetched_at": info["fetched_at"],
-            },
-        }
-
-    raw = archive.dataset(dataset)
-    if raw is None:
-        return {"error": archive.error or "archive unreadable"}, 502
-    resp = Response(raw[:length], mimetype="application/octet-stream")
-    resp.headers["X-Frame-Id"] = str(frame_id or "")
-    resp.headers["X-Frame-Size"] = str(len(raw))
-    resp.headers["Cache-Control"] = "no-store"
-    return resp
-
-
-# --- the calibration job's newest gains, the same way ------------------------
-
-def _calibration_gain_context() -> dict:
-    """What the CALIBRATION page's solution card shows: the newest archive's
-    datasets and headline attributes, or why there is nothing to show."""
-    archive = _component("calibration_archive")
-    if archive is None:
-        return {"available": False, "error": "no archive reader", "datasets": []}
-    if not archive.refresh():
-        return {"available": False, "error": archive.error, "datasets": []}
-    info = archive.to_dict()
-    attrs = info.get("attrs") or {}
-    transit = _first_scalar(attrs.get("transit_time"))
-    return {
-        "available": True, "error": None,
-        "datasets": info["datasets"],
-        "filename": archive.path.name if archive.path else None,
-        "source": _first_scalar(attrs.get("source")),
-        "transit_fmt": fmt_utc(transit) if isinstance(transit, (int, float)) else None,
-        "good_frac": float_or_none(_first_scalar(attrs.get("good_frac"))),
-    }
-
-
-@bp.route("/partials/calibration-gains")
-@login_required
-def partial_calibration_gains():
-    """The solution card, loaded after the page paints: reading the
-    archive is a subprocess and must not delay the facts above it."""
-    return render_template("_calibration_gains.html", gains=_calibration_gain_context(),
-                           poll_ms=GAIN_POLL_MS, fetch_bytes=GAIN_FETCH_BYTES)
-
-
-@bp.route("/api/calibration/gain-data")
-@localhost_or_login_required
-def api_calibration_gain_data():
-    """The newest night's gains, dataset by dataset, in the buffer-plot protocol
-    (see api_fpga_gain_data).  The frame id is the file and its mtime, so
-    the plotter's staleness note means "no new solution"."""
-    archive = _component("calibration_archive")
-    if archive is None:
-        return {"error": "no archive reader"}, 404
-    dataset = request.args.get("dataset", "")
-    if not _GAIN_DATASET_RE.fullmatch(dataset):
-        return {"error": "bad dataset name"}, 400
-    length, error = _len_arg()
-    if error:
-        return error
-    if not archive.refresh():
-        return {"error": archive.error or "no gain solution archived yet"}, 404
-    frame_id = f"{archive.path.name}@{archive.mtime:.0f}" if archive.path else None
-    return _archive_data_response(archive, dataset, length, frame_id)
-
-
-@bp.route("/service/calibration/gain.h5")
-@login_required
-def calibration_gain_file():
-    """The newest archived solution itself."""
-    archive = _component("calibration_archive")
-    raw = archive.file_bytes() if archive is not None else None
-    if raw is None:
-        flash(f"Gain solution unavailable: {archive.error if archive else 'no archive reader'}",
-              "error")
-        return redirect(url_for("web.service_page", name="calibration"))
-    resp = Response(raw, mimetype="application/x-hdf5")
-    resp.headers["Content-Disposition"] = \
-        f'attachment; filename="{archive.path.name}"'
-    resp.headers["Cache-Control"] = "no-store"
-    return resp
-
-
-@bp.route("/service/calibration/plot")
-@login_required
-def calibration_gain_plot_page():
-    """Full-viewport plot of one dataset of the newest solution."""
-    dataset = request.args.get("dataset", "")
-    if not _GAIN_DATASET_RE.fullmatch(dataset):
-        flash("Invalid dataset name", "error")
-        return redirect(url_for("web.service_page", name="calibration"))
-    return render_template("plot.html", title=dataset, subtitle="calibration solution",
-                           source_url=request.script_root + "/api/calibration/gain-data?dataset="
-                                      + quote(dataset, safe=""),
-                           source_id="calibration-gain|" + dataset,
-                           back_url=url_for("web.service_page", name="calibration"),
-                           back_label="calibration",
-                           node_key=None, poll_ms=GAIN_POLL_MS,
-                           fetch_bytes=GAIN_FETCH_BYTES)
-
-
-@bp.route("/partials/fpga-gains")
-@login_required
-def partial_fpga_gains():
-    """The gain card, loaded after the page paints.
-
-    Rendering it pulls the archive from fpga_master — 8.4 MB and a
-    subprocess on a cold cache.  That must not be in the way of a page
-    whose first job is showing whether the F-engine is up, so the card
-    arrives on its own (``hx-trigger="load"``) and a failure degrades to
-    a note inside it.
-
-    An open card then asks every ``GAIN_CHECK_S`` with the ``have`` it was
-    rendered with, and gets a 204 (htmx leaves the card and its plot
-    alone) unless there is something else to show.  The file is read
-    again only while fpga_master is not well, after a failed read, or
-    after a start, which is when gains are loaded.
-    """
-    have = request.args.get("have")
-    archive = _component("gain_archive")
-    monitor = current_app.config.get("fpga_monitor")
-    if (have is not None and archive is not None and archive.error is None
-            and monitor is not None and monitor.health == "ok"
-            and have == _gain_card_id(archive)):
-        return "", 204
-    gains = _gain_context()
-    card_id = _gain_card_id(archive) if archive is not None else ""
-    if have is not None and have == card_id:
-        return "", 204
-    return render_template("_fpga_gains.html", gains=gains, transits=_transit_context(with_timeline=False),
-                           poll_ms=GAIN_POLL_MS, fetch_bytes=GAIN_FETCH_BYTES,
-                           card_id=card_id, check_s=GAIN_CHECK_S)
-
-
-def _gain_card_id(archive) -> str:
-    """What a gain card shows: the gains, whether they are current, and the
-    fpga_master start they were read under."""
-    monitor = current_app.config.get("fpga_monitor")
-    update_id = _first_scalar(archive.to_dict()["scalars"].get("update_id"))
-    return (f"{update_id}|{'old' if archive.error else 'current'}"
-            f"|{monitor.frame0_ns if monitor is not None else None}")
-
-
-@bp.route("/service/fpga/gain.h5")
-@login_required
-def fpga_gain_file():
-    """The gain archive itself, proxied so the browser needs no route to fpga_master."""
-    archive = _component("gain_archive")
-    if archive is None:
-        abort(404)
-    raw = archive.file_bytes()
-    if raw is None:
-        flash(f"Gain file unavailable: {archive.error or 'unknown error'}",
-              "error")
-        return redirect(url_for("web.fpga_page"))
-    resp = Response(raw, mimetype="application/x-hdf5")
-    resp.headers["Content-Disposition"] = \
-        'attachment; filename="current_gain.h5"'
-    resp.headers["Cache-Control"] = "no-store"
-    return resp
-
-
-@bp.route("/service/fpga/plot")
-@login_required
-def fpga_gain_plot_page():
-    """Full-viewport plot of one gain dataset.
-
-    The same ``plot.html`` the node buffers use — only the source
-    attributes on the container differ, which is the whole point of the
-    plot panel taking a source rather than a node and a buffer.
-    """
-    archive = _component("gain_archive")
-    if archive is None:
-        abort(404)
-    dataset = request.args.get("dataset", "")
-    if not _GAIN_DATASET_RE.fullmatch(dataset):
-        flash("Invalid dataset name", "error")
-        return redirect(url_for("web.fpga_page"))
-    return render_template("plot.html", title=dataset, subtitle="F-engine gains",
-                           source_url=request.script_root + "/api/fpga/gain-data?dataset="
-                                      + quote(dataset, safe=""),
-                           source_id="fpga-gain|" + dataset,
-                           back_url=url_for("web.fpga_page"),
-                           back_label="fpga",
-                           poll_ms=GAIN_POLL_MS, fetch_bytes=GAIN_FETCH_BYTES)
-
-
-def _gain_context() -> dict:
-    """What the FPGA page shows about the gain archive.
-
-    Fetching is on demand and cached, so rendering the page is what
-    pulls the file the first time.  A failure degrades to a note: the
-    gains are an extra on this page, never the reason it loads.
-    """
-    archive = _component("gain_archive")
-    if archive is None:
-        return {"configured": False, "datasets": [], "attrs": {},
-                "index_map": {}, "error": None}
-    archive.refresh()          # to_dict reports the cache; this fills it
-    info = archive.to_dict()
-    update_time = _first_scalar(info["scalars"].get("index_map/update_time"))
-    info["update_id"] = _first_scalar(info["scalars"].get("update_id"))
-    info["update_fmt"] = (fmt_utc(update_time)
-                          if isinstance(update_time, (int, float)) else None)
-    info["fetched_fmt"] = fmt_utc(info["fetched_at"]) if info["fetched_at"] else None
-    return info
-
-
-def _first_scalar(value):
-    """h5py hands back one-element lists for scalar datasets."""
-    if isinstance(value, list):
-        return value[0] if value else None
-    return value
-
-
-@bp.route("/partials/dashboard-table")
-@login_required
-def partial_dashboard_table():
-    return render_template("_dashboard_table.html", **_dashboard_context())
-
-
-def _updatable_context() -> dict:
-    """The X-engine page's updatable panel: a row per endpoint
-    (``updatable.fleet_rows``) and the jobs that push some of them."""
-    owners = {endpoint: name for name, job in JOBS.items() for endpoint in job.get("pushes", ())}
-    return {"rows": fleet_rows(list(_registry().nodes.values()), owners), "jobs": JOBS}
-
-
-@bp.route("/partials/updatable")
-@login_required
-def partial_updatable():
-    return render_template("_updatable_table.html", **_updatable_context())
-
-
-bp.add_app_template_filter(human_bytes, "filesize")
-bp.add_app_template_filter(utc_minute, "utc_minute")
-
-
-@bp.route("/files")
-@login_required
-def files_page():
-    """What kotekan has written to the data roots.
-
-    The scan itself is a *lazily loaded partial*, for the same reason
-    the FPGA gain card is: walking an NFS mount takes a few hundred ms,
-    and the page has nothing to wait for it for.
-    """
-    scan = current_app.config.get("datafile_scan")
-    # The waterfall renderer lives on this page (see _service_registry),
-    # so the title carries the joint DATA tag and the page ends with the
-    # renderer's status, state file and journal.
-    # The acquisition notes job is folded in the same way, as a second
-    # section with its own status block.
-    registry = _service_registry()
-    return render_template(
-        "files.html",
-        configured=bool(scan is not None and scan.configured),
-        roots=[str(r) for r in (scan.roots if scan is not None else [])],
-        data=scan.to_dict() if scan is not None else None,
-        name="waterfall", nlines=_journal_lines_arg(),
-        notes=_service_page_context("acqnotes", registry["acqnotes"]),
-        **_service_page_context("waterfall", registry["waterfall"]),
-    )
-
-
-@bp.route("/partials/files")
-@login_required
-def partial_files():
-    """The scan table.  ``?refresh=1`` bypasses the cache."""
-    scan = _component("datafile_scan")
-    if scan is None:
-        result = {"configured": False, "roots": [], "baseband": None}
-    else:
-        result = scan.get(force=request.args.get("refresh") == "1")
-
-    store = _component("waterfall_store")
-    rendered = (rendered_index(store, force=request.args.get("refresh") == "1")
-                if store is not None else {})
-    # The root the archive mirrors, and the baseband dumps, are joined
-    # with the archive's latest listing (polled, never asked from here):
-    # a row per directory on either side.
-    monitor = _component("archive_monitor")
-    views = []
-    for i, root in enumerate(result.get("roots") or []):
-        archived = monitor is not None and monitor.covers(root["path"])
-        rows, summary = (join_root(root, monitor.dirs, ARCHIVE_ACQ_RE) if archived
-                         else (root.get("dirs") or [], None))
-        views.append({"idx": i, "root": root, "rows": rows, "archived": archived,
-                      "summary": summary})
-    baseband = result.get("baseband")
-    baseband_view = None
-    if baseband is not None:
-        rows, summary = (join_root(baseband, monitor.dirs, MERGED_NAME_RE) if monitor is not None
-                         else (baseband.get("dirs") or [], None))
-        baseband_view = {"root": baseband, "rows": rows, "archived": monitor is not None,
-                         "summary": summary}
-    # The triggered dumps are lines, not tables (/triggers has each event):
-    # the assembled files, which the archive gets, and the raw dumps.
-    dumps = result.get("baseband_dumps")
-    dumps_view = ({"root": dumps,
-                   **dumps_item(dumps, monitor.dirs if monitor is not None else None)}
-                  if dumps is not None else None)
-    raw_dumps = [(what, result[key]) for what, key in (("raw", "baseband_raw"),
-                                                       ("beam", "baseband_beams"))
-                 if result.get(key) is not None]
-    # The calibrated nights are one line, not a table: the gains of every
-    # night as one item.
-    calibration = result.get("calibration")
-    gains_view = None
-    if calibration is not None:
-        gains_view = {"root": calibration, "archived": monitor is not None,
-                      **gains_item(calibration, monitor.dirs if monitor is not None else None)}
-    return render_template("_files_table.html", scan=result, rendered=rendered, views=views,
-                           baseband=baseband_view, dumps=dumps_view, raw_dumps=raw_dumps,
-                           gains=gains_view,
-                           archive=monitor.to_dict() if monitor is not None else None,
-                           transfer=_transfer_status(), now_ts=time.time())
-
-
-#: How long a notes read may block on NFS before the popover says so.
-NOTES_TIMEOUT_S = 5.0
-
-
-def _scan_root(root_idx: int) -> dict:
-    """The cached scan's row for root *root_idx*, else a 404.  The index
-    into the configured roots is the allowlist: the caller's string never
-    becomes a path."""
-    scan = _component("datafile_scan")
-    if scan is None:
-        abort(404)
-    roots = scan.get().get("roots") or []
-    if not 0 <= root_idx < len(roots):
-        abort(404)
-    return roots[root_idx]
-
-
-@bp.route("/files/notes/<int:root_idx>/<acq>")
-@login_required
-def files_notes(root_idx, acq):
-    """One acquisition's README.md, rendered for the table's info popover.
-
-    The root is an index into the configured roots and the acquisition
-    must be a directory the scan itself listed with notes: the caller's
-    string never becomes a path.  The read runs in the threadpool with a
-    timeout, like every other NFS access from the web process.
-    """
-    row = next((d for d in _scan_root(root_idx)["dirs"]
-                if d["name"] == acq and d.get("notes")), None)
-    if row is None:
-        abort(404)
-    try:
-        text = run_blocking(read_notes, row["path"], timeout=NOTES_TIMEOUT_S)
-    except OSError as exc:
-        return render_template("_files_notes.html", error=str(exc))
-    return render_template("_files_notes.html", html=notes_html(text))
-
-
-@bp.route("/files/timeline/<int:root_idx>")
-@login_required
-def files_timeline(root_idx):
-    """A root's ``timeline.yaml`` (the acquisition history that
-    the acqnotes job renders the READMEs from), as a table for the root
-    header's popover.  Same allowlist and threadpool read as the notes:
-    an index into the configured roots whose cached scan saw the file."""
-    root = _scan_root(root_idx)
-    if not root.get("timeline"):
-        abort(404)
-    try:
-        text = run_blocking(read_notes, root["path"], TIMELINE_NAME, timeout=NOTES_TIMEOUT_S)
-        rows = timeline_rows(text)
-    except (OSError, ValueError) as exc:
-        return render_template("_files_timeline.html", error=str(exc))
-    return render_template("_files_timeline.html", rows=rows, path=root["path"])
-
-
-#: How long a dump's directory read may block on NFS before the popover says so.
-BASEBAND_TIMEOUT_S = 10.0
-
-
-@bp.route("/files/baseband/<name>")
-@login_required
-def files_baseband(name):
-    """One merged baseband dump's facts, for the table's info popover:
-    the stamped lines of its merge log and what its first part file
-    says (through the h5read subprocess, read once per file).
-
-    The name must be a directory the cached scan listed under the
-    baseband root: the caller's string never becomes a path.  The
-    directory read runs in the threadpool with a timeout; the subprocess
-    is cooperative on its own.
-    """
-    scan = _component("datafile_scan")
-    baseband = scan.get().get("baseband") if scan is not None else None
-    row = next((d for d in (baseband or {}).get("dirs") or [] if d["name"] == name), None)
-    if row is None:
-        abort(404)
-    try:
-        info = run_blocking(read_baseband_dir, row["path"], timeout=BASEBAND_TIMEOUT_S)
-        facts = baseband_facts(info["first"], row["files"])
-    except (OSError, RuntimeError, ValueError, LookupError, TypeError) as exc:
-        return render_template("_files_baseband.html", name=name, error=str(exc))
-    return render_template("_files_baseband.html", name=name, row=row, log=info["log"], facts=facts)
-
-
-@bp.route("/files/<root>/<acq>/triangle")
-@login_required
-def waterfall_triangle(root, acq):
-    """The upper-triangle contact sheet for one acquisition."""
-    store = _component("waterfall_store")
-    if store is None:
-        abort(404)
-    index = store.index(root, acq)
-    if index is None:
-        abort(404)
-    grid = wf_triangle(index, parse_elements(request.args.get("elements")))
-    # a selected acquisition reads as strips; the whole triangle as a triangle
-    layout = request.args.get("layout")
-    strips = None if layout == "triangle" else wf_strips(index)
-    if layout == "strips" and strips is None:
-        strips = wf_strips({**index, "n_elements": 0}) or None
-    sheet = wf_sheet_context(store, root, acq,
-                             node_versions={n.name: n.version for n in _registry().nodes.values()},
-                             tz=(current_app.config.get("waterfall_cfg") or {}).get("timezone"))
-    if sheet is not None and layout != "strips":
-        # the sheet's grids and triangle stand for the strips
-        strips = None
-    return render_template(
-        "waterfall_triangle.html",
-        root=root, acq=acq, index=index, grid=grid, strips=strips, sheet=sheet, layout=layout,
-        overview=overview_of(index) is not None,
-        n_files=len(index.get("files") or []),
-        elements_arg=request.args.get("elements") or "",
-    )
-
-
-@bp.route("/files/<root>/<acq>/matrix")
-@login_required
-def waterfall_matrix(root, acq):
-    """The element x element coherence matrix, one frame per source file
-    (``waterfalls.matrix_context``)."""
-    store = _component("waterfall_store")
-    if store is None:
-        abort(404)
-    context = wf_matrix_context(store, root, acq, request.args.get("band"), request.args.get("row"),
-                                tz=(current_app.config.get("waterfall_cfg") or {}).get("timezone"))
-    if context is None:
-        abort(404)
-    return render_template("waterfall_matrix.html", **context)
-
-
-def _png_response(png: bytes | None) -> Response:
-    if png is None:
-        abort(404)
-    resp = Response(png, mimetype="image/png")
-    resp.cache_control.max_age = 30
-    return resp
-
-
-@bp.route("/waterfall/<root>/<acq>/matrix/<band>/<row>.png")
-@login_required
-def waterfall_matrix_image(root, acq, band, row):
-    """One frame of the matrix, rendered from ``matrix.dat`` on request.
-    Band and row are parsed as integers after the login check and
-    bounded by the index's record; the cube is read off the hub and
-    encoded with the stdlib."""
-    store = _component("waterfall_store")
-    if store is None:
-        abort(404)
-    return _png_response(wf_matrix_image(store, root, acq, band, row))
-
-
-@bp.route("/waterfall/<root>/<acq>/coarse/<name>")
-@login_required
-def waterfall_coarse_image(root, acq, name):
-    """Any product of the file as a coarse waterfall, rendered from
-    ``coarse.dat`` on request.  The name is matched like an image name
-    and resolved to a product through the index's recorded order."""
-    store = _component("waterfall_store")
-    if store is None:
-        abort(404)
-    return _png_response(wf_coarse_image(store, root, acq, name))
-
-
-@bp.route("/waterfall/<root>/<acq>/coarse-view/<name>")
-@login_required
-def waterfall_coarse_view(root, acq, name):
-    """A coarse waterfall with its axes (``waterfalls.coarse_view_context``)."""
-    store = _component("waterfall_store")
-    if store is None:
-        abort(404)
-    context = wf_coarse_view_context(store, root, acq, name,
-                                     tz=(current_app.config.get("waterfall_cfg") or {}).get("timezone"))
-    if context is None:
-        abort(404)
-    context["mask_cols"] = wf_mask_columns(store, root, acq, "coarse", context["a"],
-                                           context["b"], context["rows"])
-    return render_template("waterfall_view.html", **context)
-
-
-@bp.route("/waterfall/<root>/<acq>/<shard>/<name>")
-@login_required
-def waterfall_image(root, acq, shard, name):
-    """One rendered image.
-
-    Every path component is matched against the pattern the writer uses
-    before it is joined — the caller's string never reaches the
-    filesystem unchecked.  A short max-age keeps a 500-cell contact
-    sheet from revalidating every thumbnail on each reload, while
-    staying far below the ~3 min cadence at which an image can grow.
-
-    The file is opened, stat-ed and streamed off the gevent hub: a
-    contact sheet is one request per cell (528 today, 5050 at 100
-    elements) and a full-resolution image can be a hundred megabytes, so
-    neither the NFS open nor the reads may block the sync loop, and the
-    response may not be buffered.
-    """
-    store = _component("waterfall_store")
-    if store is None:
-        abort(404)
-    resolved = store.image_file(root, acq, shard, name)
-    if resolved is None:
-        abort(404)
-    directory, filename = resolved
-    opened = open_stream(directory / filename)
-    if opened is None:
-        abort(404)
-    size, mtime, chunks = opened
-    resp = Response(chunks, mimetype="image/png")
-    resp.headers["Content-Length"] = str(size)
-    resp.last_modified = mtime
-    resp.cache_control.max_age = 30
-    return resp
-
-
-@bp.route("/waterfall/<root>/<acq>/view/<name>")
-@login_required
-def waterfall_view(root, acq, name):
-    """One full-resolution image with its axes drawn around it
-    (``waterfalls.view_context``)."""
-    store = _component("waterfall_store")
-    if store is None:
-        abort(404)
-    context = wf_view_context(store, root, acq, name,
-                              tz=(current_app.config.get("waterfall_cfg") or {}).get("timezone"))
-    if context is None:
-        abort(404)
-    context["mask_cols"] = wf_mask_columns(store, root, acq, context["kind"], context["a"],
-                                           context["b"], context["rows"])
-    return render_template("waterfall_view.html", **context)
+# --- The jobs and their service pages ------------------------------------------
 
 
 def _service_registry() -> dict[str, dict]:
@@ -1614,87 +587,6 @@ def _service_registry() -> dict[str, dict]:
             "description": job.get("description"),
         }
     return registry
-
-
-#: Stellarium: the public sky view (chord-observatory/chord-stellarium, on
-#: GitHub Pages), which replaced choco's skymap job in 2026-11.  Linked at
-#: its own address (the site proxy's /observatory/ only redirects there),
-#: so the link works over an ssh tunnel too.
-STELLARIUM_URL = "https://chord-observatory.github.io/chord-stellarium/"
-
-
-#: The menu: groups of pages, each item ``(label, href, badge, also)``.
-#: ``badge`` names the health snapshot the item's tag shows (``nodes``, a
-#: monitor, ``data`` or a job; None for a plain link).  An item is
-#: current for its href and everything under it, plus the paths in
-#: ``also`` (a path, or a prefix ending in /); the longest match wins, so
-#: a node page is X-engine and the registry editor Node registry.  The front
-#: page is the CHOCO mark's, not an item's.  ``_menu.html`` renders it;
-#: ``menu_group`` is the active group, for a page's crumb.  An https://
-#: href is another site's page, linked as it stands and never current.
-MENU = (
-    ("Instrument", (
-        ("X-engine", "/nodes", "nodes", ("/nodes/edit/", "/pipeline/", "/plot/")),
-        ("Switch", "/switch", "instrument", ()),
-        ("F-engine", "/fpga", "fpga", ("/service/fpga",)),
-    )),
-    ("Power", (
-        ("Analog power", "/power/analog", "power", ("/service/power", "/service/pdb")),
-        ("Rack power", "/power/rack", "rack", ()),
-    )),
-    ("Positioning", (
-        ("Earth orientation", "/service/eop", "eop", ()),
-        ("Dish pointing", "/service/pointing", "pointing", ()),
-        ("GNSS transits", "/transits", "gnss", ()),
-        ("Satellite orbits", "/service/orbits", "orbits", ()),
-    )),
-    ("Calibration", (
-        ("Bad feeds", "/service/bffs", "bffs", ()),
-        ("Gain calibration", "/service/calibration", "calibration", ()),
-    )),
-    ("Data", (
-        ("Acquisitions", "/files", "data", ("/waterfall/",)),
-        ("Tracking beams", "/beams", "tracking", ()),
-        ("Incoherent beam", "/incoherent", "eventmap", ("/beam", "/triggering")),
-        ("Triggered dumps", "/triggers", "dumpplot", ()),
-        ("Sky maps", "/service/mapmaker", "mapmaker", ()),
-        ("Stellarium", STELLARIUM_URL, None, ()),
-    )),
-    ("Config", (
-        ("Config library", "/configs", None, ()),
-        ("Node registry", "/nodes/edit", None, ()),
-        ("choco", "/service/choco", "choco", ()),
-    )),
-)
-
-
-#: Each item's label by its href: the page's title is its menu item's name.
-_MENU_LABELS = {href: label for _group, items in MENU for label, href, _badge, _also in items}
-
-
-def _menu_match(path: str, pattern: str) -> bool:
-    if pattern == "/":
-        return path == "/"
-    return path == pattern or path.startswith(pattern.rstrip("/") + "/")
-
-
-def menu_active(path: str) -> tuple[str | None, str | None]:
-    """``(group, href)`` of the menu item *path* belongs to, or Nones."""
-    best, best_len = (None, None), -1
-    for group, items in MENU:
-        for _label, href, _badge, also in items:
-            for m in (href, *also):
-                if len(m) > best_len and _menu_match(path, m):
-                    best, best_len = (group, href), len(m)
-    return best
-
-
-@bp.app_context_processor
-def _menu_context() -> dict:
-    """``menu`` (the groups) and the page's ``menu_group`` and
-    ``menu_active`` href, for the aside and the crumbs."""
-    group, href = menu_active(request.path)
-    return {"menu": MENU, "menu_group": group, "menu_active": href, "menu_label": _MENU_LABELS.get(href)}
 
 
 def _services_health(registry: dict | None = None) -> dict:
@@ -1747,118 +639,6 @@ def _run_reasons(run_file) -> list[str]:
     return out[:5]
 
 
-def _node_counts(registry) -> dict:
-    """Every roll-up's node numbers: the count per runtime status, the
-    total, and how many are desired started / in maintenance."""
-    counts = {s.value: 0 for s in NodeStatus}
-    for node in registry.nodes.values():
-        counts[node.status.value] += 1
-    return {
-        "total": len(registry.nodes),
-        "started_desired": sum(1 for n in registry.nodes.values() if n.started),
-        "maintenance": sum(1 for n in registry.nodes.values() if n.maintenance),
-        "development": sum(1 for n in registry.nodes.values()
-                           if n.mode is Mode.DEVELOPMENT),
-        **counts,
-    }
-
-
-def _nodes_health() -> dict:
-    """Cluster-level roll-up of per-node status for the NODES badge.
-
-    Green when every node is STARTED, red when every node is DOWN, grey
-    when there are no nodes or nothing has been polled yet (all
-    UNKNOWN); anything in between — some up, all idle, a mix — is
-    yellow.  ``node.status`` is a plain attribute the sync loop keeps
-    fresh, so this is an in-memory sweep, not a probe.
-    """
-    counts = _node_counts(_registry())
-    total, started, idle, down = counts["total"], counts["started"], counts["idle"], counts["down"]
-    if total == 0:
-        health, label = "unknown", "no nodes"
-    elif started == total:
-        health, label = "ok", "all up"
-    elif down == total:
-        health, label = "down", "all down"
-    elif counts["unknown"] == total:
-        health, label = "unknown", "unknown"
-    elif started:
-        health, label = "degraded", f"{started}/{total} up"
-    elif idle == total:
-        health, label = "degraded", "idle"
-    else:
-        # No node started, not all idle: some mix of idle, down,
-        # syncing and unknown.  The tooltip carries the exact counts.
-        health, label = "degraded", "mixed"
-    return {
-        "health": health,
-        "label": label,
-        "total": total,
-        "started": started,
-        "idle": idle,
-        "down": down,
-        "unknown": counts["unknown"],
-        "syncing": counts["syncing"],
-        "maintenance": counts["maintenance"],
-        "development": counts["development"],
-    }
-
-
-@bp.route("/partials/menu")
-@login_required
-def partial_menu():
-    """The menu's items with their badges (htmx, on load and every 30 s):
-    NODES, the monitors (FPGA, POWER, SWITCH, DATA, TRANSITS) and the
-    jobs; DATA covers the mounts and the jobs that read them.  The page
-    the viewer is on comes from HX-Current-URL, so its item stays marked
-    through the swap."""
-    registry = _service_registry()
-    services = _services_health(registry)
-    current = urlsplit(request.headers.get("HX-Current-URL", "")).path
-    root = request.script_root
-    if root and current.startswith(root):
-        current = current[len(root):] or "/"
-    return render_template(
-        "_menu.html",
-        menu_active=menu_active(current)[1] if current else None,
-        nodes=_nodes_health(),
-        fpga=services["fpga"],
-        power=_power_badge(services["pdb"]),
-        instrument=services["instrument"],
-        data=services["data"],
-        gnss=services["gnss"],
-        rack=_rack_badge(),
-        services=services,
-        svc=registry,
-        now_ts=time.time(),
-    )
-
-
-def _journal_lines_arg() -> int:
-    """How many journal lines a page asked for (``?lines=``), 10 to 1000."""
-    try:
-        nlines = int(request.args.get("lines", 100))
-    except (TypeError, ValueError):
-        nlines = 100
-    return max(10, min(nlines, 1000))
-
-
-@bp.route("/partials/service-logs/<name>")
-@login_required
-def partial_service_logs(name):
-    """Recent journal lines for one of the known service units."""
-    svc = _service_registry().get(name)
-    if svc is None:
-        abort(404)
-    unit = svc["unit"]
-    nlines = _journal_lines_arg()
-    lines = job_logs(unit, lines=nlines)
-    return render_template(
-        "_service_logs.html",
-        name=name, unit=unit, lines=lines, nlines=nlines, now_ts=time.time(),
-    )
-
-
 def _choco_detail() -> dict:
     """choco's own page: the live registry, no state file."""
     registry = _registry()
@@ -1896,6 +676,26 @@ def _service_detail(name: str, svc: dict) -> dict | None:
         return None
 
 
+def _service_page_context(name: str, svc: dict) -> dict:
+    """What a job's page renders: live facts, timer, state-file summary
+    and the pretty-printed raw state file.  Shared by /service/<name>
+    and the page a folded job is shown on (the waterfall on /files)."""
+    job = job_status(svc["unit"], state_file=svc["state_file"],
+                     stale_after_s=svc["stale_after_s"], run_file=svc.get("run_file"))
+    timer = timer_status(svc["timer"]) if svc["timer"] else None
+    # Pretty-printed raw state file, shown verbatim in a collapsed
+    # <details> below the curated summary. Values already came from
+    # json.load, so re-serializing them can't raise.
+    state = read_state_json(svc["state_file"])
+    state_json = json.dumps(state, indent=2) if state is not None else None
+    return {
+        "svc": svc, "job": job, "timer": timer,
+        "detail": _service_detail(name, svc),
+        "state_json": state_json,
+        "now_ts": time.time(),
+    }
+
+
 @bp.route("/service/<name>")
 @login_required
 def service_page(name):
@@ -1920,283 +720,129 @@ def service_page(name):
         **_service_page_context(name, svc))
 
 
-def _service_page_context(name: str, svc: dict) -> dict:
-    """What a job's page renders: live facts, timer, state-file summary
-    and the pretty-printed raw state file.  Shared by /service/<name>
-    and the page a folded job is shown on (the waterfall on /files)."""
-    job = job_status(svc["unit"], state_file=svc["state_file"],
-                     stale_after_s=svc["stale_after_s"], run_file=svc.get("run_file"))
-    timer = timer_status(svc["timer"]) if svc["timer"] else None
-    # Pretty-printed raw state file, shown verbatim in a collapsed
-    # <details> below the curated summary. Values already came from
-    # json.load, so re-serializing them can't raise.
-    state = read_state_json(svc["state_file"])
-    state_json = json.dumps(state, indent=2) if state is not None else None
-    return {
-        "svc": svc, "job": job, "timer": timer,
-        "detail": _service_detail(name, svc),
-        "state_json": state_json,
-        "now_ts": time.time(),
-    }
-
-
-@bp.route("/fpga")
+@bp.route("/partials/service-status/<name>")
 @login_required
-def fpga_page():
-    """The F-engine's controller: fpga_master's state and boards, the
-    digital gains and the start/stop controls."""
-    monitor = current_app.config.get("fpga_monitor")
-    if monitor is None:
+def partial_service_status(name):
+    """Live facts + state-file summary for a job page (5s htmx poll)."""
+    svc = _service_registry().get(name)
+    if svc is None:
         abort(404)
-    return render_template("fpga.html", **_fpga_context(monitor))
+    return render_template("_service_status.html", name=name,
+                           **_service_page_context(name, svc))
 
 
-@bp.route("/power/analog")
+@bp.route("/partials/service-logs/<name>")
 @login_required
-def power_analog_page():
-    """The analog chain's power: the PDB channels as a grid with their
-    controls, the dish supply, and the channel map with its cross-check
-    against kotekan (rendered once per load: it renders a kotekan config,
-    far too much for a poll, and wiring does not change while you watch)."""
-    if current_app.config.get("pdb_monitor") is None:
+def partial_service_logs(name):
+    """Recent journal lines for one of the known service units."""
+    svc = _service_registry().get(name)
+    if svc is None:
         abort(404)
-    context = _pdb_context()
-    return render_template("power_analog.html", **context, **_power_devices(),
-                           check=_pdb_cross_check(context["pdb_map"]))
+    unit = svc["unit"]
+    nlines = _journal_lines_arg()
+    lines = job_logs(unit, lines=nlines)
+    return render_template(
+        "_service_logs.html",
+        name=name, unit=unit, lines=lines, nlines=nlines, now_ts=time.time(),
+    )
 
 
-@bp.route("/power/rack")
+@bp.route("/service/mapmaker/<name>.png")
 @login_required
-def power_rack_page():
-    """The rack PDU: its outlets and the inlet, from Prometheus."""
-    return render_template("power_rack.html", rack=_rack_badge(), **_power_devices())
+def mapmaker_png(name):
+    """One of the mapmaker job's PNGs (sky, daily, clean and their -strip
+    forms), read from its state directory; 404 until rendered.
+    The name is looked up in an allowlist, never joined into a path."""
+    fname = MAPMAKER_IMAGES.get(name)
+    if fname is None:
+        abort(404)
+    return _send_png(_state_root() / "mapmaker" / fname)
 
 
-@bp.route("/partials/service-fpga")
+def _bffs_manual_result(ok: bool, message: str):
+    """Reply to a manual-flag toggle, the same two ways as a PDB write:
+    over htmx the status block is swapped in place with the outcome as an
+    out-of-band notice; a plain form POST gets flash-and-redirect."""
+    if request.headers.get("HX-Request"):
+        svc = _service_registry()["bffs"]
+        return render_template("_service_bffs_result.html", ok=ok, message=message,
+                               name="bffs", **_service_page_context("bffs", svc))
+    flash(f"BFFS: {message}", "success" if ok else "error")
+    return redirect(url_for("web.service_page", name="bffs"))
+
+
+@bp.route("/service/bffs/manual", methods=["POST"])
 @login_required
-def partial_service_fpga():
-    """Live status block for the FPGA page.
+def bffs_manual_toggle():
+    """Add or remove one element's manual flag from the BFFS element grid.
 
-    The page polls this every 10s; poll_if_stale tightens the monitor's
-    effective cadence only while someone is actually watching.
+    Writes ``manual_overrides.yaml`` in the job's state directory, the
+    file its ``manual`` source reads by default; the job applies it on
+    its next run.  The
+    label is accepted only if it is on the element axis the state file
+    records — the allowlist for this write — and the file is written
+    only if the run file says the job's manual source reads that same
+    file (or there is no run file to check against).  Login + CSRF, and
+    one audit line naming the operator, like the PDB controls.
     """
-    monitor = current_app.config.get("fpga_monitor")
-    if monitor is None:
-        abort(404)
-    monitor.poll_if_stale(5)
-    fengine = current_app.config.get("fengine_monitor")
-    if fengine is not None:
-        fengine.poll_if_stale(5)
-    return render_template("_service_fpga_status.html", **_fpga_context(monitor))
-
-
-@bp.route("/partials/fpga-boards")
-@login_required
-def partial_fpga_boards():
-    """The FPGA page's board table (5 s htmx poll), at the foot of the
-    page.  It reads the monitor as the status block's poll left it: two
-    polls a viewer would double the load on fpga_master."""
-    monitor = current_app.config.get("fpga_monitor")
-    if monitor is None:
-        abort(404)
-    return render_template("_fpga_boards.html", **_fpga_context(monitor))
-
-
-def _fpga_context(monitor) -> dict:
-    """What the FPGA page and its status poll render from the monitor."""
-    fpga = monitor.to_dict()
-    fengine = current_app.config.get("fengine_monitor")
-    fengine = fengine.to_dict() if fengine is not None and fengine.configured else None
-    fpga_cfg = current_app.config.get("fpga_cfg") or {}
-    fengine_cfg = current_app.config.get("fengine_cfg") or {}
-    return {"fpga": fpga, "frame0_fmt": fmt_utc((fpga["frame0_ns"] or 0) / 1e9),
-            "fengine": fengine, "start_blocked": fpga_start_blocked(fengine),
-            "busy_why": fengine_busy(fengine),
-            "board_rows": fpga_board_rows(fpga, fengine),
-            "gain": gain_run_context(fengine),
-            "control": bool(fpga_cfg.get("control", True)),
-            "psu_control": bool(fengine_cfg.get("control", True)),
-            "actions": monitor.actions, "now_ts": time.time()}
-
-
-#: The PDB page's two grids: the channels as they come through the
-#: bulkhead into the computing chamber (boards, chips, channels; see
-#: powerdb.frame_layout) and as the dishes stand in the field (rows A..H of eight
-#: dishes, X and Y per dish, the RFI antennas a row of their own; see
-#: pdbmap.dish_layout).  Chosen with ?layout=, carried on the poll and
-#: on every control post by hx-vals on #pdb-status.
-PDB_LAYOUTS = ("bulkhead", "dish")
-
-
-def _pdb_context() -> dict:
-    """Template variables shared by the PDB page, poll, and control replies.
-
-    The grid, its labels, and the bulk controls all render from the same
-    dict, so a control reply can hand back exactly what the poll would.
-    """
-    monitor = current_app.config["pdb_monitor"]
-    pdb_cfg = current_app.config.get("pdb_cfg") or {}
-    # .get() re-reads the CSV if its mtime changed, so edits show up on
-    # the next render without a restart.
-    pdb_map = current_app.config["pdb_map"].get()
-    buses = bus_grids(monitor)
-    # the name only picks a template branch: anything unknown is the first
-    layout = request.values.get("layout", "")
-    layout = layout if layout in PDB_LAYOUTS else PDB_LAYOUTS[0]
-    return {
-        "pdb": monitor.to_dict(),
-        "buses": buses,
-        "pdb_map": pdb_map,
-        "layout": layout,
-        "dish_grid": dish_grid(pdb_map, buses) if layout == "dish" else None,
-        "control": bool(pdb_cfg.get("control", True)),
-        "now_ts": time.time(),
-    }
-
-
-def _power_devices() -> dict:
-    """The power pages' supplies, as the instrument monitor last read them:
-    the dish supply through its exporter (``psu``, the analog page;
-    ``power_source`` False without one configured) and the PDU's outlets
-    over SNMP (``devices``, the rack page; ``pdu_source`` False without a
-    PDU)."""
-    monitor = current_app.config.get("instrument_monitor")
-    if monitor is None:
-        return {"power_source": False, "pdu_source": False, "psu": None, "devices": {}}
-    return {"power_source": monitor.supply is not None, "pdu_source": monitor.pdu is not None,
-            "psu": monitor.psu if monitor.supply is not None else None, "devices": monitor.devices}
-
-
-def _power_badge(pdb: dict | None) -> dict | None:
-    """The POWER badge: the PDB controller's snapshot, made worse when the
-    dish supply reports a fault, its output off or no answer."""
-    monitor = current_app.config.get("instrument_monitor")
-    psu = monitor.psu if monitor is not None and monitor.supply is not None else None
-    if pdb is None and not psu:
-        return None
-    badge = dict(pdb or {"health": "ok", "error": None, "host": None, "port": None, "last_seen": None})
-    supply = None
-    if psu:
-        supply = ("not answering" if not psu.get("up") else "fault" if psu.get("fault")
-                  else "output off" if not psu.get("output_on") else None)
-        badge["supply"] = supply or "on"
-    if supply and badge["health"] == "ok":
-        badge["health"], badge["error"] = "degraded", f"dish supply {supply}"
-    return badge
-
-
-def _fmt_bps(bps: float) -> str:
-    return f"{bps / 1e9:.1f} Gb/s" if bps >= 1e9 else f"{bps / 1e6:.0f} Mb/s"
-
-
-def _transfer_status() -> dict | None:
-    """The acquisitions' transfer to Fir, as the instrument monitor last
-    read it from the transfer host's node_exporter (the job's textfile
-    series; ``instrument.transfer_state``): ``tone``, ``word``, ``detail``
-    (the host's send rate during a run, else what the last run sent) and
-    ``title``; None when no transfer host is configured.  No series reads
-    "no data", grey, rather than nothing."""
-    inst = current_app.config.get("instrument_monitor")
-    if inst is None or not inst.transfer_host:
-        return None
-    t = inst.transfer or {}
-    now = time.time()
-    tone, word = transfer_state(inst.transfer, now)
-    host = t.get("host") or inst.transfer_host.split(".")[0]
-    tx = ((inst.devices or {}).get("hosts", {}).get(host) or {}).get("tx_bps") if t.get("running") else None
-    last = t.get("last_run_bytes")
-    title = ("The acquisitions' transfer to Fir, the Alliance (Compute Canada) cluster "
-             f"(kotekan-vis-transfer on {host})")
-    if not t:
-        title += f"\nno kotekan_vis_transfer series from {host}'s node_exporter"
-    else:
-        if t.get("running"):
-            title += ("\nsending" + (f" since {ago(t['last_start'], now)}" if t.get("last_start") else "")
-                      + (f", at {_fmt_bps(tx)}" if tx else ""))
-        title += f"\nlast success: {ago(t.get('last_success'), now)}"
-        if t.get("failures"):
-            title += f"\n{t['failures']:.0f} failed run(s) in a row"
-        if last is not None:
-            title += f"\nthe last run sent {human_bytes(last)}"
-    detail = _fmt_bps(tx) if tx else f"last run {human_bytes(last)}" if last else ""
-    return {"tone": tone, "word": word, "detail": detail, "title": title}
-
-
-def _rack_badge() -> dict | None:
-    """The rack PDU's badge, from the instrument monitor's last SNMP read:
-    ok with outlets read, down when the PDU did not answer or gave no
-    outlets, unknown before the first read; None without a PDU."""
-    monitor = current_app.config.get("instrument_monitor")
-    if monitor is None or monitor.pdu is None:
-        return None
-    devices = monitor.devices or {}
-    outlets = devices.get("outlets") or []
-    src = monitor.sources.get("pdu")
-    badge = {"host": monitor.pdu.host, "port": 161, "pdus": [monitor.pdu.name], "n_outlets": len(outlets),
-             "inlet_w": devices.get("inlet_w"), "last_seen": monitor.last_seen, "error": None}
-    if src is None:
-        badge["health"] = "unknown"
-    elif not src.get("ok"):
-        badge["health"], badge["error"] = "down", src.get("error")
-    elif outlets:
-        badge["health"] = "ok"
-    else:
-        badge["health"], badge["error"] = "down", "the PDU listed no outlet power"
-    return badge
-
-
-def _pdb_cross_check(pdb_map: PdbMap) -> dict:
-    """Check the master map against a kotekan group's dish_inputs table.
-
-    kotekan's table is the naming authority (it is what the bad-input
-    mask is indexed against), so anything the map and it disagree on is
-    a wiring-table bug worth showing.  Every way this can come up empty
-    — no groups, an unreadable config, no dish_inputs — degrades to a
-    printed reason, never a 500.
-    """
-    cfg = current_app.config.get("pdb_cfg") or {}
-    registry = _registry()
-    group = cfg.get("kotekan_group")
-    if not group:
-        # Single-group sites are the norm; take the first group rather
-        # than making the check opt-in.
-        group = next((n.group for n in registry.nodes.values()), None)
-    result = {"available": False, "group": group, "reason": None}
-    if not group:
-        result["reason"] = "no node groups in nodes.yaml"
-        return result
-    sample = next((n for n in registry.nodes.values() if n.group == group),
-                  None)
-    if sample is None:
-        result["reason"] = f"group '{group}' is not in nodes.yaml"
-        return result
+    _check_csrf()
+    svc = _service_registry()["bffs"]
+    manual_file = svc.get("manual_file")
+    if manual_file is None:
+        abort(403)
+    label = request.form.get("label", "")
+    state = read_state_json(svc.get("state_file")) or {}
+    axis = state.get("labels")
+    if (not label or len(label) > 64 or not isinstance(axis, list)
+            or label not in [str(x) for x in axis]):
+        abort(400)
+    run = read_state_json(svc.get("run_file"))
+    job_path = job_manual_path(run)
+    if job_path == "":
+        return _bffs_manual_result(
+            False, "the bffs job runs with no manual source; a flag written "
+                   "here would never be read")
+    if job_path is not None and not same_path(job_path, manual_file):
+        return _bffs_manual_result(
+            False, f"choco edits {manual_file} but the bffs job's manual source "
+                   f"reads {job_path}; drop the source's path: (or point it at "
+                   f"the state directory) so the two agree")
     try:
-        desired = sample.desired_config
-    except Exception as e:                      # noqa: BLE001 — never 500
-        logger.exception("pdb cross-check: %s config failed to render", group)
-        result["reason"] = f"{group} config failed to render: " \
-                           f"{type(e).__name__}: {e}"
-        return result
-    if desired is None:
-        result["reason"] = sample.config_problem
-        return result
-    try:
-        labels = kotekan_dish_labels(desired)
+        flagged = toggle_manual_flag(manual_file, label)
     except ValueError as e:
-        # A pre-2026-08 per-element table: its element ordering was
-        # wrong, so checking against it would be checking against
-        # untrustworthy data.  Reported as a migrate-this-config nudge.
-        result["reason"] = str(e)
-        return result
-    if not labels:
-        result["reason"] = f"the {group} kotekan config has no dish_inputs " \
-                           f"table to check against"
-        return result
-    result.update(cross_check(pdb_map, labels), available=True)
-    return result
+        return _bffs_manual_result(False, f"manual file not rewritten: {e}")
+    except OSError as e:
+        return _bffs_manual_result(False, f"could not write {manual_file}: {e}")
+    logger.warning(
+        f"bffs manual flag: {label} -> {'bad' if flagged else 'good'} "
+        f"requested by {_audit_user()} ({manual_file})")
+    return _bffs_manual_result(
+        True, f"{label} {'flagged' if flagged else 'unflagged'} manually; "
+              f"the job applies it on its next run")
 
 
-# ---- the instrument page ---------------------------------------------------
+# --- The front page (the instrument), the switch, the GNSS transits ------------
+
+
+@bp.route("/")
+@login_required
+def landing():
+    """The front door: the instrument flowchart, the signal path with every
+    service on it, and the hardware tables below.
+    """
+    # ?wall=1: a wall display -- no chrome, the diagram alone (base.html / css).
+    monitor = current_app.config["instrument_monitor"]
+    monitor.poll_if_stale(PAGE_POLL_S)
+    return render_template("instrument.html", wall=request.args.get("wall") == "1",
+                           **_instrument_context())
+
+
+@bp.route("/instrument")
+@login_required
+def instrument_page():
+    """Where the flowchart was before it became the front door."""
+    return redirect(url_for("web.landing"))
+
 
 def _instrument_boards() -> tuple[list[dict], str | None]:
     """The boards and their feeds from a kotekan group's rendered config
@@ -2453,6 +1099,34 @@ def _instrument_jobs(root: str) -> dict:
     return out
 
 
+@bp.route("/partials/instrument")
+@login_required
+def partial_instrument():
+    """The diagram (htmx poll every PAGE_POLL_S)."""
+    monitor = current_app.config["instrument_monitor"]
+    monitor.poll_if_stale(PAGE_POLL_S)
+    return render_template("_instrument.html", **_instrument_context())
+
+
+@bp.route("/switch")
+@login_required
+def switch_page():
+    """The switch's ports, each board link and each X-engine link end to
+    end (switch port, then the NIC kotekan reports), and the wiring table."""
+    monitor = current_app.config["instrument_monitor"]
+    monitor.poll_if_stale(PAGE_POLL_S)
+    return render_template("switch.html", **_instrument_view())
+
+
+@bp.route("/partials/switch")
+@login_required
+def partial_switch():
+    """The switch page's tables (htmx poll every PAGE_POLL_S)."""
+    monitor = current_app.config["instrument_monitor"]
+    monitor.poll_if_stale(PAGE_POLL_S)
+    return render_template("_switch.html", **_instrument_view())
+
+
 def _transit_context(with_timeline: bool = True) -> dict | None:
     """What a page shows of the transit forecast (``gnss.summarize``, once,
     and the timeline when the page draws it), or None when the monitor is
@@ -2507,444 +1181,589 @@ def api_transits():
     return {"health": context["monitor"], "summary": context["summary"], "forecast": monitor.forecast}
 
 
-@bp.route("/instrument")
+# --- The X-engine page and a node's pages --------------------------------------
+
+
+# The words a URL or form may carry: the started routes' actions, the
+# modes, and the updatable panel's switch actions.
+_STARTED_ACTIONS = {"start": True, "idle": False}
+
+_MODES = {mode.value: mode for mode in Mode}
+
+_SWITCH_ACTIONS = {"on": True, "off": False}
+
+
+def _dashboard_context() -> dict:
+    """The nodes, each node's config and updatable states (``states``, by
+    key), and each node's server as the instrument monitor last read it:
+    node_exporter and the PDU outlets (``hosts``; None when the monitor
+    is not configured)."""
+    nodes = _registry().nodes
+    monitor = current_app.config.get("instrument_monitor")
+    hosts = None
+    if monitor is not None and monitor.configured:
+        hosts = {n.name: host_health(n.name, monitor.devices) for n in nodes.values()}
+    now = time.time()
+    states = {n.key: node_states(n, now) for n in nodes.values()}
+    return {"nodes": nodes, "states": states, "hosts": hosts}
+
+
+@bp.route("/nodes")
 @login_required
-def instrument_page():
-    """Where the flowchart was before it became the front door."""
-    return redirect(url_for("web.landing"))
+def dashboard():
+    return render_template("dashboard.html", **_dashboard_context(), **_updatable_context())
 
 
-@bp.route("/partials/instrument")
+@bp.route("/partials/dashboard-table")
 @login_required
-def partial_instrument():
-    """The diagram (htmx poll every PAGE_POLL_S)."""
-    monitor = current_app.config["instrument_monitor"]
-    monitor.poll_if_stale(PAGE_POLL_S)
-    return render_template("_instrument.html", **_instrument_context())
+def partial_dashboard_table():
+    return render_template("_dashboard_table.html", **_dashboard_context())
 
 
-@bp.route("/switch")
+def _updatable_context() -> dict:
+    """The X-engine page's updatable panel: a row per endpoint
+    (``updatable.fleet_rows``) and the jobs that push some of them."""
+    owners = {endpoint: name for name, job in JOBS.items() for endpoint in job.get("pushes", ())}
+    return {"rows": fleet_rows(list(_registry().nodes.values()), owners), "jobs": JOBS}
+
+
+@bp.route("/partials/updatable")
 @login_required
-def switch_page():
-    """The switch's ports, each board link and each X-engine link end to
-    end (switch port, then the NIC kotekan reports), and the wiring table."""
-    monitor = current_app.config["instrument_monitor"]
-    monitor.poll_if_stale(PAGE_POLL_S)
-    return render_template("switch.html", **_instrument_view())
+def partial_updatable():
+    return render_template("_updatable_table.html", **_updatable_context())
 
 
-@bp.route("/partials/switch")
+@bp.route("/nodes/updatable/<path:endpoint>", methods=["POST"])
 @login_required
-def partial_switch():
-    """The switch page's tables (htmx poll every PAGE_POLL_S)."""
-    monitor = current_app.config["instrument_monitor"]
-    monitor.poll_if_stale(PAGE_POLL_S)
-    return render_template("_switch.html", **_instrument_view())
-
-
-@bp.route("/partials/power-supply")
-@login_required
-def partial_power_supply():
-    """The analog power page's dish supply (30 s htmx poll; the instrument
-    monitor reads Prometheus at most that often)."""
-    return render_template("_power_supply.html", **_power_devices())
-
-
-@bp.route("/partials/power-outlets")
-@login_required
-def partial_power_outlets():
-    """The rack power page's PDU outlets (30 s htmx poll)."""
-    return render_template("_power_outlets.html", **_power_devices())
-
-
-@bp.route("/partials/service-pdb")
-@login_required
-def partial_service_pdb():
-    """Live status + channel grid for the PDB page (5s htmx poll).
-
-    poll_if_stale tightens the monitor's effective cadence only while
-    someone is actually watching.  The channel map's cross-check is
-    deliberately *not* here — it re-renders a kotekan config, which is
-    far too much work for a 5s poll, and wiring doesn't change while
-    you watch.
-    """
-    monitor = current_app.config.get("pdb_monitor")
-    if monitor is None:
-        abort(404)
-    monitor.poll_if_stale(5)
-    return render_template("_service_pdb_status.html", **_pdb_context())
-
-
-@bp.route("/partials/service-status/<name>")
-@login_required
-def partial_service_status(name):
-    """Live facts + state-file summary for a job page (5s htmx poll)."""
-    svc = _service_registry().get(name)
-    if svc is None:
-        abort(404)
-    return render_template("_service_status.html", name=name,
-                           **_service_page_context(name, svc))
-
-
-def _bffs_manual_result(ok: bool, message: str):
-    """Reply to a manual-flag toggle, the same two ways as a PDB write:
-    over htmx the status block is swapped in place with the outcome as an
-    out-of-band notice; a plain form POST gets flash-and-redirect."""
-    if request.headers.get("HX-Request"):
-        svc = _service_registry()["bffs"]
-        return render_template("_service_bffs_result.html", ok=ok, message=message,
-                               name="bffs", **_service_page_context("bffs", svc))
-    flash(f"BFFS: {message}", "success" if ok else "error")
-    return redirect(url_for("web.service_page", name="bffs"))
-
-
-@bp.route("/service/bffs/manual", methods=["POST"])
-@login_required
-def bffs_manual_toggle():
-    """Add or remove one element's manual flag from the BFFS element grid.
-
-    Writes ``manual_overrides.yaml`` in the job's state directory, the
-    file its ``manual`` source reads by default; the job applies it on
-    its next run.  The
-    label is accepted only if it is on the element axis the state file
-    records — the allowlist for this write — and the file is written
-    only if the run file says the job's manual source reads that same
-    file (or there is no run file to check against).  Login + CSRF, and
-    one audit line naming the operator, like the PDB controls.
-    """
+def set_updatable(endpoint):
+    """Bulk-edit one updatable endpoint from the X-engine panel: queue a
+    value on every node that has it, as that node's override (one
+    ``UPDATABLE_CONFIG`` item per node; the sync loop pushes it).  A node
+    has the endpoint when its file renders it or, in development, when
+    its running config does (``updatable.endpoint_block``); a node whose
+    block cannot take the value's fields (``fits_block``) is skipped and
+    named.  The form carries ``action``: ``on`` / ``off`` for a switch
+    (``valid_at_time_ns: 0`` rides along where the block has it), or
+    ``library``, which drops the stored override on every node that has
+    one (the node keeps its value until it restarts or another is set);
+    else ``values``, a JSON object.  htmx gets the panel back with the
+    outcome as an out-of-band flash; a form post a flash."""
     _check_csrf()
-    svc = _service_registry()["bffs"]
-    manual_file = svc.get("manual_file")
-    if manual_file is None:
-        abort(403)
-    label = request.form.get("label", "")
-    state = read_state_json(svc.get("state_file")) or {}
-    axis = state.get("labels")
-    if (not label or len(label) > 64 or not isinstance(axis, list)
-            or label not in [str(x) for x in axis]):
-        abort(400)
-    run = read_state_json(svc.get("run_file"))
-    job_path = job_manual_path(run)
-    if job_path == "":
-        return _bffs_manual_result(
-            False, "the bffs job runs with no manual source; a flag written "
-                   "here would never be read")
-    if job_path is not None and not same_path(job_path, manual_file):
-        return _bffs_manual_result(
-            False, f"choco edits {manual_file} but the bffs job's manual source "
-                   f"reads {job_path}; drop the source's path: (or point it at "
-                   f"the state directory) so the two agree")
-    try:
-        flagged = toggle_manual_flag(manual_file, label)
-    except ValueError as e:
-        return _bffs_manual_result(False, f"manual file not rewritten: {e}")
-    except OSError as e:
-        return _bffs_manual_result(False, f"could not write {manual_file}: {e}")
-    logger.warning(
-        f"bffs manual flag: {label} -> {'bad' if flagged else 'good'} "
-        f"requested by {_audit_user()} ({manual_file})")
-    return _bffs_manual_result(
-        True, f"{label} {'flagged' if flagged else 'unflagged'} manually; "
-              f"the job applies it on its next run")
 
+    def reply(category, text):
+        return _control_reply("_updatable_table.html", _updatable_context(), (category, text))
 
-@bp.route("/service/fpga/<action>", methods=["POST"])
-@login_required
-def fpga_control(action):
-    """Start or stop the FPGA master from the /fpga page.
-
-    /start returns immediately (fpga_master initializes in the
-    background, reusing its launch config); /stop blocks until the
-    F-engine is down, so it runs in a greenlet and the page's status
-    poll shows the transition.
-    """
-    if action not in ("start", "stop"):
-        abort(404)
-    _check_csrf()
-    monitor = current_app.config.get("fpga_monitor")
-    fpga_cfg = current_app.config.get("fpga_cfg") or {}
-    if monitor is None or not fpga_cfg.get("control", True):
-        abort(403)
-    user = _audit_user()
-    logger.warning(f"fpga_master {action} requested by {user}")
-    # Through the F-engine service the action is followed to its end
-    # state (FengineMonitor.begin), and that end is what gets recorded.
-    fengine = current_app.config.get("fengine_monitor")
-    via = fengine is not None and fengine.configured
-
-    def record(ok, message):
-        monitor.record_action(action, user, ok, message)
-
-    blocked = None
-    if via:
-        fengine.poll_once()
-        state = fengine.to_dict()
-        blocked = fengine_busy(state) or (fpga_start_blocked(state) if action == "start" else None)
-    if blocked:
-        record(False, f"refused: {blocked}")
-        flash(f"FPGA {action} refused: {blocked}.", "error")
-        return redirect(url_for("web.fpga_page"))
-    if action == "start":
-        ok, message = monitor.start_master()
-        record(None if via and ok else ok, message)
-        if via and ok:
-            fengine.begin("start", user, record)
-        # fpga_master acknowledges a start before checking its state; a
-        # no-op start ("already started") only surfaces afterwards in
-        # the status block's "Last start result".
-        flash(f"FPGA start: {message}", "success" if ok else "error")
+    action = request.form.get("action", "")
+    values = None
+    if action in _SWITCH_ACTIONS or action == "library":
+        pass
+    elif "values" in request.form:
+        try:
+            values = json.loads(request.form["values"])
+        except json.JSONDecodeError as e:
+            return reply("error", f"/{endpoint}: invalid JSON ({e})")
+        if not isinstance(values, dict):
+            return reply("error", f"/{endpoint}: the value must be a JSON object")
     else:
-        record(None, "requested — shutdown in progress")
-        if via:
-            fengine.begin("stop", user, record, returned=False)
+        abort(400)
+    orchestrator = _orchestrator()
+    nodes = list(_registry().nodes.values())
+    queued, skipped = [], []
+    if action == "library":
+        for node in nodes:
+            if endpoint in (node.updatable_config or {}):
+                orchestrator.submit_node(node.key, ChangeItem(
+                    ChangeType.UPDATABLE_CONFIG, endpoint=endpoint))
+                queued.append(node.key)
+    else:
+        for node in nodes:
+            block = endpoint_block(node, endpoint)
+            if block is None:
+                continue
+            value = (switch_values(block, _SWITCH_ACTIONS[action])
+                     if action in _SWITCH_ACTIONS else dict(values))
+            if not fits_block(value, block):
+                skipped.append(node.key)
+                continue
+            orchestrator.submit_node(node.key, ChangeItem(
+                ChangeType.UPDATABLE_CONFIG, endpoint=endpoint, values=value))
+            queued.append(node.key)
+    what = ("override dropped" if action == "library"
+            else action if action in _SWITCH_ACTIONS else "value")
+    logger.warning(f"updatable /{endpoint} {what} by {_audit_user()}: "
+                   f"queued {queued}; skipped {skipped}")
+    text = f"/{endpoint}: {what} queued on " + (", ".join(queued) if queued else "no node")
+    if skipped:
+        text += f"; skipped {', '.join(skipped)} (the block it runs cannot take the value)"
+    return reply("success" if queued else "error", text)
 
-        def _stop_and_record():
-            ok, message = monitor.stop_master()
-            if via:
-                fengine.finish_request(ok, message)
-                fengine.poll_once()
+
+def _node_control(node_key: str, partial: str, apply):
+    """One node's control: *apply(node)* changes it and returns the flash
+    (text, category).  htmx gets *partial* back in place; a plain form
+    post the flash and a redirect to where it came from."""
+    _check_csrf()
+    node = _registry().get_node(node_key)
+    if node is None:
+        abort(404)
+    text, category = apply(node)
+    if request.headers.get("HX-Request"):
+        return render_template(partial, node=node, key=node_key)
+    flash(text, category)
+    return redirect(request.referrer or url_for("web.dashboard"))
+
+
+def _bulk(words: dict, word: str, group: str | None, apply):
+    """A bulk control: *apply(nodes, value)* with *word*'s value from
+    *words* on every node, or on *group*'s; the dashboard table back."""
+    _check_csrf()
+    if word not in words:
+        abort(400)
+    registry = _registry()
+    nodes = registry.in_group(group) if group is not None else list(registry.nodes.values())
+    if group is not None and not nodes:
+        abort(404)
+    apply(nodes, words[word])
+    return _control_reply("_dashboard_table.html", _dashboard_context())
+
+
+def _enter_mode(nodes, mode: Mode):
+    """The mode step for a scope: normal lifts maintenance (each node in
+    it to its resting mode, the others untouched); any other mode is
+    entered outright.  Returns what the orchestrator does."""
+    orchestrator = _orchestrator()
+    return orchestrator.lift(nodes) if mode is Mode.NORMAL else orchestrator.set_mode(nodes, mode)
+
+
+@bp.route("/nodes/set-started/<action>/<path:node_key>", methods=["POST"])
+@login_required
+def set_node_started(action, node_key):
+    """Set one node's desired run state, ``start`` or ``idle``.  htmx
+    gets the control back in place."""
+    if action not in _STARTED_ACTIONS:
+        abort(400)
+
+    def want(node):
+        _orchestrator().set_started([node], _STARTED_ACTIONS[action])
+        return f"{node_key} {'started' if node.started else 'idle'}", "success"
+    return _node_control(node_key, "_start_control.html", want)
+
+
+@bp.route("/nodes/set-started-all/<action>", methods=["POST"])
+@bp.route("/nodes/set-started-group/<group>/<action>", methods=["POST"])
+@login_required
+def set_started(action, group=None):
+    """Set every node, or every node in *group*, to started or idle."""
+    return _bulk(_STARTED_ACTIONS, action, group,
+                 lambda nodes, on: _orchestrator().set_started(nodes, on))
+
+
+@bp.route("/nodes/set-mode/<mode>/<path:node_key>", methods=["POST"])
+@login_required
+def set_node_mode(mode, node_key):
+    """Put one node in *mode*.  htmx gets the control back in place,
+    refused or not: the control offers only the steps the node may take
+    (``Node.open_modes``), so a refused step came from a stale page and
+    the control as it now stands is the answer.  A plain form post gets
+    a flash (the refusal's reason, ``Node.refusal``) and a redirect."""
+    if mode not in _MODES:
+        abort(400)
+
+    def enter(node):
+        if _orchestrator().set_mode([node], _MODES[mode]):
+            return f"{node_key}: {node.refusal(_MODES[mode])}", "error"
+        return f"{node_key} {mode}", "success"
+    return _node_control(node_key, "_mode_control.html", enter)
+
+
+@bp.route("/nodes/set-mode-all/<mode>", methods=["POST"])
+@bp.route("/nodes/set-mode-group/<group>/<mode>", methods=["POST"])
+@login_required
+def set_bulk_mode(mode, group=None):
+    """The group mode control: put every node, or every node in
+    *group*, in maintenance or development, or (``normal``) lift
+    maintenance (``_enter_mode``)."""
+    return _bulk(_MODES, mode, group, _enter_mode)
+
+
+@bp.route("/nodes/edit/<path:node_key>", methods=["GET", "POST"])
+@login_required
+def node_edit(node_key):
+    """A node's page: desired state and maintenance, live status, which
+    library file it renders (the selector; a nodes.yaml edit), re-push
+    and one-off controls, and its updatable config values.  The config
+    text itself is edited in the library (/configs/edit/<path>)."""
+    registry = _registry()
+    node = registry.get_node(node_key)
+    if node is None:
+        flash(f"Node {node_key} not found", "error")
+        return redirect(url_for("web.dashboard"))
+
+    if request.method == "POST":
+        _check_csrf()
+        orchestrator = _orchestrator()
+        action = request.form.get("action", "push_config")
+
+        if action == "push_config":
+            orchestrator.submit_node(node_key, ChangeItem(ChangeType.RESYNC))
+            flash(f"Config re-push queued for {node_key}", "success")
+
+        elif action == "oneshot":
+            # A library file's text, started but never recorded as this
+            # node's config (see _run_oneshot).  The helper's JSON body
+            # is folded into a flash message since this caller is a
+            # form post.  The path is validated before it is read.
+            rel = request.form.get("config", "")
+            try:
+                path = library.file_path(registry, rel)
+            except ValueError as e:
+                flash(f"One-off not started: {e}", "error")
+                return redirect(url_for("web.node_edit", node_key=node_key))
+            if not path.is_file():
+                flash(f"One-off not started: no such config file {rel}", "error")
+                return redirect(url_for("web.node_edit", node_key=node_key))
+            body, status = _run_oneshot([node], path.read_text(), _audit_user())
+            if status == 400:
+                flash(body["error"], "error")
+            elif node_key in body["started"]:
+                flash(f"One-off {rel} started on {node_key} "
+                      f"(sha256 {body['sha256']}); nothing saved.",
+                      "success")
             else:
-                record(ok, message)
+                flash(f"One-off not started on {node_key}: "
+                      f"{body['skipped'][node_key]}", "error")
 
-        gevent.spawn(_stop_and_record)
-        flash("FPGA stop requested — the state below follows the shutdown.",
-              "success")
-    return redirect(url_for("web.fpga_page"))
+        elif action == "set_config":
+            # Which library file this node renders: a nodes.yaml edit,
+            # so a registry rebuild (see library.set_node_configs).
+            body, status = library.set_node_configs(
+                _registry(), _orchestrator(), [node], request.form.get("config") or None,
+                _audit_user())
+            if status == 200:
+                fresh = registry.get_node(node_key)
+                flash(f"{node_key} now renders {fresh.config_filename}; "
+                      "the registry was rebuilt, so every node is in "
+                      "maintenance mode.", "success")
+            else:
+                flash(body["error"], "error")
 
+        elif action == "update_config":  # updatable_config change
+            endpoint = request.form.get("endpoint", "")
+            raw_json = request.form.get("updatable_content", "")
+            try:
+                values = json.loads(raw_json)
+            except json.JSONDecodeError as e:
+                flash(f"Invalid JSON: {e}", "error")
+                return redirect(url_for("web.node_edit", node_key=node_key))
+            orchestrator.submit_node(node_key, ChangeItem(
+                ChangeType.UPDATABLE_CONFIG, endpoint=endpoint, values=values))
+            flash(f"Update queued for /{endpoint}", "success")
 
-@bp.route("/service/fpga/psu/<action>", methods=["POST"])
-@login_required
-def fpga_psu_control(action):
-    """Switch the crate supply through the F-engine service, from the
-    /fpga page.  The service refuses off and power-cycle while
-    fpga_master runs; its reason is shown.  A power cycle answers after
-    the boards' boot delay, so it runs in a greenlet."""
-    _check_csrf()
-    fengine = current_app.config.get("fengine_monitor")
-    fengine_cfg = current_app.config.get("fengine_cfg") or {}
-    monitor = current_app.config.get("fpga_monitor")
-    if (fengine is None or monitor is None or not fengine.configured
-            or not fengine_cfg.get("control", True)):
-        abort(403)
-    if action not in fengine.PSU_ACTIONS:
-        abort(404)
-    user = _audit_user()
-    name = f"supply {action}"
-    logger.warning(f"crate supply {action} requested by {user}")
+        return redirect(url_for("web.node_edit", node_key=node_key))
 
-    def record(ok, message):
-        (logger.error if ok is False else logger.info)(f"crate supply {action}: {message}")
-        monitor.record_action(name, user, ok, message)
-
-    busy = fengine_busy(fengine.to_dict())
-    if busy:
-        record(False, f"refused: {busy}")
-        flash(f"Crate supply {action} refused: {busy}.", "error")
-    elif action == "power-cycle":
-        record(None, "requested — in progress")
-        fengine.begin(name, user, record, returned=False)
-
-        def _cycle():
-            ok, message = fengine.psu_action(action)
-            fengine.finish_request(ok, message)
-            fengine.poll_once()
-
-        gevent.spawn(_cycle)
-        flash("Crate supply power cycle requested — the progress below follows it.", "success")
-    else:
-        ok, message = fengine.psu_action(action)
-        if ok and action in ("on", "off"):
-            # Followed until the boards have booted, or the output is off.
-            record(None, message)
-            fengine.begin(name, user, record)
-            fengine.poll_once()
+    # Extract updatable config blocks from the desired config (rendered
+    # base + stored overrides). Using desired_config instead of the live
+    # kotekan config means the UI still shows fields when a node is down
+    # or when a newly added updatable block hasn't been pushed yet.
+    # Pre-serialize to compact JSON strings so Jinja2 auto-escaping
+    # safely handles quotes inside HTML attributes.  A block too long for
+    # a text field (the gains) shows as its summary, without the form.
+    desired = node.desired_config
+    updatable_blocks = find_updatable_blocks(desired) if desired else {}
+    updatable_json, updatable_long = {}, {}
+    for endpoint, values in updatable_blocks.items():
+        text = json.dumps(values, separators=(",", ": "))
+        if len(text) <= FULL_MAX:
+            updatable_json[endpoint] = text
         else:
-            record(ok, message)
-        flash(f"Crate supply {action}: {message}", "success" if ok else "error")
-    return redirect(url_for("web.fpga_page"))
+            updatable_long[endpoint] = summarize_block(values)
+
+    # Other nodes rendering the same file: a save here is a save for
+    # them too, which the page says beside the file name.
+    direct, _ = registry.users_of(node.config_filename)
+    shared_with = [n.key for n in direct if n is not node]
+
+    return render_template(
+        "edit.html",
+        node=node,
+        node_key=node_key,
+        updatable_json=updatable_json,
+        updatable_long=updatable_long,
+        shared_with=shared_with,
+        config_files=registry.config_files(),
+        nlines=_journal_lines_arg(),
+        states=node_states(node),
+    )
 
 
-@bp.route("/service/fpga/gains/<action>", methods=["POST"])
+@bp.route("/nodes/partials/node-status/<path:node_key>")
 @login_required
-def fpga_gain_control(action):
-    """The digital gain run on the /fpga page.  ``run`` takes a session
-    to ``applied`` (the service stops fpga_master and programs the boards
-    itself), in a greenlet the page's poll follows; ``approve``,
-    ``approve-anyway`` and ``reject`` end it."""
-    _check_csrf()
-    if action not in ("run", "approve", "approve-anyway", "reject"):
+def partial_node_status(node_key):
+    """The edit page's status rows, rendered from the worker's last probe.
+
+    Deliberately no probe of its own: the node's worker is the only
+    writer of ``node.status``, and its cadence (``poll_interval`` while
+    reachable) already bounds how fresh this can be.
+    """
+    registry = _registry()
+    node = registry.get_node(node_key)
+    if node is None:
         abort(404)
-    fengine = current_app.config.get("fengine_monitor")
-    monitor = current_app.config.get("fpga_monitor")
-    fpga_cfg = current_app.config.get("fpga_cfg") or {}
-    if (fengine is None or monitor is None or not fengine.configured
-            or not fpga_cfg.get("control", True)):
-        abort(403)
-    user = _audit_user()
-    name = f"gain {action}"
-    logger.warning(f"digital gain {action} requested by {user}")
-    if action == "run":
-        fengine.poll_once()
-        state = fengine.to_dict()
-        blocked = fengine_busy(state, session=False) or fpga_start_blocked(state)
-        if not blocked and not gain_run_context(state)["can_run"]:
-            blocked = "a gain session is busy or waits for its review"
-        if blocked:
-            monitor.record_action(name, user, False, f"refused: {blocked}")
-            flash(f"Gain run refused: {blocked}.", "error")
-            return redirect(url_for("web.fpga_page"))
-        monitor.record_action(name, user, None, "requested — in progress")
-        # Marked before the greenlet runs, so a second click is refused.
-        fengine.mark_gain_run()
-
-        def _run_and_record():
-            ok, message = fengine.gain_chain()
-            (logger.info if ok else logger.error)(f"digital gain run: {message}")
-            monitor.record_action(name, user, ok, message)
-
-        gevent.spawn(_run_and_record)
-        flash("Gain run started — the steps below follow it.", "success")
-    else:
-        ok, message = fengine.gain_decide(action)
-        (logger.info if ok else logger.error)(f"digital gain {action}: {message}")
-        monitor.record_action(name, user, ok, message)
-        flash(f"Gain {action}: {message}", "success" if ok else "error")
-    return redirect(url_for("web.fpga_page"))
+    return render_template("_node_status.html", node=node, states=node_states(node))
 
 
-@bp.route("/service/fpga/gains/plot/<name>")
+#: How a kotekan log level is painted on the node page: errors and
+#: worse red, warnings amber, the rest plain.
+_LOG_LEVEL_TONES = {"EMERGENCY": "bad", "ALERT": "bad", "CRITICAL": "bad",
+                    "ERROR": "bad", "WARNING": "warn"}
+
+
+def _log_line(entry) -> dict:
+    """One entry of kotekan's ``/logs`` reply as the node page shows it:
+    the time to the millisecond in UTC, the level and its tone, the
+    text.  A field of the wrong type shows blank, never raises."""
+    if not isinstance(entry, dict):
+        entry = {}
+    ts, level, msg = entry.get("time"), entry.get("level"), entry.get("msg")
+    stamp = ""
+    if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+        try:
+            stamp = (time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ts))
+                     + f".{int(ts * 1000) % 1000:03d}")
+        except (ValueError, OverflowError, OSError):
+            pass
+    level = level if isinstance(level, str) else ""
+    return {"time": stamp, "level": level,
+            "msg": msg if isinstance(msg, str) else "",
+            "tone": _LOG_LEVEL_TONES.get(level)}
+
+
+@bp.route("/nodes/partials/node-logs/<path:node_key>")
 @login_required
-def fpga_gain_session_plot(name):
-    """One plot of the gain session under review, proxied from the
-    F-engine service.  The page's link carries a version, so the browser
-    may keep it."""
-    fengine = current_app.config.get("fengine_monitor")
-    png = fengine.gain_plot(name) if fengine is not None else None
-    if png is None:
+def partial_node_logs(node_key):
+    """The newest lines of kotekan's log buffer on one node.
+
+    A read of the node (``GET /logs``) per request, like the pipeline
+    partial, so it works in every mode; nothing the worker owns is
+    written.  kotekan sends its whole buffer (1000 lines at most) and
+    ``?lines=`` trims what is shown.
+    """
+    registry = _registry()
+    node = registry.get_node(node_key)
+    if node is None:
         abort(404)
-    return Response(png, mimetype="image/png",
-                    headers={"Cache-Control": "private, max-age=3600"})
+    nlines = _journal_lines_arg()
+    reply = node.get_logs()
+    lines = error = total = None
+    if isinstance(reply, dict):
+        error = reply["error"]
+    elif reply is not None:
+        total = len(reply)
+        lines = [_log_line(entry) for entry in reply[-nlines:]]
+    return render_template(
+        "_node_logs.html", node=node, node_key=node_key, lines=lines,
+        error=error, total=total, nlines=nlines,
+    )
 
 
-def _pdb_control_monitor():
-    """The PDB monitor, or abort 403 when control is off / absent."""
-    monitor = current_app.config.get("pdb_monitor")
-    pdb_cfg = current_app.config.get("pdb_cfg") or {}
-    if monitor is None or not pdb_cfg.get("control", True):
-        abort(403)
-    return monitor
-
-
-def _pdb_result(ok: bool, message: str):
-    """Reply to a power write.
-
-    From htmx (the normal path) the grid is swapped in place and the
-    outcome rides along as an out-of-band notice, so the page does not
-    reload and does not jump back to the top — the point of doing this
-    over htmx at all.  A plain form POST (no JS) still gets the old
-    flash-and-redirect, so the controls degrade rather than break.
-    """
-    if request.headers.get("HX-Request"):
-        return render_template("_service_pdb_result.html",
-                               ok=ok, message=message, **_pdb_context())
-    flash(f"PDB: {message}", "success" if ok else "error")
-    return redirect(url_for("web.power_analog_page"))
-
-
-@bp.route("/service/pdb/set", methods=["POST"])
+@bp.route("/pipeline/<path:node_key>")
 @login_required
-def pdb_control():
-    """Toggle one PDB channel from the /power/analog page."""
-    _check_csrf()
-    monitor = _pdb_control_monitor()
-    try:
-        bus = int(request.form["bus"])
-        board = int(request.form["board"])
-        chip = request.form["chip"]
-        channel = int(request.form["channel"])
-        on = request.form["state"] == "on"
-    except (KeyError, ValueError):
-        abort(400)
-    if not valid_channel_address(board, chip, channel):
-        abort(400)
-    logger.warning(
-        f"pdb: bus {bus} board {board} chip {chip} ch{channel} -> "
-        f"{'on' if on else 'off'} requested by "
-        f"{_audit_user()}")
-    ok, message = monitor.set_channel(bus, board, chip, channel, on)
-    return _pdb_result(ok, message)
+def node_pipeline_page(node_key):
+    """Full-page interactive pipeline view.
 
+    The graph pane fills the viewport (drag to pan, scroll to zoom,
+    Fit/1:1 buttons) and buffer nodes with ``peek_hold`` are clickable —
+    a click opens the live plot in a popup overlay pinned to the
+    bottom-right corner, so the graph keeps the whole viewport.  The SVG
+    is inlined after ``sanitize_pipeline_svg`` whitelist reconstruction.
 
-@bp.route("/service/pdb/set-group", methods=["POST"])
-@login_required
-def pdb_control_group():
-    """Power a whole chip, board, or SPI bus on or off.
-
-    Same audit trail as a single channel — one warning line naming the
-    scope and the operator — because this is the same write, just wider.
+    ``?layout=`` preselects an edge-routing preset (allowlisted against
+    PIPELINE_LAYOUTS) so a layout choice survives a refresh and can be
+    bookmarked; pipeline.js keeps the URL in step with the selector.
     """
-    _check_csrf()
-    monitor = _pdb_control_monitor()
-    form = request.form
-    try:
-        bus = int(form["bus"])
-        board = int(form["board"]) if form.get("board", "") != "" else None
-        on = form["state"] == "on"
-    except (KeyError, ValueError):
-        abort(400)
-    chip = form.get("chip") or None
-    if chip is not None and chip not in ("A", "B"):
-        abort(400)
-    if board is not None and board < 0:
-        abort(400)
-    if chip is not None and board is None:
-        abort(400)
-    scope = (f"bus {bus}" + (f" board {board}" if board is not None else "")
-             + (f" chip {chip}" if chip else ""))
-    logger.warning(
-        f"pdb: {scope} -> all {'on' if on else 'off'} requested by "
-        f"{_audit_user()}")
-    ok, message = monitor.set_group(bus, on, board=board, chip=chip)
-    return _pdb_result(ok, message)
+    registry = _registry()
+    node = registry.get_node(node_key)
+    if node is None:
+        flash(f"Node {node_key} not found", "error")
+        return redirect(url_for("web.dashboard"))
+    layout = request.args.get("layout", "")
+    if layout not in PIPELINE_LAYOUTS:
+        layout = "curves"
+    return render_template(
+        "pipeline.html", node=node, node_key=node_key,
+        layout=layout, layouts=list(PIPELINE_LAYOUTS),
+    )
 
 
-@bp.route("/service/pdb/set-row", methods=["POST"])
+@bp.route("/partials/node-pipeline-svg/<path:node_key>")
 @login_required
-def pdb_control_row():
-    """Power one polarization of a whole row of dishes on or off.
+def partial_node_pipeline_svg(node_key):
+    """Sanitized inline SVG for the full-page pipeline view.
 
-    The form names a row of the field layout ("A".."H", "RFI") and a
-    pol; both become channel addresses only through the channel map
-    (``pdbmap.row_entries``), so nothing the browser sent reaches the
-    controller.  Same audit line as the other bulk writes.
+    ``?layout=`` selects an edge-routing preset; the value is an
+    allowlist key into PIPELINE_LAYOUTS, never a raw dot argument.
     """
-    _check_csrf()
-    monitor = _pdb_control_monitor()
-    form = request.form
-    row = form.get("row", "")
-    pol = form.get("pol", "")
+    registry = _registry()
+    node = registry.get_node(node_key)
+    if node is None:
+        abort(404)
+    layout = request.args.get("layout", "curves")
+    layout_args = PIPELINE_LAYOUTS.get(layout, PIPELINE_LAYOUTS["curves"])
+    dot = node.get_pipeline_dot()
+    svg_markup = None
+    # Which buffers are clickable needs a second kotekan read, and it can
+    # fail on its own: distinguish "asked, got nothing" (buffers_ok, an
+    # idle kotekan or a pipeline with no peek_hold) from "couldn't ask"
+    # so the template doesn't leave the page promising amber buffers
+    # that were never marked.
+    buffers_ok = True
+    clickable = set()
+    if dot is not None:
+        svg = render_dot_svg(dot, layout_args=layout_args)
+        if svg is not None:
+            buffers = node.get_buffers()
+            buffers_ok = buffers is not None
+            clickable = {name for name, info in (buffers or {}).items()
+                         if isinstance(info, dict) and info.get("peek_hold")}
+            svg_markup = sanitize_pipeline_svg(svg, clickable, node_key)
+    return render_template(
+        "_node_pipeline_svg.html",
+        node_key=node_key, dot=dot, svg_markup=svg_markup,
+        buffers_ok=buffers_ok, clickable_count=len(clickable),
+    )
+
+
+@bp.route("/plot/<path:node_key>")
+@login_required
+def node_plot_page(node_key):
+    """Full-viewport live plot of one buffer.
+
+    The same panel the pipeline page opens in its corner overlay, given
+    the whole window: ``bufferplot.js`` renders into ``#buffer-plot``
+    either way, and the ``data-buffer`` attribute here is what tells it
+    to open full screen instead of waiting for a click.
+
+    The view — dimension dispositions, series selection, mode, zoom —
+    rides in the URL *fragment*, which is why nothing here parses it:
+    it never reaches the server, and the page is bookmarkable and
+    shareable without a round trip.  The buffer name is validated
+    against the same allowlist the data API uses before it is handed to
+    a template that puts it in an attribute.
+    """
+    registry = _registry()
+    node = registry.get_node(node_key)
+    if node is None:
+        flash(f"Node {node_key} not found", "error")
+        return redirect(url_for("web.dashboard"))
+    buffer_name = request.args.get("buffer", "")
+    if not _BUFFER_NAME_RE.fullmatch(buffer_name):
+        flash("Invalid buffer name", "error")
+        return redirect(url_for("web.node_pipeline_page", node_key=node_key))
+    return render_template(
+        "plot.html", node_key=node_key, title=buffer_name,
+        subtitle=node.key,
+        source_url=request.script_root + "/api/node-buffer-data/" + node_key
+                   + "?buffer=" + quote(buffer_name, safe=""),
+        source_id=node_key + "|" + buffer_name,
+        back_url=url_for("web.node_pipeline_page", node_key=node_key),
+        back_label="pipeline",
+    )
+
+
+@bp.route("/api/node-buffer-data/<path:node_key>")
+@localhost_or_login_required
+def api_node_buffer_data(node_key):
+    """Frame-data proxy for the live buffer plots (``bufferplot.js``).
+
+    ``?len=0`` returns kotekan's JSON reply as-is (frame descriptor,
+    metadata, frame id) — the plotter fetches it once to learn the
+    value type and extents.  ``?len>0`` (clamped, default 4 MiB)
+    returns the newest frame's leading bytes as raw
+    ``application/octet-stream`` — kotekan base64-encodes frame data
+    inside its JSON reply, so choco decodes here rather than making
+    the browser do it — with the frame id in ``X-Frame-Id`` so the
+    poller can spot a stalled pipeline serving the same held frame.
+
+    Errors are JSON: 400 bad buffer name / ``len``, 404 unknown node
+    or no full frame in the buffer, 502 kotekan unreachable or reply
+    malformed.
+    """
+    registry = _registry()
+    node = registry.get_node(node_key)
+    if node is None:
+        return {"error": f"Node '{node_key}' not found"}, 404
+    buffer_name = request.args.get("buffer", "")
+    if not _BUFFER_NAME_RE.fullmatch(buffer_name):
+        return {"error": "bad buffer name"}, 400
+    length, error = _len_arg()
+    if error:
+        return error
+
+    frame = node.get_buffer_frame(buffer_name, length=length)
+    if frame is None:
+        return {"error": "kotekan unreachable"}, 502
+    if frame.get("error"):
+        return {"error": frame["error"]}, 404
+    if length == 0:
+        dishlabels.fill_implicit_input_list(node.desired_config, frame)
+        beam.fill_search_image_hints(node.desired_config, frame, buffer_name)
+        return frame
+
+    encoded = frame.get("data")
+    if not isinstance(encoded, str) or frame.get("encoding") != "base64":
+        return {"error": "unexpected kotekan reply: no base64 frame data"}, 502
     try:
-        on = form["state"] == "on"
-    except KeyError:
-        abort(400)
-    if pol not in ("X", "Y"):
-        abort(400)
-    pdb_map = current_app.config["pdb_map"].get()
-    entries = row_entries(dish_layout(pdb_map), row, pol)
-    if entries is None:
-        abort(400)
-    scope = f"row {row} pol {pol}"
-    if not entries:
-        return _pdb_result(False, f"{scope}: no channels in the map")
-    logger.warning(
-        f"pdb: {scope} -> all {'on' if on else 'off'} "
-        f"({len(entries)} channels) requested by "
-        f"{_audit_user()}")
-    ok, message = monitor.set_channels([e.address for e in entries], on, scope)
-    return _pdb_result(ok, message)
+        raw = base64.b64decode(encoded)
+    except ValueError:
+        return {"error": "unexpected kotekan reply: bad base64 frame data"}, 502
+    resp = Response(raw, mimetype="application/octet-stream")
+    # int-check before echoing kotekan-supplied values into headers —
+    # Werkzeug rejects control characters with a 500, so don't let a
+    # malformed reply get that far.
+    frame_id = frame.get("frame_id")
+    frame_size = frame.get("frame_size")
+    resp.headers["X-Frame-Id"] = str(frame_id) if isinstance(frame_id, int) else ""
+    resp.headers["X-Frame-Size"] = str(frame_size) if isinstance(frame_size, int) else ""
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
-# --- JSON API endpoints for queue-based updates ---
+@bp.route("/nodes/edit", methods=["GET"])
+@login_required
+def nodes_edit():
+    """Render the nodes.yaml editor with drag-and-drop groups."""
+    registry = _registry()
+    groups: dict[str, list] = {}
+    for node in registry.nodes.values():
+        groups.setdefault(node.group, []).append(node)
+    return render_template("nodes.html", groups=groups,
+                           config_files=registry.config_files())
+
+
+@bp.route("/nodes/edit", methods=["POST"])
+@login_required
+def nodes_save():
+    """Validate the posted JSON structure, save nodes.yaml, and reload."""
+    _check_csrf_header()
+
+    try:
+        new_data = validate_nodes_payload(request.get_json(silent=True) or {},
+                                          _registry().configs_dir)
+    except ValueError as e:
+        return {"error": str(e)}, 400
+    try:
+        _orchestrator().apply_nodes_update(new_data)
+    except Exception as e:
+        logger.exception("Failed to apply nodes update")
+        return {"error": str(e)}, 500
+
+    flash("Node registry saved; all nodes placed in maintenance mode.",
+          "success")
+    return {"status": "ok"}
+
+
+# --- The JSON API the jobs and the CLI use -------------------------------------
+
 
 def _apply_update(nodes: list, data: dict, scope: dict) -> tuple[dict, int]:
     """One ``/update`` body applied to *nodes* (a group or a single node).
@@ -3036,20 +1855,12 @@ def update(group, node=None):
     return _apply_update(nodes, request.get_json(silent=True) or {}, scope)
 
 
-# --- One-off configs: start without recording ---
-
 _ONESHOT_SKIP_REASONS = {
     NodeStatus.DOWN: "unreachable",
     NodeStatus.STARTING: "starting",
     NodeStatus.STARTED: "running",
     NodeStatus.UNKNOWN: "unknown state",
 }
-
-
-def _audit_user() -> str:
-    """Who to name in an audit line: the session user, else the caller's
-    address (the localhost bypass has no session)."""
-    return getattr(current_user, "username", None) or request.remote_addr
 
 
 def _run_oneshot(nodes: list, content: str, user: str) -> tuple[dict, int]:
@@ -3134,8 +1945,6 @@ def oneshot(group, node=None):
     return _run_oneshot(nodes, data.get("config_content", ""), _audit_user())
 
 
-# --- JSON API endpoints for read-only status (localhost bypass) ---
-
 def _node_to_dict(node) -> dict:
     config, updatable = node_states(node)
     return {
@@ -3179,6 +1988,16 @@ def api_status():
     }
 
 
+def _trigger_log() -> trigger.TriggerLog:
+    """The trigger record, opened on first use (the state root is only
+    final once the app is configured)."""
+    log = current_app.config.get("trigger_log")
+    if log is None:
+        log = trigger.TriggerLog(_state_root() / "server" / "baseband_triggers.jsonl")
+        current_app.config["trigger_log"] = log
+    return log
+
+
 @bp.route("/metrics", methods=["GET"])
 def metrics():
     """Prometheus metrics (``choco.metrics``).
@@ -3202,422 +2021,6 @@ def metrics():
         state_unsaved=orchestrator.state_unsaved,
     )
     return Response(text, mimetype="text/plain; version=0.0.4")
-
-
-def _trigger_log() -> trigger.TriggerLog:
-    """The trigger record, opened on first use (the state root is only
-    final once the app is configured)."""
-    log = current_app.config.get("trigger_log")
-    if log is None:
-        log = trigger.TriggerLog(_state_root() / "server" / "baseband_triggers.jsonl")
-        current_app.config["trigger_log"] = log
-    return log
-
-
-#: Candidates listed on the incoherent beam page.
-BEAM_EVENTS = 20
-#: The beam page asks for new waterfall rows this often (ms): about one
-#: search pass, which is how often kotekan writes them.
-BEAM_POLL_MS = 300
-
-
-def _beam_cache(key: str, factory):
-    """A cache of the beam page's, made on first use."""
-    cache = current_app.config.get(key)
-    if cache is None:
-        cache = current_app.config[key] = factory()
-    return cache
-
-
-def _beam_candidates(stage: dict | None) -> dict:
-    """The search's newest events (``beam.read_candidates``), from the
-    file its block names; a note in ``error`` when there is none to read."""
-    path = stage.get("candidate_file") if stage else None
-    if not isinstance(path, str) or not path.startswith("/"):
-        return {"events": [], "clock": None,
-                "error": "no search with a candidate_file in any node's config"}
-    return _beam_cache("beam_events", beam.EventsCache).get(
-        path, lambda p: run_blocking(beam.read_candidates, p, BEAM_EVENTS, timeout=5))
-
-
-def _beam_events_context() -> dict:
-    _node, stage = beam.find_search(_registry().nodes.values())
-    return {"candidates": _beam_candidates(stage),
-            "hms": lambda ts: time.strftime("%H:%M:%S", time.gmtime(ts)) if ts else "?",
-            "now_ts": time.time()}
-
-
-@bp.route("/beam")
-@bp.route("/triggering")
-@login_required
-def beam_redirect():
-    """The page's addresses until 2026-12: Beam, then Triggering, which
-    held the relayed triggers too until they got a page of their own."""
-    return redirect(url_for("web.beam_page"))
-
-
-@bp.route("/incoherent")
-@login_required
-def beam_page():
-    """The incoherent beam: the newest events of its search, the live
-    waterfall of the samples the search sees (``choco.beam``), and the
-    eventmap job's map of every day's events."""
-    node, stage = beam.find_search(_registry().nodes.values())
-    buffer_name = stage.get("waterfall_buf") if stage else None
-    context = _service_page_context("eventmap", _service_registry()["eventmap"])
-    context.update(_beam_events_context())
-    return render_template(
-        "beam.html", node=node, has_waterfall=isinstance(buffer_name, str),
-        axis=beam.freq_axis(stage) if stage else None, poll_ms=BEAM_POLL_MS,
-        name="eventmap", nlines=_journal_lines_arg(),
-        has_map=(_state_root() / "eventmap" / EVENTMAP_IMAGES["eventmap"]).is_file(),
-        has_small_map=(_state_root() / "eventmap" / EVENTMAP_IMAGES["eventmap-small"]).is_file(),
-        **context)
-
-
-#: The eventmap job's maps in its state directory: the full one, which a
-#: click on the page's small one opens.
-EVENTMAP_IMAGES = {"eventmap": "eventmap.png", "eventmap-small": "eventmap-small.png"}
-
-
-@bp.route("/incoherent/<name>.png")
-@login_required
-def eventmap_png(name):
-    """One of the eventmap job's maps; 404 until it has drawn it.  The
-    name is looked up in an allowlist, never joined into a path."""
-    fname = EVENTMAP_IMAGES.get(name)
-    if fname is None:
-        abort(404)
-    return _send_png(_state_root() / "eventmap" / fname)
-
-
-@bp.route("/partials/incoherent/events")
-@login_required
-def partial_beam_events():
-    """The search's event list (htmx, every 5 s)."""
-    return render_template("_beam_events.html", **_beam_events_context())
-
-
-@bp.route("/incoherent/waterfall")
-@login_required
-def beam_waterfall():
-    """The waterfall's rows after row number ``after``, as raw int8,
-    oldest first (``beam.rows_after``); every held row without ``after``.
-
-    The headers give the number of the first row sent (``X-Beam-First``)
-    and of the newest row held (``X-Beam-Newest``), the column count, the
-    seconds per row and, when a candidate has dated the stream, the UTC
-    at which the newest row ends.  A browser
-    that asks again within the image's length misses no row; one that
-    was away longer sees the jump in ``X-Beam-First``.
-
-    Errors are JSON: 400 bad ``after``, 404 no search with a waterfall or
-    no frame yet, 502 kotekan unreachable or its reply malformed.
-    """
-    after = request.args.get("after")
-    if after is not None:
-        if not re.fullmatch(r"\d{1,18}", after):
-            return {"error": "bad after"}, 400
-        after = int(after)
-    node, stage = beam.find_search(_registry().nodes.values())
-    buffer_name = stage.get("waterfall_buf") if stage else None
-    if not isinstance(buffer_name, str) or not _BUFFER_NAME_RE.fullmatch(buffer_name):
-        return {"error": "no IncoherentBeamSearch with a waterfall_buf in any node's config"}, 404
-    got = _beam_cache("beam_frames", beam.FrameCache).get(node, buffer_name)
-    if "error" in got:
-        return {"error": got["error"]}, got["status"]
-    image = got["image"]
-    first, data = beam.rows_after(image, after)
-    resp = Response(data, mimetype="application/octet-stream")
-    resp.headers["X-Beam-First"] = str(first)
-    resp.headers["X-Beam-Newest"] = str(image["first"] + image["rows"] - 1)
-    resp.headers["X-Beam-Columns"] = str(image["columns"])
-    resp.headers["X-Beam-Row-Seconds"] = repr(image["step"] * beam.FPGA_SEQ_S)
-    path = stage.get("candidate_file")
-    end = beam.row_unix(_beam_cache("beam_events", beam.EventsCache).clock(path), image,
-                        image["first"] + image["rows"])
-    if end is not None:
-        resp.headers["X-Beam-End-Unix"] = f"{end:.3f}"
-    resp.headers["Cache-Control"] = "no-store"
-    return resp
-
-
-# --- Triggered dumps: the baseband triggers choco relayed --------------------
-
-def _triggers_context() -> dict:
-    """The trigger list, and the dumpplot and dumpfile jobs' outcomes for
-    each event (their ``state.json``, keyed by event id as a string).  The newest
-    plot is ``(event_id, beam)``, the beam None for a dump of the inputs
-    and the lowest for one of the beams."""
-    state = read_state_json(_state_root() / "dumpplot" / STATE_NAME) or {}
-    plots = state.get("events") if isinstance(state.get("events"), dict) else {}
-    plotted = []
-    for k, e in plots.items():
-        if not (isinstance(e, dict) and e.get("status") == "plotted" and k.isdigit()):
-            continue
-        beams = e.get("beams")
-        if isinstance(beams, dict):
-            numbers = sorted(int(b) for b in beams if isinstance(b, str) and b.isdigit())
-            if not numbers:
-                continue
-            plotted.append((e.get("plotted") or 0, int(k), numbers[0]))
-        else:
-            plotted.append((e.get("plotted") or 0, int(k), None))
-    newest = max(plotted, key=lambda p: p[:2]) if plotted else None
-    state = read_state_json(_state_root() / "dumpfile" / STATE_NAME) or {}
-    files = state.get("events") if isinstance(state.get("events"), dict) else {}
-    return {"triggers": list(reversed(_trigger_log().recent)), "plots": plots,
-            "dump_files": {k: e for k, e in files.items() if isinstance(e, dict)},
-            "newest_plot": newest[1:] if newest else None,
-            "utc": lambda ts: time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ts)),
-            "now_ts": time.time()}
-
-
-@bp.route("/triggers")
-@login_required
-def triggers_page():
-    """The baseband dump triggers choco relayed (``choco.trigger``),
-    newest first, refused ones too, with the dumpplot job's plots."""
-    context = _service_page_context("dumpplot", _service_registry()["dumpplot"])
-    context.update(_triggers_context())
-    return render_template("triggers.html", name="dumpplot", nlines=_journal_lines_arg(),
-                           **context)
-
-
-@bp.route("/triggers/<int:event_id>.png")
-@login_required
-def trigger_png(event_id):
-    """The dumpplot job's plot of one event's dump; 404 until drawn.  The
-    id is an integer by the route, so the path is the job's own."""
-    return _send_png(_state_root() / "dumpplot" / f"{event_id}.png")
-
-
-@bp.route("/triggers/<int:event_id>/<int:beam>.png")
-@login_required
-def trigger_beam_png(event_id, beam):
-    """The dumpplot job's plot of one beam of a beam dump; 404 until
-    drawn.  Both parts are integers by the route."""
-    return _send_png(_state_root() / "dumpplot" / f"{event_id}_{beam}.png")
-
-
-@bp.route("/partials/triggers")
-@login_required
-def partial_triggers():
-    """The trigger list (htmx, every 10 s)."""
-    return render_template("_triggers.html", **_triggers_context())
-
-
-@bp.route("/api/triggers", methods=["GET"])
-@localhost_or_login_required
-def api_triggers():
-    """Every forwarded trigger in brief (``trigger.summarize``), oldest
-    first: what the dumpplot job plots."""
-    return {"forwards": list(_trigger_log().forwards.values())}
-
-
-# --- Beams: the tracking beams' targets --------------------------------------
-
-def _targets_file() -> Path:
-    return _state_root() / "tracking" / tracking.TARGETS_NAME
-
-
-def _beams_context() -> dict:
-    """The Beams page: the targets (``choco.tracking``), the beam the
-    job's state gives each open one, the next day's timeline and the
-    job's status."""
-    registry = _service_registry()
-    svc = registry["tracking"]
-    error = None
-    try:
-        targets = tracking.read_targets(_targets_file())
-    except ValueError as e:
-        targets, error = [], str(e)
-    now = time.time()
-    tz = current_app.config.get("site_tz")
-    state = read_state_json(svc["state_file"]) or {}
-    beams = state.get("beams") if isinstance(state.get("beams"), dict) else {}
-    slots = {name: b.get("slot") for name, b in beams.items() if isinstance(b, dict)}
-    count, _names = tracking.occupancy(targets, now)
-    return {
-        "name": "tracking", "targets": tracking.rows(targets, now, slots, tz),
-        "targets_error": error, "timeline": tracking.timeline(targets, now, tz),
-        "most_open": count, "num_beams": tracking.NUM_BEAMS,
-        "default_half_window": tracking.DEFAULT_HALF_WINDOW_MIN,
-        "max_half_window": tracking.MAX_HALF_WINDOW_MIN,
-        "min_fixed_el": tracking.MIN_FIXED_EL_DEG,
-        "written": state.get("written") if isinstance(state.get("written"), list) else [],
-        "fmt_per_min": tracking.fmt_per_min,
-        "default_sum_bins": tracking.DEFAULT_SUM_BINS,
-        "default_fixed_sum_bins": tracking.DEFAULT_FIXED_SUM_BINS,
-        "default_truncation": tracking.DEFAULT_TRUNCATION,
-        "sum_bins_choices": [(k, tracking.fmt_cadence(k * tracking.INPUT_BIN_S))
-                             for k in (1, 2, 4, 8, 16, 32, 64, 128, 256, 1024, 4096)],
-        **_service_page_context("tracking", svc),
-    }
-
-
-@bp.route("/beams")
-@login_required
-def beams_page():
-    """The tracking beams: the targets, when each is followed, and the
-    job that points the beams (``choco.tracking``)."""
-    return render_template("beams.html", nlines=_journal_lines_arg(), **_beams_context())
-
-
-@bp.route("/partials/beams")
-@login_required
-def partial_beams():
-    """The page's live part (htmx, every 30 s)."""
-    return render_template("_beams.html", **_beams_context())
-
-
-@bp.route("/beams/<action>", methods=["POST"])
-@login_required
-def beams_edit(action):
-    """Add or replace a target (``set``) or a fixed pointing (``fix``),
-    switch one on or off (``enable``, ``disable``) or take one out
-    (``delete``).
-
-    The whole list is rewritten in the job's state directory, where the
-    job reads it on its next run.  A name is accepted for the last three
-    only if the list has it, and no edit is written that would hold more
-    windows open together than there are beams.  Login + CSRF, and one
-    audit line naming the operator, like the bffs flags.
-    """
-    _check_csrf()
-    if action not in ("set", "fix", "enable", "disable", "delete"):
-        abort(404)
-    path = _targets_file()
-
-    def done(ok: bool, message: str):
-        flash(f"Tracking beams: {message}", "success" if ok else "error")
-        return redirect(url_for("web.beams_page"))
-
-    try:
-        targets = tracking.read_targets(path)
-    except ValueError as e:
-        return done(False, f"the list was not rewritten: {e}")
-    name = request.form.get("name", "").strip()
-    names = [t["name"] for t in targets]
-    try:
-        if action in ("set", "fix"):
-            output = {"write": request.form.get("write", "on") == "on",
-                      "sum_bins": request.form.get("sum_bins", ""),
-                      "truncation": request.form.get("truncation", "")}
-            output = {k: v for k, v in output.items() if v != ""}
-            if action == "fix":
-                target = tracking.check_target({
-                    "name": name, "kind": "fixed",
-                    "ha_deg": request.form.get("ha") or 0,
-                    "dec_deg": request.form.get("dec", ""), "enabled": True, **output})
-                what = f"{target['name']} fixed at hour angle {target['ha_deg']:+g}, " \
-                       f"declination {target['dec_deg']:+g}"
-            else:
-                target = tracking.check_target({
-                    "name": name, "ra_deg": request.form.get("ra", ""),
-                    "dec_deg": request.form.get("dec", ""),
-                    "half_window_min": request.form.get("half_window_min")
-                    or tracking.DEFAULT_HALF_WINDOW_MIN,
-                    "enabled": True, **output})
-                what = f"{target['name']} set to {target['ra_deg']:g} {target['dec_deg']:+g}, " \
-                       f"±{target['half_window_min']:g} min"
-            what += (f", written every {tracking.fmt_cadence(tracking.cadence_s(target))} "
-                     f"with truncation {target['truncation']:g}" if target["write"]
-                     else ", not written")
-            if name in names:
-                target["enabled"] = targets[names.index(name)]["enabled"]
-                targets[names.index(name)] = target
-            else:
-                targets.append(target)
-        elif name not in names:
-            abort(400)
-        elif action == "delete":
-            del targets[names.index(name)]
-            what = f"{name} deleted"
-        else:
-            targets[names.index(name)]["enabled"] = action == "enable"
-            what = f"{name} {action}d"
-        refused = tracking.refusal(targets, time.time())
-        if refused:
-            return done(False, f"not saved: {refused}")
-        tracking.write_targets(path, targets)
-    except ValueError as e:
-        return done(False, f"not saved: {e}")
-    except OSError as e:
-        return done(False, f"could not write {path}: {e}")
-    logger.warning(f"tracking targets: {what}, requested by {_audit_user()} ({path})")
-    return done(True, f"{what}; the job applies it within a minute")
-
-
-def _trigger_targets(cfg: dict, req: dict) -> list[str]:
-    """The targets whose dumps *req* counts as (``trigger.beam_targets``),
-    from the beams the tracking job holds now."""
-    if not req.get("beamformed"):
-        return []
-    svc = _service_registry().get("tracking") or {}
-    state = read_state_json(svc.get("state_file")) if svc.get("state_file") else None
-    return trigger.beam_targets(cfg, req, (state or {}).get("beams"))
-
-
-@bp.route("/trigger/baseband", methods=["POST"])
-def trigger_baseband():
-    """A baseband dump trigger from an outside telescope, relayed by the
-    site proxy (``choco.trigger``).
-
-    No login: the caller is a machine.  It is admitted by the proxy's
-    address and the trigger secret, which opens nothing else, and the
-    route does not exist (404) until ``baseband_trigger`` is configured.
-    The request is checked, rebuilt and sent at once to every node of
-    the configured groups that is running and not in maintenance -- not
-    through the nodes' queues, where it could wait behind a restart.
-    The reply tells the sender counts only, never node names.
-    """
-    cfg = current_app.config.get("trigger_cfg")
-    if cfg is None:
-        abort(404)
-    if not trigger.authorized(cfg, request.remote_addr, request.headers.get(trigger.SECRET_HEADER)):
-        abort(403)
-    log = _trigger_log()
-    sender = request.headers.get(trigger.SENDER_HEADER, "")
-    if (request.content_length or 0) > trigger.MAX_BODY_BYTES:
-        log.record("malformed", sender=sender, error="body too large")
-        return {"error": "body too large"}, 413
-    try:
-        req = trigger.parse_request(request.get_data(cache=False), cfg, sender, time.time())
-    except trigger.Refused as e:
-        logger.warning(f"baseband trigger from {sender!r} refused ({e.reason}): {e}")
-        log.record(e.reason, sender=sender, error=str(e))
-        return {"error": str(e)}, 400
-    now = time.time()
-    size = trigger.dump_bytes(cfg, req)
-    refusal, fields = log.claim(req["event_id"], now, cfg, size,
-                                raw=not req.get("beamformed"), dm=req["dm"],
-                                targets=_trigger_targets(cfg, req))
-    if refusal:
-        log.record(refusal, sender=sender, event_id=req["event_id"], bytes=size)
-        if refusal == "duplicate":
-            return {"error": "this event_id was already forwarded"}, 409
-        retry = math.ceil(fields["retry_after_s"])
-        error = {"too_soon": "the nodes are busy with the dumps of earlier triggers",
-                 "daily_limit": "the daily data limit is reached",
-                 "beam_limit": f"a beam asked for has had its {cfg['max_beam_dumps']} "
-                               "dumps of the night"}[refusal]
-        return {"error": error, "retry_after_s": retry}, 429, {"Retry-After": str(retry)}
-
-    nodes = [n for n in _registry().nodes.values() if n.group in cfg["groups"]]
-    replies: dict[str, dict | None] = {}
-
-    def one(node):
-        replies[node.key] = node.trigger_baseband(req, cfg["node_timeout_s"])
-
-    gevent.joinall([gevent.spawn(one, n) for n in nodes])
-    accepted = sorted(key for key, reply in replies.items() if reply is not None)
-    logger.info(f"baseband trigger from {sender}: event {req['event_id']}, "
-                f"dm {req['dm']:g}, accepted by {len(accepted)} of {len(nodes)} nodes")
-    log.record("forwarded", sender=sender, event_id=req["event_id"], request=req,
-               nodes=replies, **fields)
-    return {"event_id": req["event_id"], "file_path": req["file_path"],
-            "nodes": len(nodes), "accepted": len(accepted)}, 202
 
 
 @bp.route("/api/nodes/status", methods=["GET"])
@@ -3669,109 +2072,3 @@ def api_config(group, node=None):
     if sample.desired_config is None:
         return {"error": sample.config_problem}, 503
     return sample.desired_config
-
-
-@bp.route("/api/configs", methods=["GET"])
-@localhost_or_login_required
-def api_configs():
-    """The config library: every file under configs_dir with the nodes
-    that render or include it (what /configs shows)."""
-    registry = _registry()
-    return {"files": [library.entry(registry, rel)
-                      for rel in registry.config_files()]}
-
-
-@bp.route("/api/configs/<path:name>", methods=["GET"])
-@localhost_or_login_required
-def api_config_get(name):
-    """One library file's text, with its users."""
-    registry = _registry()
-    try:
-        path = library.file_path(registry, name)
-    except ValueError as e:
-        return {"error": str(e)}, 400
-    if not path.is_file():
-        return {"error": f"No such config file: {name}"}, 404
-    return library.entry(registry, name) | {"content": path.read_text()}
-
-
-@bp.route("/api/configs/<path:name>", methods=["PUT"])
-@localhost_or_login_required
-def api_config_put(name):
-    """Write a library file (``{"content": ...}``), creating it if
-    needed, after the check the editor makes: every node that uses the
-    file must still render.  This is how a config reaches the configs
-    directory without a root shell (``choco config put``).  With
-    ``"pause": true`` the nodes the file re-renders are put in
-    maintenance first, as a pull does (those in normal mode: a node in
-    development does not run the library), so the write restarts
-    nothing until the operator lifts it; ``paused`` in the reply names
-    them."""
-    registry = _registry()
-    try:
-        library.file_path(registry, name)
-    except ValueError as e:
-        return {"error": str(e)}, 400
-    data = request.get_json(silent=True) or {}
-    content = data.get("content")
-    if not isinstance(content, str):
-        return {"error": "'content' must be a string"}, 400
-    pause = data.get("pause", False)
-    if not isinstance(pause, bool):
-        return {"error": "'pause' must be a boolean"}, 400
-    affected, error = library.check_save(registry, name, content)
-    if error:
-        return {"error": error}, 400
-    created = not (registry.configs_dir / name).exists()
-    paused, held = ([], {})
-    if pause:
-        paused, held = library.pause_normal(registry, _orchestrator(), affected)
-    library.write_file(registry, _orchestrator(), name, content, _audit_user())
-    return {"status": "saved", "path": name, "created": created,
-            "reloaded": affected, "paused": paused, "held": held}
-
-
-@bp.route("/api/configs/pull", methods=["POST"])
-@localhost_or_login_required
-def api_configs_pull():
-    """``choco config pull [-n]``: mirror the upstream config directory
-    into the library and report what changed as JSON; ``{"dry_run":
-    true}`` reports the plan and writes nothing."""
-    data = request.get_json(silent=True) or {}
-    return _library_pull(dry_run=bool(data.get("dry_run")))
-
-
-@bp.route("/api/pdb/map", methods=["GET"])
-@localhost_or_login_required
-def api_pdb_map():
-    """The master dish-input <-> power-channel table, plus its cross-check.
-
-    One table, served rather than copied: bffs's power source reads it
-    from here so choco's file stays the single authority for which
-    breaker feeds which feed.  ``check`` is the same comparison against
-    kotekan's ``dish_inputs`` that the /power/analog page shows, so a
-    consumer can refuse to act on a map kotekan disagrees with.
-    """
-    pdb_map = current_app.config["pdb_map"].get()
-    return {
-        "path": pdb_map.path,
-        "mtime": pdb_map.mtime,
-        "n_entries": pdb_map.n_entries,
-        "errors": pdb_map.errors,
-        "channels": pdb_map.to_list(),
-        "check": _pdb_cross_check(pdb_map),
-    }
-
-
-@bp.route("/api/files", methods=["GET"])
-@localhost_or_login_required
-def api_files():
-    """The same scan as /files, as JSON.  ``?refresh=1`` bypasses the cache.
-
-    Sizes are bytes and times are unix timestamps — the page's own
-    formatting is display, not data.
-    """
-    scan = _component("datafile_scan")
-    if scan is None:
-        return {"configured": False, "roots": []}
-    return scan.get(force=request.args.get("refresh") == "1")

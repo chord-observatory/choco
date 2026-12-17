@@ -578,7 +578,7 @@ notes all use the same tokens; ``.err`` / ``.t-bad`` / ``.t-warn`` /
 
 ``/api/status`` (localhost bypass) is the simple overall-health JSON: choco
 ``up``/``started_at``, one health string per service (from
-``web._status_summary`` / ``_services_health``, ``data`` among them), and node
+``web.api_status`` / ``_services_health``, ``data`` among them), and node
 counts including ``maintenance``.  The detailed per-node dump lives at
 ``/api/nodes/status``; the registry at ``/api/nodes``; a group's sample
 desired kotekan config at ``/api/config/<group>`` (bffs derives its feed

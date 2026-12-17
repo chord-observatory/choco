@@ -14,7 +14,7 @@ directory for the nodes to render.  "Pull chord from GitHub" on
    raw.githubusercontent.com at that commit, and the bytes are checked
    against the listing's sha before anything is written -- the listing's
    own ``download_url`` is never followed;
-4. the caller (``web._pull_library``) validates the fetched texts as one
+4. the caller (``web_configs._library_pull``) validates the fetched texts as one
    set through every node that renders or includes any of them, writes
    them, and removes the mirror directory's config files the listing no
    longer has -- except one a node still uses, which is kept and

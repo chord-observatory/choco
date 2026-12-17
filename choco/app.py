@@ -32,6 +32,8 @@ from .trigger import parse_config as parse_trigger_config
 from .upstream import DEFAULTS as _UPSTREAM_DEFAULTS, Upstream
 from .jobdetail import JOBS
 from .web import bp
+# Each area's routes register on bp when its module is imported.
+from . import web_beams, web_configs, web_files, web_fpga, web_power  # noqa: F401
 
 logger = logging.getLogger(__name__)
 

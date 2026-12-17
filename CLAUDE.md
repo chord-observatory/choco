@@ -49,7 +49,8 @@ which documents every key).  Console scripts: `choco-server` (the daemon) and
 choco/
 ├── app.py          # load_config, create_app, TLS, gevent server, `choco-server`
 ├── cli.py          # `choco`: stdlib client for the localhost JSON API
-├── web.py          # Flask blueprint: all routes and partials
+├── web.py          # the Flask blueprint: shared helpers, menu, sign-in, job pages, front page, X-engine pages, JSON API
+├── web_configs.py, web_files.py, web_fpga.py, web_power.py, web_beams.py   # the other page areas' routes, on the same blueprint (app.py imports them)
 ├── library.py      # the config library: entries, the save check (every user re-rendered), writes, the upstream pull
 ├── jobdetail.py    # the jobs choco shows (JOBS) and what each job's page summarises from its files (JOB_DETAILS; no Flask)
 ├── state.py        # Node (config state, queue, kotekan REST client), Registry

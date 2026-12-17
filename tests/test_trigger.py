@@ -330,7 +330,7 @@ def app(configs_dir, tmp_path, monkeypatch):
     app = create_app(config=cfg)
     app.config["TESTING"] = True
     app.config["state_dir"] = tmp_path / "state"
-    monkeypatch.setattr("choco.web.time.time", lambda: NOW)
+    monkeypatch.setattr("choco.web_beams.time.time", lambda: NOW)
     for node in app.config["registry"].nodes.values():
         node.mode = Mode.NORMAL
         node.status = NodeStatus.STARTED
