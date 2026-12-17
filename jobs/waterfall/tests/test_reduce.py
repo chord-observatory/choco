@@ -653,6 +653,28 @@ def test_read_diag_counts_masks_per_stream(tmp_path):
     json.dumps(d)                                                 # one JSON line
 
 
+def test_read_diag_follows_the_streams_of_an_upchannelized_file(tmp_path):
+    """Two fine channels a coarse one: channel i is stream (i // 2) mod 16."""
+    path = tmp_path / "v.h5"
+    make_file(path)
+    with h5py.File(path, "r+") as f:
+        f.create_dataset("index_map/freq_upchan_index", data=np.arange(64, dtype=np.uint32) % 2)
+        stream = (np.arange(64) // 2) % R.N_STREAMS
+        flags = np.ones((64, 4, 6), np.float32)
+        flags[stream == 5, 3, :] = 0
+        f.create_dataset("flags", data=flags)
+        frames = f["frames_added"][()]
+        frames[stream == 7, 0] = 0
+        f["frames_added"][...] = frames
+    axes = R.read_axes(path)
+    assert axes.upchan == 2 and list(axes.stream_of([0, 1, 2, 31, 32, 33])) == [0, 0, 1, 15, 0, 0]
+    d = R.read_diag(path, axes)
+    assert d["flag_live"] == [15, 16, 16, 16, 16, 16]
+    assert d["masked"] == {axes.labels[3]: [[0, 6, 1]]}
+    assert d["stream_masked"][5] == [1] * 6 and d["stream_masked"][7][0] == -1
+    assert d["missing"][7][0] == 10000 and d["missing"][6][0] == 0 and d["missing"][8][0] == 0
+
+
 def test_read_diag_without_the_datasets_says_less(vis_file):
     path, _ = vis_file
     d = R.read_diag(path, R.read_axes(path))

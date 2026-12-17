@@ -70,7 +70,8 @@ no numpy reaches the web process.
 **The masks are recorded beside the data.** Each file also gives one
 line of `diag.jsonl` (`reduce.read_diag`, ~10 KB, 0.1 s): per element
 and bin, how many X-engine streams masked it (from one chunk of
-`flags`, since channel i is stream i mod 16) among those that delivered;
+`flags`, since channel i is stream i mod 16; in an upchannelized file
+it is stream (i // U) mod 16, with U from `index_map/freq_upchan_index`) among those that delivered;
 per stream and bin, the RFI and packet-loss fractions, whether the RFI
 mask was on, and the share of channels with no frame; how many feeds
 each stream masked (a stream out of step missed or lagged a flag
@@ -223,7 +224,11 @@ in four):
 | the overview per file | 3.2 MB coarse + 128 KB matrix + 128 scanlines |
 | peak RSS | ~0.5 GB |
 
-`max_files_per_run` bounds the work, not the size.
+`max_files_per_run` bounds the work, not the size.  A root can have a
+smaller limit of its own (`max_files` in its `roots:` entry): the
+upchannelized files are 5.6 GB each and take about 2 min a file
+(measured 2026-12-17), and without a limit their backlog takes the run
+from the roots before it.
 
 ## Files
 

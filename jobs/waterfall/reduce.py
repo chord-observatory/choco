@@ -103,6 +103,18 @@ class Axes:
     times_ns: np.ndarray = None
 
     chunk_rows: int = DEFAULT_CHUNK_ROWS
+    #: Fine channels per coarse channel (kotekan's upchannelization factor;
+    #: 1 for an ordinary file): that many rows in a row are one stream's.
+    upchan: int = 1
+
+    def stream_of(self, freq_idx) -> np.ndarray:
+        """The X-engine stream behind each file channel."""
+        return (np.asarray(freq_idx, dtype=int) // self.upchan) % N_STREAMS
+
+    @property
+    def stream_rows(self) -> slice:
+        """The file's first channel of each stream, in stream order."""
+        return slice(0, N_STREAMS * self.upchan, self.upchan)
 
     @property
     def is_auto(self) -> np.ndarray:
@@ -133,6 +145,8 @@ def read_axes(path) -> Axes:
             labels=_element_labels(f),
             times_ns=times,
             chunk_rows=int(vis.chunks[0]) if vis.chunks else DEFAULT_CHUNK_ROWS,
+            upchan=(int(f["index_map/freq_upchan_index"][:].max()) + 1
+                    if "index_map/freq_upchan_index" in f else 1),
         )
 
 
@@ -690,14 +704,15 @@ def _quantize(mag: np.ndarray, ok: np.ndarray, lo_l, span) -> np.ndarray:
     return q
 
 
-def _feed_masks(f, n_el: int, n_time: int) -> np.ndarray | None:
+def _feed_masks(f, axes: Axes, n_el: int, n_time: int) -> np.ndarray | None:
     """``(N_STREAMS, n_el, n_time)`` bool, where each stream masked each
-    feed: ``flags == 0`` on the file's first channels (channel i is
-    stream i mod :data:`N_STREAMS`).  None for a file without the dataset."""
+    feed: ``flags == 0`` on the file's first channel of each stream
+    (``Axes.stream_rows``).  None for a file without the dataset."""
     fl = f.get("flags")
-    if fl is None or fl.shape[1:] != (n_el, n_time) or fl.shape[0] < N_STREAMS:
+    rows = axes.stream_rows
+    if fl is None or fl.shape[1:] != (n_el, n_time) or fl.shape[0] < rows.stop:
         return None
-    return fl[0:N_STREAMS] == 0
+    return fl[rows] == 0
 
 
 def fold_file(path, lo: np.ndarray, hi: np.ndarray, out: np.ndarray | None = None,
@@ -764,10 +779,10 @@ def fold_file(path, lo: np.ndarray, hi: np.ndarray, out: np.ndarray | None = Non
         valid = _validity(f, axes.n_freq, n_time)
         partners = {}
         if overview is not None and unmasked:
-            masked = _feed_masks(f, n_el, n_time)
+            masked = _feed_masks(f, axes, n_el, n_time)
             if masked is not None:
                 if valid is not None:
-                    masked &= valid[:N_STREAMS, None, :]           # no frame, no mask
+                    masked &= valid[axes.stream_rows, None, :]          # no frame, no mask
                 # each masked feed's cross products and the feed at their other end
                 cross = axes.input_a != axes.input_b
                 for e in np.flatnonzero(masked.any(axis=(0, 2))):
@@ -832,7 +847,7 @@ def fold_file(path, lo: np.ndarray, hi: np.ndarray, out: np.ndarray | None = Non
             ecnt = (inc @ flat_ok).reshape(n_el, nc, n_time)
             if partners:
                 # a masked feed is no partner: its products leave the other feed's mean
-                m = masked[sel.freq_idx[i:i + nc] % N_STREAMS]      # (nc, n_el, nt)
+                m = masked[axes.stream_of(sel.freq_idx[i:i + nc])]     # (nc, n_el, nt)
                 for e, (p, other) in partners.items():
                     w = m[:, e, None, :]
                     esum[other] -= (norm[:, p, :] * w).transpose(1, 0, 2)
@@ -907,18 +922,21 @@ def unquantize_unit(q: np.ndarray) -> np.ndarray:
 
 #: X-engine streams: file channel i comes from stream i mod this (the comb;
 #: checked against ``bad_feed_mask/stream_freq_id`` on the 2026-10-23 files).
+#: An upchannelized file has each coarse channel's fine channels in a row,
+#: so there it is (i // upchan) mod this (``Axes.stream_of``).
 N_STREAMS = 16
 
 #: The fractions in a diag record are integers in units of this.
 DIAG_UNIT = 1e-4
 
 
-def _per_stream(values: np.ndarray, live: np.ndarray, n_streams: int) -> list:
-    """``(n_freq, n_time)`` -> ``n_streams`` lists of per-bin means over
-    each stream's live channels, in :data:`DIAG_UNIT` (-1: none live)."""
+def _per_stream(values: np.ndarray, live: np.ndarray, streams: np.ndarray) -> list:
+    """``(n_freq, n_time)`` -> :data:`N_STREAMS` lists of per-bin means over
+    each stream's live channels, in :data:`DIAG_UNIT` (-1: none live);
+    ``streams`` names each channel's stream."""
     out = []
-    for s in range(n_streams):
-        v, ok = values[s::n_streams], live[s::n_streams]
+    for s in range(N_STREAMS):
+        v, ok = values[streams == s], live[streams == s]
         n = ok.sum(axis=0)
         with np.errstate(invalid="ignore", divide="ignore"):
             m = np.where(n > 0, np.where(ok, v, 0).sum(axis=0) / np.maximum(n, 1), np.nan)
@@ -946,8 +964,8 @@ def read_diag(path, axes: Axes) -> dict:
     the ``(n_freq, n_time)`` datasets, a few MB a file.
     ``flags[freq, element, time]`` is the per-feed mask kotekan applied
     (0 = masked: the bad feed mask bffs sets, equal to ``bad_feed_mask``
-    on the 2026-10-23 files).  Channel i is stream i mod
-    :data:`N_STREAMS`, so its first rows give every stream's view;
+    on the 2026-10-23 files).  The first channel of each stream
+    (``Axes.stream_rows``) gives every stream's view;
     ``masked`` counts, per element and bin, the streams that masked it
     among those that delivered (``flag_live``), so a stream that missed
     an update shows as a partial count.  The RFI and packet-loss masks
@@ -965,15 +983,16 @@ def read_diag(path, axes: Axes) -> dict:
         live = _validity(f, axes.n_freq, n_time)
         if live is None:
             live = np.ones((axes.n_freq, n_time), bool)
+        streams = axes.stream_of(np.arange(axes.n_freq))
         rec["missing"] = _per_stream((~live).astype(np.float32),
-                                     np.ones_like(live), ns)
+                                     np.ones_like(live), streams)
         for key, name in (("rfi", "frac_rfi"), ("pl", "frac_pl"),
                           ("rfi_on", "frac_rfi_first_stage_enabled")):
             if name in f and f[name].shape == (axes.n_freq, n_time):
-                rec[key] = _per_stream(np.nan_to_num(f[name][()].astype(np.float32)), live, ns)
-        rows = _feed_masks(f, len(labels), n_time)                 # (ns, n_el, n_time)
+                rec[key] = _per_stream(np.nan_to_num(f[name][()].astype(np.float32)), live, streams)
+        rows = _feed_masks(f, axes, len(labels), n_time)           # (ns, n_el, n_time)
         if rows is not None:
-            row_live = live[0:ns]                                  # (ns, n_time)
+            row_live = live[axes.stream_rows]                                # (ns, n_time)
             counts = (rows & row_live[:, None, :]).sum(axis=0)     # (n_el, n_time)
             rec["flag_live"] = [int(x) for x in row_live.sum(axis=0)]
             # per stream, how many feeds it masked: a stream out of step

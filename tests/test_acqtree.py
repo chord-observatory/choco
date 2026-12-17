@@ -53,6 +53,10 @@ def test_file_time():
 def test_normalize_roots():
     assert acqtree.normalize_roots(["/d/subset", {"path": "/e/full", "name": "f"}]) == [
         {"path": "/d/subset", "name": "subset"}, {"path": "/e/full", "name": "f"}]
+    assert acqtree.normalize_roots([{"path": "/d/upchan", "max_files": 2}]) == [
+        {"path": "/d/upchan", "name": "upchan", "max_files": 2}]
+    with pytest.raises(ValueError):
+        acqtree.normalize_roots([{"path": "/d/upchan", "max_files": 0}])
     with pytest.raises(ValueError, match="no roots"):
         acqtree.normalize_roots([])
     with pytest.raises(ValueError, match="no path"):

@@ -164,6 +164,16 @@ def test_the_newest_acquisition_gets_the_budget_first(tree, tmp_path):
     assert not (tmp_path / "wf" / "subset" / "acq_20260101_000000_000000000").exists()
 
 
+def test_a_root_keeps_to_its_own_share_of_the_run(tree, tmp_path):
+    """A root of large files must not take the whole run from the others."""
+    _, root = tree
+    cfg = W.load_config(write_cfg(
+        tmp_path, root, roots=[{"name": "subset", "path": str(root), "max_files": 1}]))
+    rep = W.run(cfg)
+    assert rep["files_rendered"] == 1 and rep["backlog"] == 2
+    assert rep["last_acquisition"].startswith("acq_20260202")
+
+
 def test_backlog_is_reported(tree, tmp_path):
     _, root = tree
     cfg = W.load_config(write_cfg(tmp_path, root, max_files_per_run=1))

@@ -9,6 +9,11 @@
 roots:
   - name: subset
     path: /mnt/cs00/data/kotekan_vis_files/subset
+  # The upchannelized files are 5.6 GB each, about 2 min of work a file:
+  # max_files is this root's share of a run, so the roots above keep up.
+  # - name: upchan
+  #   path: /mnt/cs00/data/kotekan_vis_files/upchan
+  #   max_files: 2
 
 # Where the images go.  A sibling of the data, not a subdirectory of each
 # acquisition: the acquisition directories are owned by the (NFS-squashed)

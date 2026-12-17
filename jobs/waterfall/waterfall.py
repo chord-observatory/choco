@@ -563,17 +563,20 @@ def run(cfg: dict, only_acq: str | None = None) -> dict:
             report["errors"].append(str(e))
             report["degraded"] = True
             continue
+        # a root of large files takes its own, smaller share of the run
+        root_budget = root.get("max_files") or budget
         for acq in acqs:
             if only_acq and acq != only_acq:
                 continue
             if expire.expired(cfg, Path(cfg["waterfalls_dir"]) / root["name"] / acq, acq,
                               cfg["keep_days"], time.time(), os.path.join(root["path"], acq)):
                 continue
-            n = process_acquisition(root, acq, cfg, budget, report)
+            n = process_acquisition(root, acq, cfg, min(budget, root_budget), report)
             if n:
                 report["acquisitions_touched"] += 1
                 report["files_rendered"] += n
                 budget -= n
+                root_budget -= n
 
     if only_acq is None:
         expire.run(cfg, report)

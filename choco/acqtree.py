@@ -94,8 +94,10 @@ def file_time(name: str) -> float | None:
 def normalize_roots(roots) -> list[dict]:
     """A job's ``roots:`` as ``[{"path", "name"}]``: an entry is a path or a
     mapping with ``path`` and an optional ``name`` (default: the path's
-    last component, the name the waterfall tree is keyed by).  Raises
-    ``ValueError`` for none at all or an entry without a path."""
+    last component, the name the waterfall tree is keyed by).  A mapping's
+    ``max_files`` (the waterfall job: files of this root folded per run) is
+    kept when given.  Raises ``ValueError`` for none at all or an entry
+    without a path."""
     if not roots:
         raise ValueError("no roots configured")
     out = []
@@ -106,6 +108,10 @@ def normalize_roots(roots) -> list[dict]:
             raise ValueError(f"root {r!r} has no path")
         out.append({"path": str(r["path"]),
                     "name": str(r.get("name") or Path(r["path"]).name)})
+        if r.get("max_files") is not None:
+            if int(r["max_files"]) < 1:
+                raise ValueError(f"root {r['path']}: max_files must be at least 1")
+            out[-1]["max_files"] = int(r["max_files"])
     return out
 
 
