@@ -759,7 +759,29 @@ def render_readme(a, st, gen_time):
              "(transits, fringes); [history] comes from the kotekan and choco history or from earlier "
              "audits; [inferred] comes from a neighbouring acquisition.*\n" % gen_time.strftime("%Y-%m-%d"))
 
-    # ---- time span
+    _time_span(L, a)
+    if a["samples"]:
+        _software(L, a)
+        _axis_and_labels(L, a)
+        _element_table(L, a, st)
+        _polarization(L, a)
+        _pointing(L, a)
+        _rfi(L, a)
+        _fringestop(L, a)
+        _bad_feeds(L, a, st)
+    _timeline_section(L, a)
+    return "\n".join(L) + "\n"
+
+
+def _config_groups(a):
+    """The X-engine config groups the notes describe, and whether they are
+    a neighbour's (this acquisition's files held none)."""
+    if not a["cx_groups"] and a.get("cx_groups_inferred"):
+        return a["cx_groups_inferred"], True
+    return a["cx_groups"], False
+
+
+def _time_span(L, a):
     L.append("## Time span\n")
     if a["n_files"] == 0:
         L.append("kotekan wrote no files.  The directory was made at %s.\n" % fmt_both(a["start_dir"]))
@@ -787,19 +809,11 @@ def render_readme(a, st, gen_time):
                 "%.0f %%" % (100 * x) for x in live))
         L.append("")
 
-    if not a["samples"]:
-        _timeline_section(L, a)
-        return "\n".join(L) + "\n"
 
-    # ---- software
+def _software(L, a):
     L.append("## Software and nodes\n")
-    at = a["attrs"]
     L.append("- recv kotekan: %s [file]" % (", ".join("`%s`" % v for v in a["recv_versions"]) or "not recorded"))
-    groups = a["cx_groups"]
-    inferred = False
-    if not groups and a.get("cx_groups_inferred"):
-        groups = a["cx_groups_inferred"]
-        inferred = True
+    groups, inferred = _config_groups(a)
     if a["cx_groups"]:
         L.append("- Number of X-engine (cx) configs in each sampled file: %s. [file]" % (
             ", ".join(str(sum(1 for c in s.get("configs", []) if "dpdkCore" in c["stages"])) for s in a["samples"])))
@@ -832,8 +846,10 @@ def render_readme(a, st, gen_time):
                 _na(g["rfi_sk_rfimask_sigmas"]), _na(g["rfi_mu_min"]), _na(g["rfi_mu_max"])))
         L.append("")
 
-    # ---- layout + labels
+
+def _axis_and_labels(L, a):
     L.append("## Element axis and labels\n")
+    at = a["attrs"]
     L.append("- %s elements, `n2_layout=%s`, `input_list` %s, `index_map/label` %s, `index_map/pol` %s. [file]" % (
         at.get("num_elements"), at.get("n2_layout"), "present" if at.get("input_list") else "absent",
         "absent" if a["samples"][0].get("im_label") is None else "%d entries" % len(a["samples"][0]["im_label"]),
@@ -843,7 +859,8 @@ def render_readme(a, st, gen_time):
             L.append("- %s [history: %s]" % (e["text"], e["source"]))
     L.append("")
 
-    # ---- per-element table
+
+def _element_table(L, a, st):
     L.append("### Per input\n")
     rev = REVERSED_FROM <= a["start_dir"] < REVERSED_TO
     L.append("Physical: the %s.  Sky response: the fractional increase of the autocorrelation at the %s "
@@ -873,14 +890,15 @@ def render_readme(a, st, gen_time):
             continue
         phys = (el["phys"] + el["pol"]) if el["pol"] else el["phys"]
         ew = "—" if x["ha"] is None or ha_ref is None else "%+.2f°" % ((x["ha"] - ha_ref) * cosd)
-        status = _status(el, x, a)
+        status = _status(el, x, a, st)
         L.append("| %d | `%s` | %s | %s | %s | %s | %s | %s |" % (
             i, el["file_label"], phys, pct(x["rise"]), ew,
             "—" if x["flagged"] is None else ("**yes**" if x["flagged"] else "no"),
             "—" if not x["auto"] or not auto_ref else "%.1f" % (x["auto"] / auto_ref), status))
     L.append("")
 
-    # ---- polarization
+
+def _polarization(L, a):
     L.append("## Polarization\n")
     for e in a["timeline"]:
         if e["topic"] == "polarization":
@@ -918,8 +936,10 @@ def render_readme(a, st, gen_time):
         L.append("- This acquisition has no bright transit that is usable for a cross-pol check.")
     L.append("")
 
-    # ---- pointing
+
+def _pointing(L, a):
     L.append("## Pointing\n")
+    at = a["attrs"]
     coel = at.get("dish_coelev_deg")
     if coel is not None:
         L.append("- Config: `dish_coelev_deg = %s`, thus Dec %+.1f for all dishes (`coelev_disp_deg` is 0 for all). [file]" % (
@@ -967,8 +987,10 @@ def render_readme(a, st, gen_time):
                  "sensitivity.")
     L.append("")
 
-    # ---- RFI
+
+def _rfi(L, a):
     L.append("## RFI flagging\n")
+    groups, inferred = _config_groups(a)
     if groups:
         for g in groups:
             nodes = ", ".join(g["nodes"]) if g["nodes"] else "%s build nodes" % g["kotekan_version"]
@@ -996,8 +1018,10 @@ def render_readme(a, st, gen_time):
             L.append("- %s [history: %s]" % (e["text"], e["source"]))
     L.append("")
 
-    # ---- fringestop
+
+def _fringestop(L, a):
     L.append("## Fringestopping\n")
+    groups, inferred = _config_groups(a)
     if not groups and a.get("neighbour_fringestop"):
         L.append("- These files contain no node config.  %s [inferred]" % a["neighbour_fringestop"])
     if groups:
@@ -1011,7 +1035,8 @@ def render_readme(a, st, gen_time):
             L.append("- %s [history: %s]" % (e["text"], e["source"]))
     L.append("")
 
-    # ---- bad feeds
+
+def _bad_feeds(L, a, st):
     L.append("## Bad-feed flagging\n")
     for e in a["timeline"]:
         if e["topic"] == "badfeed":
@@ -1062,9 +1087,6 @@ def render_readme(a, st, gen_time):
         L.append("- Hot inputs (autocorrelation more than 4 times the array median): %s. [file]" % ", ".join(hot))
     L.append("")
 
-    _timeline_section(L, a)
-    return "\n".join(L) + "\n"
-
 
 def _timeline_section(L, a):
     other = [e for e in a["timeline"] if e["topic"] in ("data", "software", "calibration")]
@@ -1079,7 +1101,7 @@ def _phys(el):
     return (el["phys"] + el["pol"]) if el["pol"] else el["phys"]
 
 
-def _status(el, x, a):
+def _status(el, x, a, st):
     if el["dish"].startswith("RFI"):
         return "RFI antenna"
     if x["hot"]:
@@ -1087,7 +1109,7 @@ def _status(el, x, a):
     if x["alive"] is False:
         return "**no sky signal**"
     if x["alive"]:
-        rises = [y["rise"] for y, e in zip(element_status_cache[a["name"]], a["axis"])
+        rises = [y["rise"] for y, e in zip(st, a["axis"])
                  if y["alive"] and e["dish"] and not e["dish"].startswith("RFI")]
         ref = median(rises)
         if ref and x["rise"] < 0.5 * ref:
@@ -1123,9 +1145,6 @@ def dish_ranges(ds):
         else:
             runs.append([d, k, d])
     return ", ".join(r[0] if r[0] == r[2] else "%s-%s" % (r[0], r[2]) for r in runs)
-
-
-element_status_cache = {}
 
 
 def info_yaml(a, st):
@@ -1185,8 +1204,5 @@ def render_all(names, root, work, newest=None, gen_time=None):
     for a in acqs:
         a["newest"] = a["name"] == newest
         st = element_status(a) if a["axis"] else []
-        element_status_cache[a["name"]] = st
-    for a in acqs:
-        st = element_status_cache[a["name"]]
         out.append((a["name"], render_readme(a, st, gen_time), info_yaml(a, st)))
     return out
