@@ -7,19 +7,15 @@ from __future__ import annotations
 
 import re
 
-from .tones import node_tone, worst_tone
-
-#: A node mode's word on its card and the card's tone, for the modes that
-#: show (normal shows nothing): the same words and tones as the templates'
-#: mode_word / mode_tone macros.
-_MODE_CARD = {"maintenance": ("maint", "maint"), "development": ("dev", "dev")}
-
+from .tones import mode_tone, mode_word, node_tone, worst_tone
 
 def _mode_card(state: dict | None, tone: str) -> tuple[str, str]:
     """The suffix for a node's status line and its card's tone: a node
     not in normal mode says so, and a healthy one takes the mode's tone."""
-    word, mode_tone = _MODE_CARD.get((state or {}).get("mode"), ("", tone))
-    return (f" · {word}" if word else ""), (mode_tone if tone == "ok" else tone)
+    mode = (state or {}).get("mode")
+    if mode not in ("maintenance", "development"):
+        return "", tone
+    return f" · {mode_word(mode)}", (mode_tone(mode) if tone == "ok" else tone)
 
 
 def _fmt_gbps(v) -> str:
@@ -251,7 +247,7 @@ def flow_diagram(view: dict, stages: dict, root: str = "") -> dict:
         h = hosts.get(g["name"]) or {"status": None}
         left, right = cx(g["cols"][0]) - colw / 2 + 4, cx(g["cols"][-1]) + colw / 2 - 4
         pline = f"{h['watts']:.0f} W" if h.get("watts") is not None else ""
-        suffix, tone = _mode_card(h, node_tone(h))
+        suffix, tone = _mode_card(h, node_tone((h or {}).get("status")))
         status = (h.get("status") or "not in nodes.yaml") + suffix
         card(left, ny, right - left, Y["node_h"], tone,
              [{"dy": 30, "text": g["name"], "cls": "fl-b"},
@@ -263,7 +259,7 @@ def flow_diagram(view: dict, stages: dict, root: str = "") -> dict:
              f"{root}/pipeline/{h['group']}/{g['name']}" if h.get("group") else None)
         # the link is the data the node sends, which no mode stops: its
         # health, not the card's mode tone
-        node_bottoms.append(((left + right) / 2, node_tone(h), g["name"]))
+        node_bottoms.append(((left + right) / 2, node_tone((h or {}).get("status")), g["name"]))
 
     # receiver(s) and files
     downstream = view.get("downstream") or []
@@ -279,7 +275,7 @@ def flow_diagram(view: dict, stages: dict, root: str = "") -> dict:
         rx_bps = h.get("rx_bps")
         line = " · ".join([short_build(h.get("branch"), h.get("version"))] +
                           ([f"receiving {rx_bps / 1e9:.2f} Gb/s"] if isinstance(rx_bps, (int, float)) else []))
-        suffix, tone = _mode_card(d, node_tone(d))
+        suffix, tone = _mode_card(d, node_tone((d or {}).get("status")))
         card(x, Y["recv"], _CARD_W, Y["recv_h"], tone,
              [{"dy": 20, "text": d["name"], "cls": "fl-b",
                "sub": (d.get("status") or "?") + suffix},

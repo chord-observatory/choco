@@ -3,7 +3,7 @@
    any, then the crate supply and fpga_master side by side, each with its
    readings and its controls, then the gain run.  Inside the status block, so its 5 s poll redraws it and
    the buttons follow the state. #}
-{% from "_service_macros.html" import monitor_tone, monitor_label, since, tag %}
+{% from "_service_macros.html" import since, tag %}
 {% set psu = fengine.psu %}
 {% set master = fengine.master %}
 {% set disc = fengine.boards %}

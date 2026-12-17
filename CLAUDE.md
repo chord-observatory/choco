@@ -72,7 +72,7 @@ choco/
 ├── instrument.py   # / (front page): wiring.csv, boards from kotekan's config, InstrumentMonitor, what the readings mean (overview)
 ├── devices.py      # the instrument page's device readers and parsers: node_exporter, the PDU and the Dell over SNMP, kotekan /metrics, the Arista's eAPI (show only)
 ├── flowchart.py    # where the front page's cards and links sit (flow_diagram)
-├── tones.py        # status as a tone and a word, for the menu's tags and the front page's cards (stdlib)
+├── tones.py        # a state's tone and word (monitor, job, node, mode, the DATA tag): template globals and Python's one rule (stdlib)
 ├── datafiles.py    # /files scan and the DATA badge probe (threadpooled NFS access)
 ├── archive.py      # ArchiveMonitor: what the remote archive holds, polled through the transfer host's verify socket, joined to the /files scan
 ├── waterfalls.py   # Read side of the waterfall image tree (hub-safe, cached)
@@ -345,8 +345,10 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   session cookie) and re-establishes the synthetic login per request.
 
 **UI palette** ([ui.md](docs/design/ui.md))
-- Status colour is a tone, never a hex value: templates call the `*_tone`
-  macros and `tag()` in `_service_macros.html`, which emit
+- Status colour is a tone, never a hex value: a state's tone has one
+  definition, in `choco/tones.py` (template globals, and what Python code
+  calls: never write a second mapping in a template), and `tag()` in
+  `_service_macros.html` emits
   `tag-ok|bad|warn|info|maint|dev|off` painted by the tokens in
   `static/choco.css` (loaded by `base.html` and the standalone pipeline and
   plot pages).  No hex literal for a state in a template, no brown, and the

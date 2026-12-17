@@ -14,7 +14,7 @@ from choco.flowchart import flow_diagram, short_build
 from choco.instrument import (InstrumentMonitor, Wiring, WiringFile, WiringRow, board_facts,
                               board_layout, board_state, in_port_state, link_problems, nic_state,
                               out_port_state, outlet_watts, overview, parse_wiring, transfer_state)
-from choco.tones import job_tone, job_word, worst_tone
+from choco.tones import job_tone, job_label, worst_tone
 from tests.helpers import login
 
 WIRING = """\
@@ -606,8 +606,8 @@ class TestJobs:
     def test_tone_and_word_follow_the_landing_macros(self):
         assert [job_tone(h) for h in ("ok", "degraded", "stale", "failed", "never_run", None)] == \
             ["ok", "warn", "warn", "bad", "off", "off"]
-        assert job_tone("unknown", running=True) == "info" and job_word("unknown", running=True) == "running"
-        assert job_word("never_run") == "not run"
+        assert job_tone("unknown", running=True) == "info" and job_label("unknown", running=True) == "running"
+        assert job_label("never_run") == "not run"
         assert worst_tone(["ok", "info", "warn"]) == "warn" and worst_tone([]) == "off"
 
 

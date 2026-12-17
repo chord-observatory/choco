@@ -334,10 +334,13 @@ neutral ``--surface``, and the grey brand mark.  Neutrals otherwise come
 from Pico's own variables (``--pico-muted-color``,
 ``--pico-muted-border-color``, ``--pico-background-color``) so they follow
 its themes.  Every pairing meets AA at the sizes used.  Templates never
-carry a hex literal for a state: the ``*_tone`` macros in
-``_service_macros.html`` (``monitor_tone``, ``job_tone``, ``source_tone``,
-``node_tone``) map each subsystem's health strings onto the six tones, and
-the ``tag()`` macro turns a tone into ``class="tag tag-<tone>"``.
+carry a hex literal for a state: ``choco/tones.py`` (``monitor_tone``,
+``job_tone``, ``node_tone``, the mode and DATA rules) maps each subsystem's
+health strings onto the tones, once, for the templates (they are template
+globals) and for the Python that builds the front page; until 2026-12 the
+templates had macros of their own, and the two had drifted (an idle node
+was grey in a table and yellow on the front page).  The
+``tag()`` macro turns a tone into ``class="tag tag-<tone>"``.
 ``_nodes_health`` still decides the strip's roll-up (all idle is ``warn``);
 ``node_tone`` makes a single idle node ``off``, since idle is a chosen
 state, not a warning.

@@ -1,7 +1,7 @@
 {# The switch page's live part: problems, sources, the board links, the
    X-engine links end to end, the other ports and the wiring table's
    state.  Swapped by the 5 s htmx poll on #switch. #}
-{% from "_service_macros.html" import monitor_tone, monitor_label, since, tag %}
+{% from "_service_macros.html" import since, tag %}
 {% set now = now_ts %}
 {% macro gbps(v) -%}{% if v is number %}{{ '%.1f' % (v / 1e9) }} Gb/s{% else %}—{% endif %}{%- endmacro %}
 {% macro gbps2(v) -%}{% if v is number %}{{ '%.2f' % (v / 1e9) }} Gb/s{% else %}—{% endif %}{%- endmacro %}

@@ -39,7 +39,8 @@ from .pipeline_svg import PIPELINE_LAYOUTS, render_dot_svg, sanitize_pipeline_sv
 from .powerdb import bus_grids, channel_state
 from .state import find_updatable_blocks, fits_block, Mode, NodeStatus, validate_nodes_payload
 from .sync import ChangeItem, ChangeType
-from .tones import ago, health_tone, job_tone, job_word, node_tone, worst_tone
+from .tones import (ago, data_tone, data_word, job_label, job_tone, mode_tone, mode_word,
+                    monitor_label, monitor_tone, node_tone, worst_tone)
 from .updatable import (endpoint_block, fleet_rows, FULL_MAX, node_states,
                         summarize as summarize_block, switch_values)
 
@@ -159,6 +160,10 @@ def _journal_lines_arg() -> int:
 
 bp.add_app_template_filter(human_bytes, "filesize")
 bp.add_app_template_filter(utc_minute, "utc_minute")
+# A state's tone and word, by the one rule (choco.tones), in every template.
+for _f in (monitor_tone, monitor_label, job_tone, job_label, node_tone, mode_tone, mode_word,
+           data_tone, data_word):
+    bp.add_app_template_global(_f)
 
 
 # --- The menu, and the health behind its tags ----------------------------------
@@ -950,10 +955,10 @@ def _instrument_stages(view, monitor, pdb, fpga, data) -> dict:
         pline = (f"answering · polled {ago(pdb.last_seen, now)}" if pdb.health == "ok"
                  else f"{pdb.health} · {pdb.error or ''}"[:60])
         cards.append({"name": "PDB controller", "sub": f"power_db {pdb.host}", "line": pline,
-                      "tone": health_tone(pdb.health), "href": root + "/power/analog",
+                      "tone": monitor_tone(pdb.health), "href": root + "/power/analog",
                       "title": f"power_db at {pdb.host}:{pdb.port}: {pdb.health}"
                                + (f" ({pdb.error})" if pdb.error else "")})
-        stages["pdb"] = {"title": "Feeds", "tone": health_tone(pdb.health),
+        stages["pdb"] = {"title": "Feeds", "tone": monitor_tone(pdb.health),
                          "word": f"{pdb.n_on}/{pdb.n_channels} on" if pdb.n_channels else pdb.health,
                          "href": root + "/power/analog", "notes": ["filled: powered", "red: bffs flagged"]}
     else:
@@ -978,7 +983,7 @@ def _instrument_stages(view, monitor, pdb, fpga, data) -> dict:
     if watts(CRATE_OUTLET):
         notes.append(watts(CRATE_OUTLET))
     stages["fpga"] = {"title": "CRS boards", "word": bword, "href": root + "/fpga", "notes": notes,
-                      "tone": btone if fstate.get("health") in ("ok", None) else health_tone(fstate.get("health"))}
+                      "tone": btone if fstate.get("health") in ("ok", None) else monitor_tone(fstate.get("health"))}
     mon = monitor.switch_monitor or {}
     eapi = (monitor.sources or {}).get("switch")
     snmp = (monitor.sources or {}).get("switch_snmp")
@@ -1014,11 +1019,11 @@ def _instrument_stages(view, monitor, pdb, fpga, data) -> dict:
                                   + [f"node_exporter {sum(1 for n in names if view['hosts'].get(n, {}).get('host_up'))}"
                                      f"/{len(names)}"]}
     rx = view["downstream"][0] if view["downstream"] else None
-    stages["recv"] = {"title": "Receiver", "tone": node_tone(rx), "word": (rx or {}).get("status") or "—",
+    stages["recv"] = {"title": "Receiver", "tone": node_tone((rx or {}).get("status")), "word": (rx or {}).get("status") or "—",
                       "href": root + "/nodes"}
     stages.update(_instrument_jobs(root))
     d = data.to_dict() if data is not None else None
-    stages["files"] = {"title": "Files", "tone": health_tone(d["health"]) if d and d["configured"] else "off",
+    stages["files"] = {"title": "Files", "tone": monitor_tone(d["health"]) if d and d["configured"] else "off",
                        "word": (d["health"] if d and d["configured"] else "—"), "href": root + "/files",
                        "line": f"full · subset · {d['n_ok']}/{d['n_roots']} roots readable" if d and d["configured"]
                        else "full · subset"}
@@ -1036,7 +1041,7 @@ def _gnss_card(view: dict, root: str) -> dict | None:
     # the switch's out is the node's in
     rates = [f"{word} {port['stats'][key] / 1e9:.2f}" for word, key in (("in", "out_bps"), ("out", "in_bps"))
              if key in port["stats"]]
-    tone = health_tone(monitor.health)
+    tone = monitor_tone(monitor.health)
     return {"name": name, "sub": "GNSS services", "port": port, "href": root + "/transits",
             "tone": worst_tone([tone, port["tone"]]),
             "line": f"forecast {monitor.health}" + (f" · {', '.join(rates)} Gb/s" if rates else ""),
@@ -1058,7 +1063,7 @@ def _instrument_jobs(root: str) -> dict:
         if name not in registry:
             return None
         h, label = health[name], registry[name]["label"]
-        word = job_word(h["health"], h.get("running"))
+        word = job_label(h["health"], h.get("running"))
         why = ([f"{label} result: {h['result']}" + (f" (exit {h['exit_status']})" if h.get("exit_status") else "")]
                if h.get("result") and h["result"] != "success" else [])
         why += h.get("reasons") or []
