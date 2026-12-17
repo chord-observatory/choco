@@ -16,7 +16,7 @@ from pathlib import Path
 import jinja2
 import yaml
 
-from .datafiles import utc_minute
+from .timefmt import utc_minute
 from .jobclient import write_text_atomic
 from .state import Mode, resolve_config_path
 from .upstream import UpstreamError

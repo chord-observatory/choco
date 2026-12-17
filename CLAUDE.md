@@ -72,6 +72,7 @@ choco/
 ├── instrument.py   # / (front page): wiring.csv, boards from kotekan's config, InstrumentMonitor, what the readings mean (overview)
 ├── devices.py      # the instrument page's device readers and parsers: node_exporter, the PDU and the Dell over SNMP, kotekan /metrics, the Arista's eAPI (show only)
 ├── flowchart.py    # where the front page's cards and links sit (flow_diagram)
+├── timefmt.py      # times and durations as the pages write them (stdlib)
 ├── tones.py        # a state's tone and word (monitor, job, node, mode, the DATA tag): template globals and Python's one rule (stdlib)
 ├── datafiles.py    # /files scan and the DATA badge probe (threadpooled NFS access)
 ├── archive.py      # ArchiveMonitor: what the remote archive holds, polled through the transfer host's verify socket, joined to the /files scan

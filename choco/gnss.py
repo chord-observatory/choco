@@ -29,7 +29,7 @@ import math
 import time
 
 from .http import fetch
-from .jobdetail import fmt_utc
+from .timefmt import fmt_hm, fmt_length, fmt_utc
 from .monitor import HttpMonitor
 
 SCHEMA = "chord-gnss-transit-windows/0"
@@ -218,25 +218,10 @@ def boresight_check(boresight: dict, coelev) -> str | None:
 
 # ---- reading a forecast for one moment ---------------------------------------
 
-def fmt_hm(ts, tz=None) -> str:
-    """``HH:MM`` in *tz* (UTC when None)."""
-    return dt.datetime.fromtimestamp(ts, tz or dt.timezone.utc).strftime("%H:%M")
-
 
 def _local(ts, tz):
     """``HH:MM`` in the site's zone, or None without one."""
     return fmt_hm(ts, tz) if tz is not None else None
-
-
-def fmt_length(seconds) -> str:
-    """``42 min``, ``1 h 05 min``, ``50 s``."""
-    seconds = max(0.0, float(seconds))
-    if seconds < 90:
-        return f"{seconds:.0f} s"
-    minutes = int(round(seconds / 60))
-    if minutes < 60:
-        return f"{minutes} min"
-    return f"{minutes // 60} h {minutes % 60:02d} min"
 
 
 def fmt_in(seconds) -> str:

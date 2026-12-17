@@ -31,6 +31,7 @@ import yaml
 
 from .jobclient import write_text_atomic
 from .observatory import SIDEREAL_DAY_S, SITE_LAT_DEG, SITE_LON_DEG, SOURCES
+from .timefmt import fmt_hm
 
 #: The tracking beams kotekan forms (``bb_num_beams`` in its
 #: ``telescope.j2``: the count the generated beamformer kernel is built
@@ -442,10 +443,6 @@ TL_SOURCES = ("Tau A", "Vir A", "Cyg A", "Cas A")
 TL_SPAN_S = 86400.0
 TL_LOOKBACK_S = 3600.0
 TL_TICK_S = 7200
-
-
-def fmt_hm(ts: float, tz=None) -> str:
-    return dt.datetime.fromtimestamp(ts, tz or dt.timezone.utc).strftime("%H:%M")
 
 
 def rows(targets: list[dict], now: float, slots: dict[str, int] | None = None,

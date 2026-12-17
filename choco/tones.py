@@ -121,9 +121,3 @@ def worst_tone(tones) -> str:
     return min(tones, key=order.index)
 
 
-def ago(ts, now: float) -> str:
-    """``12 s ago``, ``5 min ago``, ``3 h ago``; ``never`` without a time."""
-    if not ts:
-        return "never"
-    d = max(0, now - ts)
-    return f"{d:.0f} s ago" if d < 120 else f"{d / 60:.0f} min ago" if d < 7200 else f"{d / 3600:.0f} h ago"

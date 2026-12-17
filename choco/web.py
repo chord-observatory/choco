@@ -24,14 +24,14 @@ from flask import (abort, Blueprint, current_app, flash, redirect, render_templa
 
 from . import auth, beam, dishlabels, library, trigger
 from .auth import current_user, localhost_or_login_required, login_required, logout_user
-from .datafiles import human_bytes, utc_minute
+from .datafiles import human_bytes
 from .gnss import timeline as transit_timeline
 from .devices import CRATE_OUTLET, SWITCH_OUTLET
 from .flowchart import flow_diagram
 from .instrument import (board_layout, host_health, outlet_watts, overview as instrument_overview,
                          PAGE_POLL_S, transfer_state)
 from .jobclient import STATE_ROOT
-from .jobdetail import fmt_utc, JOB_DETAILS, job_manual_path, JOBS, MAPMAKER_IMAGES, same_path
+from .jobdetail import JOB_DETAILS, job_manual_path, JOBS, MAPMAKER_IMAGES, same_path
 from .jobstatus import job_logs, job_status, read_state_json, timer_status
 from .manualflags import toggle_manual_flag
 from .metrics import render as render_metrics
@@ -39,7 +39,8 @@ from .pipeline_svg import PIPELINE_LAYOUTS, render_dot_svg, sanitize_pipeline_sv
 from .powerdb import bus_grids, channel_state
 from .state import find_updatable_blocks, fits_block, Mode, NodeStatus, validate_nodes_payload
 from .sync import ChangeItem, ChangeType
-from .tones import (ago, data_tone, data_word, job_label, job_tone, mode_tone, mode_word,
+from .timefmt import ago, fmt_utc, utc_minute
+from .tones import (data_tone, data_word, job_label, job_tone, mode_tone, mode_word,
                     monitor_label, monitor_tone, node_tone, worst_tone)
 from .updatable import (endpoint_block, fleet_rows, FULL_MAX, node_states,
                         summarize as summarize_block, switch_values)

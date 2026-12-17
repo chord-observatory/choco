@@ -13,7 +13,8 @@ from flask import abort, current_app, flash, redirect, render_template, request,
 
 from .auth import localhost_or_login_required, login_required
 from .fengine import fengine_busy, fpga_board_rows, fpga_start_blocked, gain_run_context
-from .jobdetail import float_or_none, fmt_utc
+from .jobdetail import float_or_none
+from .timefmt import fmt_utc
 from .web import _audit_user, bp, _check_csrf, _component, _len_arg, logger, _transit_context
 
 @bp.route("/fpga")

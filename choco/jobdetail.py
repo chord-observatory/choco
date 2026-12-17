@@ -10,7 +10,6 @@ mid-render.  Nothing here reads the request or the app.
 """
 
 import logging
-import time
 from pathlib import Path
 
 from markupsafe import Markup
@@ -18,6 +17,7 @@ from markupsafe import Markup
 from .jobclient import CALIBRATION_ARCHIVE_GLOB, MANUAL_OVERRIDES_NAME, RUN_NAME, STATE_NAME
 from .jobstatus import EOP_STALE_AFTER_S, read_state_json
 from .manualflags import read_manual_flags
+from .timefmt import fmt_utc
 
 logger = logging.getLogger(__name__)
 
@@ -30,13 +30,6 @@ def file_mtime(path: Path | None) -> int | None:
         return int(path.stat().st_mtime)
     except OSError:
         return None
-
-
-def fmt_utc(ts) -> str | None:
-    """A unix time as 'YYYY-MM-DD HH:MM:SS UTC'; None for no time."""
-    if not ts:
-        return None
-    return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(ts))
 
 
 #: PNGs the mapmaker job writes, by the name the page requests them under:
