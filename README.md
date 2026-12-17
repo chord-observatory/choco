@@ -324,7 +324,7 @@ Buffers with `peek_hold` carry a persistent amber outline marking them clickable
 
 ### Edit Nodes (registry)
 
-The **Edit nodes** button on the dashboard opens `/nodes/edit`, a drag-and-drop editor for `nodes.yaml`. Each node has a name, a host, a port, the library file it renders and a **dev** box (`development: true`: the node rests in development, see the mode control). Saving rewrites the YAML, rebuilds the in-memory registry from scratch (dropping queued changes), then automatically puts **every** node into maintenance mode and re-runs state discovery so each node's started/idle flag is set from the live kotekan runtime rather than a cold default. Lift maintenance individually or via the cluster-wide control once you've reviewed the new layout. Config files on disk are *not* moved when nodes change groups — that's an operator task.
+The **Edit nodes** button on the dashboard opens `/nodes/edit`, an editor for `nodes.yaml`. The arrows on a group or a node move it up or down; a node at the top or the bottom of its group moves into the next group. Each node has a name, a host, a port, the library file it renders and a **dev** box (`development: true`: the node rests in development, see the mode control). Saving rewrites the YAML, rebuilds the in-memory registry from scratch (dropping queued changes), then automatically puts **every** node into maintenance mode and re-runs state discovery so each node's started/idle flag is set from the live kotekan runtime rather than a cold default. Lift maintenance individually or via the cluster-wide control once you've reviewed the new layout. Config files on disk are *not* moved when nodes change groups — that's an operator task.
 
 ### JSON API
 
