@@ -125,9 +125,20 @@ class TestPresence:
         # a poll keeps presence fresh and names the page it belongs to,
         # but is not an action
         action = me["last_action"]
-        client.get("/partials/menu", headers={"HX-Current-URL": "https://x/service/pdb"})
+        client.get("/partials/menu", headers={"HX-Request": "true", "HX-Current-URL": "https://x/service/pdb"})
         me = self._seen(app)["tester"]
         assert me["page"] == "/service/pdb" and me["last_action"] == action
+        # nor is what a page's script or an image asks for
+        client.get("/api/status", headers={"Accept": "*/*"})
+        assert self._seen(app)["tester"] == me
+
+    def test_a_page_is_named_as_the_menu_names_it(self):
+        from choco.web import _page_name
+        assert _page_name("/") == "Instrument"
+        assert _page_name("/fpga") == "F-engine"
+        assert _page_name("/nodes/edit/cx/cx52") == "X-engine cx/cx52"
+        assert _page_name("/nodes/edit") == "Node registry"
+        assert _page_name("/somewhere/else") == "/somewhere/else"
 
     def test_unauthenticated_and_static_requests_are_not_presence(self, client, app):
         client.get("/login")
@@ -145,8 +156,8 @@ class TestPresence:
         body = client.get("/partials/presence").data.decode()
         assert "tester" in body and "2 others" in body
         assert "alice (you)" not in body and "tester (you)" in body
-        assert "alice — service pdb, acting 3m ago" in body
-        assert "bob — nodes, page open" in body
+        assert "alice — Analog power, acting 3m ago" in body
+        assert "bob — X-engine, page open" in body
         assert "gone" not in body and "gone" not in app.config["presence"]
 
     def test_alone_shows_only_the_name(self, client, app):

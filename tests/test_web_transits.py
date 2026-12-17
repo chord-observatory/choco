@@ -64,7 +64,8 @@ class TestPage:
         login(client)
         assert client.get("/transits").status_code == 404
         assert client.get("/partials/transits").status_code == 404
-        assert client.get("/api/transits").status_code == 404
+        resp = client.get("/api/transits")
+        assert resp.status_code == 404 and "not configured" in resp.get_json()["error"]
 
     @responses.activate
     def test_a_watched_page_polls_a_stale_monitor(self, client, transits):

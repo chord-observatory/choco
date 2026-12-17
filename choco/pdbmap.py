@@ -222,6 +222,18 @@ def load_pdb_map(path) -> PdbMap:
     return PdbMap(path=p, entries=entries, errors=errors, mtime=mtime)
 
 
+def numbered_csv(text: str) -> tuple[list[int], csv.DictReader]:
+    """A hand-kept table's rows, with the file line each came from.
+
+    Blank lines and ``#`` comments are left out before the CSV is read,
+    so the first number is the header's line and the rest pair with the
+    reader's rows.
+    """
+    numbered = [(i, ln) for i, ln in enumerate(text.splitlines(), start=1)
+                if ln.strip() and not ln.lstrip().startswith("#")]
+    return [i for i, _ in numbered], csv.DictReader([ln for _, ln in numbered])
+
+
 def _parse(text: str) -> tuple[list[PdbMapEntry], list[str]]:
     """Rows and errors from the CSV body.
 
@@ -229,12 +241,9 @@ def _parse(text: str) -> tuple[list[PdbMapEntry], list[str]]:
     maintained by hand and wants section headings.  Line numbers in
     errors refer to the original file so they can be jumped to.
     """
-    numbered = [(i, ln) for i, ln in enumerate(text.splitlines(), start=1)
-                if ln.strip() and not ln.lstrip().startswith("#")]
-    if not numbered:
+    linenos, reader = numbered_csv(text)
+    if not linenos:
         return [], ["file is empty"]
-    linenos = [i for i, _ in numbered]
-    reader = csv.DictReader([ln for _, ln in numbered])
     fields = [(f or "").strip() for f in (reader.fieldnames or [])]
     missing = [c for c in _ADDRESS_COLUMNS if c not in fields]
     label_col = next((c for c in _LABEL_COLUMNS if c in fields), None)

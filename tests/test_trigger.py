@@ -59,6 +59,12 @@ class TestParseConfig:
         with pytest.raises(ValueError, match=word):
             trigger.parse_config({**BLOCK, **change})
 
+    def test_the_proxy_is_known_by_address_and_secret(self):
+        assert trigger.authorized(CFG, PROXY, SECRET)
+        assert trigger.authorized(CFG, f"::ffff:{PROXY}", SECRET)   # a dual-stack bind
+        assert not trigger.authorized(CFG, "10.220.1.14", SECRET)
+        assert not trigger.authorized(CFG, PROXY, "wrong")
+
     def test_the_secret_may_not_be_the_sign_in_secret(self):
         with pytest.raises(ValueError, match="must differ"):
             trigger.parse_config(BLOCK, proxy_secret=SECRET)

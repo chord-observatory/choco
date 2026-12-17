@@ -637,14 +637,24 @@ EOF
 
 cmd_test() {
     ensure_local_venv
-    "$SCRIPT_DIR/.venv/bin/pytest" "$SCRIPT_DIR/tests" -v "$@"
+    # Every suite runs, whatever the one before it did: a failure in one
+    # must not hide the others, and "-k" matches tests in one suite only
+    # (pytest exits 5 where it selects nothing).
+    local ini rc failed=0
+    run_suite() {
+        rc=0
+        "$@" || rc=$?
+        if [ "$rc" -ne 0 ] && [ "$rc" -ne 5 ]; then failed=1; fi
+    }
+    run_suite "$SCRIPT_DIR/.venv/bin/pytest" "$SCRIPT_DIR/tests" -v "$@"
     # Each job suite has its own pytest.ini (pythonpath, testpaths; two
     # jobs have a reduce.py, so they cannot share a rootdir), and every
     # job that has one runs: a new job's tests are not left out.
-    local ini
     for ini in "$SCRIPT_DIR"/jobs/*/pytest.ini; do
-        (cd "$(dirname "$ini")" && "$SCRIPT_DIR/.venv/bin/pytest" -v "$@")
+        cd "$(dirname "$ini")"
+        run_suite "$SCRIPT_DIR/.venv/bin/pytest" -v "$@"
     done
+    return "$failed"
 }
 
 cmd_lock() {

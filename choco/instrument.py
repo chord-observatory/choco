@@ -37,8 +37,6 @@ Stdlib only, apart from ``http.fetch`` for the requests.
 
 from __future__ import annotations
 
-import csv
-import io
 import logging
 import math
 import re
@@ -53,6 +51,7 @@ import gevent
 
 from .http import fetch
 from .monitor import PolledMonitor
+from .pdbmap import numbered_csv
 
 logger = logging.getLogger(__name__)
 
@@ -148,18 +147,17 @@ def parse_wiring(text: str) -> tuple[list[WiringRow], list[str]]:
     one typo costs one link, not the table."""
     rows: list[WiringRow] = []
     errors: list[str] = []
-    lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
-    reader = csv.DictReader(io.StringIO("\n".join(lines)))
+    linenos, reader = numbered_csv(text)
     need = {"switch_port", "crate_slot", "node", "nic_port"}
     if not reader.fieldnames or not need <= {f.strip() for f in reader.fieldnames}:
         return [], [f"header must name {', '.join(sorted(need))} (and optionally notes, peer_port)"]
     seen_port: set[str] = set()
     seen_slot: set[int] = set()
     seen_nic: set[tuple[str, int]] = set()
-    for n, raw in enumerate(reader, start=2):
+    for n, raw in zip(linenos[1:], reader):
         row = {(k or "").strip(): (v or "").strip() for k, v in raw.items()}
         port, slot, node, nic = (row.get(k, "") for k in ("switch_port", "crate_slot", "node", "nic_port"))
-        where = f"row {n}"
+        where = f"line {n}"
         if not _PORT_RE.match(port):
             errors.append(f"{where}: switch_port {port!r} is not EthernetN/M or etpN")
             continue

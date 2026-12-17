@@ -153,16 +153,26 @@ def _next_target() -> str:
 #
 # Per-user last-seen, in process (ephemeral like every other runtime fact):
 # any authenticated request is presence, a page load or a POST is an
-# action, and a partial poll (htmx) is neither more nor less than "has a
-# page open".  The nav shows the operator's own name and how many others
-# were active in the last PRESENCE_WINDOW_S, with the list in a tooltip.
+# action, and a request a page makes for itself (an htmx poll, a script's
+# fetch, an image) is neither more nor less than "has a page open".  The
+# nav shows the operator's own name and how many others were active in
+# the last PRESENCE_WINDOW_S, with the list in a tooltip.
 
 PRESENCE_WINDOW_S = 600
-_POLL_PREFIXES = ("/partials/", "/nodes/partials/")
+#: Under these a page's name carries the rest of the path (the node).
+_PAGE_DETAIL = ("/nodes/edit/", "/pipeline/", "/plot/")
 
 
 def _presence() -> dict:
     return current_app.config.setdefault("presence", {})
+
+
+def _is_page_load() -> bool:
+    """A browser's navigation asks for HTML; htmx says who it is, and a
+    script or an image asks for something else.  No ``Accept`` at all is
+    a person with curl."""
+    accept = request.headers.get("Accept")
+    return "HX-Request" not in request.headers and (accept is None or "text/html" in accept)
 
 
 @bp.before_app_request
@@ -172,40 +182,37 @@ def _note_presence():
     path = request.path
     if path.startswith("/static/"):
         return
-    poll = path.startswith(_POLL_PREFIXES)
-    if poll:
-        # the page the poll belongs to, from htmx's own header
-        page = request.headers.get("HX-Current-URL", "")
-        page = re.sub(r"^https?://[^/]+", "", page) or None
-    else:
+    action = request.method != "GET" or _is_page_load()
+    if request.method == "GET" and _is_page_load():
         page = path
+    else:
+        # the page the request belongs to, from htmx's own header
+        page = re.sub(r"^https?://[^/]+", "", request.headers.get("HX-Current-URL", ""))
+        page = page.removeprefix(request.script_root) or None
     now = time.time()
     entry = _presence().setdefault(current_user.username,
                                    {"last_seen": now, "last_action": None, "page": None})
     entry["last_seen"] = now
     if page:
         entry["page"] = page
-    if not poll:
+    if action:
         entry["last_action"] = now
 
 
-_PAGE_NAMES = (("/nodes/edit/", "node"), ("/nodes/edit", "edit nodes"),
-               ("/nodes", "nodes"), ("/configs", "configs"), ("/files", "files"), ("/switch", "switch"),
-               ("/waterfall", "waterfall"), ("/pipeline/", "pipeline"), ("/plot/", "plot"),
-               ("/service/", "service"), ("/", "instrument"))
-
-
 def _page_name(path: str | None) -> str:
-    """A short name for where someone is, from the path prefix."""
+    """Where someone is: the page's menu label, with the node on a node's pages."""
     if not path:
         return "?"
-    for prefix, name in _PAGE_NAMES:
+    path = path.split("?")[0]
+    if path == "/":
+        return "Instrument"
+    label = _MENU_LABELS.get(menu_active(path)[1])
+    if label is None:
+        return path
+    for prefix in _PAGE_DETAIL:
         if path.startswith(prefix):
-            if name in ("node", "pipeline", "plot", "service"):
-                rest = path[len(prefix):].split("?")[0].strip("/")
-                return f"{name} {rest}" if rest else name
-            return name
-    return path
+            return f"{label} {path[len(prefix):].strip('/')}"
+    return label
 
 
 def _active_users(now: float | None = None) -> list[dict]:
@@ -939,7 +946,7 @@ def api_node_buffer_data(node_key):
         return {"error": "unexpected kotekan reply: no base64 frame data"}, 502
     try:
         raw = base64.b64decode(encoded)
-    except Exception:
+    except ValueError:
         return {"error": "unexpected kotekan reply: bad base64 frame data"}, 502
     resp = Response(raw, mimetype="application/octet-stream")
     # int-check before echoing kotekan-supplied values into headers —
@@ -2947,7 +2954,7 @@ def api_transits():
     for a gain measurement), for anything that times a measurement."""
     monitor = _component("transit_monitor")
     if monitor is None:
-        abort(404)
+        return {"error": "the transit forecast is not configured"}, 404
     context = _transit_context()
     return {"health": context["monitor"], "summary": context["summary"], "forecast": monitor.forecast}
 

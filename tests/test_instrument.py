@@ -244,7 +244,7 @@ class TestWiring:
             "Ethernet16/1,8,,,",             # fine
         ])
         rows, errors = parse_wiring(text)
-        assert len(errors) == 8 and errors[0].startswith("row 8:")
+        assert len(errors) == 8 and errors[0].startswith("line 9:")
         assert rows[-1].switch_port == "Ethernet16/1"
 
     def test_refuses_a_table_without_its_header(self):
@@ -321,8 +321,8 @@ class TestStates:
         switch = {"Ethernet9/1": {"up": 1, "in_pps": 1.5e6}, "Ethernet10/1": {"up": 0},
                   "Ethernet1/1": {"up": 1, "out_pps": 4e5}, "Ethernet32/1": {"up": 1, "out_pps": 4e5}}
         nics = {("cx1", 0): {"up": 1, "pps": 4e5}, ("cx1", 1): {"up": 1, "pps": 2e5}}
-        out = link_problems(Wiring(rows, ["row 9: bad"]), switch, nics)
-        assert out[0] == "row 9: bad"
+        out = link_problems(Wiring(rows, ["line 9: bad"]), switch, nics)
+        assert out[0] == "line 9: bad"
         assert "Ethernet10/1 (crate slot 2): down" in out
         assert "Ethernet11/1 (crate slot 3): no data" not in out      # off is not a problem
         assert any(p.startswith("Ethernet32/1 sends 400 kpps but cx1 port 1 receives 200 kpps") for p in out)

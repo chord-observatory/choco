@@ -213,6 +213,8 @@ def authorized(cfg: dict, remote_addr: str | None, supplied: str | None) -> bool
         peer = ipaddress.ip_address(remote_addr or "")
     except ValueError:
         return False
+    if peer.version == 6 and peer.ipv4_mapped is not None:
+        peer = peer.ipv4_mapped      # a dual-stack bind, as auth.peer_address
     return peer == cfg["peer"] and bool(supplied) and hmac.compare_digest(
         supplied.encode("latin-1", "replace"), cfg["secret"].encode())
 

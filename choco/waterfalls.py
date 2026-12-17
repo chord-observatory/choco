@@ -836,6 +836,8 @@ class WaterfallStore:
         try:
             return run_blocking(read_png_head, str(directory / filename),
                                 timeout=READ_TIMEOUT_S)
+        except FileNotFoundError:
+            return None
         except Exception as exc:
             logger.warning(f"waterfalls: head of {filename}: {exc}")
             return None
@@ -1452,9 +1454,7 @@ def sheet_context(store, root: str, acq: str, node_versions: dict | None = None,
         when = _j2000_dt(times[-1], zone).strftime("%Y-%m-%d %H:%M:%S %Z")
         short = _j2000_dt(times[-1], zone).strftime("%m-%d %H:%M %Z")
     # an acquisition the job has not reached since the image existed has none
-    resolved = store.image_file(root, acq, ARRAY_SHARD, MATRIX_IMAGE)
-    head = store.image_head(root, acq, ARRAY_SHARD, MATRIX_IMAGE) \
-        if resolved and (resolved[0] / resolved[1]).is_file() else None
+    head = store.image_head(root, acq, ARRAY_SHARD, MATRIX_IMAGE)
     matrix = None
     if head and head.get("width") == n:
         # a tick at each board's first element: eight feeds a board
