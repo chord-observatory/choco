@@ -112,7 +112,7 @@ def fetch(method: str, url: str, *, timeout: float, retries: int = 0,
           verify: bool = True) -> Response:
     """One request, with *retries* further attempts after a failure.
 
-    *params* go into the query string, *json* is the body (sent as
+    *params* go into the query string (a list value as one pair an item), *json* is the body (sent as
     ``application/json``), *auth* is ``(user, password)`` for HTTP Basic,
     and ``verify=False`` accepts any certificate (the switch's own).
 
@@ -123,7 +123,7 @@ def fetch(method: str, url: str, *, timeout: float, retries: int = 0,
     already costs the timeout.  Raises ``OSError`` after the last attempt.
     """
     if params:
-        url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
+        url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params, doseq=True)
     sent = {"Accept": "*/*", "Accept-Encoding": "gzip, deflate", "User-Agent": "choco", **(headers or {})}
     body = None
     if json is not None:

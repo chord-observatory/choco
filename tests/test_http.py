@@ -82,6 +82,12 @@ def test_params_json_and_auth_are_sent(base):
     assert sent["headers"]["X-Extra"] == "1"
 
 
+def test_a_list_parameter_is_one_pair_an_item(base):
+    """node_exporter's ``collect[]``: sent as the list's repr, it answers 400."""
+    fetch("GET", f"{base}/metrics", timeout=5, params={"collect[]": ["netdev", "textfile"]})
+    assert Handler.seen[0]["path"] == "/metrics?collect%5B%5D=netdev&collect%5B%5D=textfile"
+
+
 def test_a_post_without_a_body_says_so(base):
     fetch("POST", f"{base}/x", timeout=5)
     assert Handler.seen[0]["headers"]["Content-Length"] == "0"
