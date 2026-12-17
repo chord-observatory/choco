@@ -275,6 +275,12 @@ which kept out any series of dumps, such as one of a pulsar's pulses.
   still get more than ``write_mb_s`` of the write.
 - ``max_gb_per_day`` (3000, about a tenth of cs00's free space in
   2026-12) caps the forwards of both kinds in the last 24 h.
+- ``max_beam_dumps`` (100, user, 2026-12-17) caps the dumps of one
+  tracking target in the last 12 h.  It counts by the target the
+  tracking job has on the beam, not by the beam's number, which several
+  targets share in a night; a beam without a target counts as itself.
+  12 h and not 24: transits are 23 h 56 min apart, so a day would count
+  the end of the last one against the start of this one.
 
 ``bytes`` and, for a dump of the beams, ``backlog_bytes`` or, for a dump
 of the inputs, ``busy_until`` are in the ``forwarded`` record and read back from it,

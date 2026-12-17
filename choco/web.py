@@ -4005,6 +4005,16 @@ def beams_edit(action):
     return done(True, f"{what}; the job applies it within a minute")
 
 
+def _trigger_targets(cfg: dict, req: dict) -> list[str]:
+    """The targets whose dumps *req* counts as (``trigger.beam_targets``),
+    from the beams the tracking job holds now."""
+    if not req.get("beamformed"):
+        return []
+    svc = _service_registry().get("tracking") or {}
+    state = read_state_json(svc.get("state_file")) if svc.get("state_file") else None
+    return trigger.beam_targets(cfg, req, (state or {}).get("beams"))
+
+
 @bp.route("/trigger/baseband", methods=["POST"])
 def trigger_baseband():
     """A baseband dump trigger from an outside telescope, relayed by the
@@ -4037,14 +4047,17 @@ def trigger_baseband():
     now = time.time()
     size = trigger.dump_bytes(cfg, req)
     refusal, fields = log.claim(req["event_id"], now, cfg, size,
-                                raw=not req.get("beamformed"), dm=req["dm"])
+                                raw=not req.get("beamformed"), dm=req["dm"],
+                                targets=_trigger_targets(cfg, req))
     if refusal:
         log.record(refusal, sender=sender, event_id=req["event_id"], bytes=size)
         if refusal == "duplicate":
             return {"error": "this event_id was already forwarded"}, 409
         retry = math.ceil(fields["retry_after_s"])
-        error = ("the nodes are busy with the dumps of earlier triggers"
-                 if refusal == "too_soon" else "the daily data limit is reached")
+        error = {"too_soon": "the nodes are busy with the dumps of earlier triggers",
+                 "daily_limit": "the daily data limit is reached",
+                 "beam_limit": f"a beam asked for has had its {cfg['max_beam_dumps']} "
+                               "dumps of the night"}[refusal]
         return {"error": error, "retry_after_s": retry}, 429, {"Retry-After": str(retry)}
 
     nodes = [n for n in _registry().nodes.values() if n.group in cfg["groups"]]

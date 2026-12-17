@@ -292,6 +292,8 @@ vis_files:
 #   sweep_s_per_dm: 0.158           # is read out, for this per pc cm^-3 of its DM (400 MHz to
 #                                   # 150 MHz), and written at raw_write_mb_s
 #   max_gb_per_day: 3000            # both kinds: one past this in the last 24 h is refused (429)
+#   max_beam_dumps: 100             # dumps of the beams: one past this for the same tracking
+#                                   # target in the last 12 h (one transit) is refused (429)
 #   node_timeout_s: 2               # one attempt per node; a late trigger is useless
 #   # kotekan's dump geometry, to size a request (config/chord/telescope.j2, pathfinder.j2):
 #   min_freq_mhz: 150               # the lowest channel; 0.1953125 MHz apart

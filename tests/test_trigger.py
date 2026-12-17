@@ -278,6 +278,28 @@ class TestTriggerLog:
         assert reason == "daily_limit" and fields["retry_after_s"] == pytest.approx(86200)
         assert _claim(log, 3, NOW + 86400, gb, cfg=cfg) is None
 
+    def test_the_limit_of_a_target(self, tmp_path):
+        """By target, across a restart, and free again for the next transit."""
+        path = tmp_path / "log.jsonl"
+        log, now = trigger.TriggerLog(path), time.time()
+        for i in range(100):
+            reason, fields = log.claim(i, now, CFG, 1, False, 0.0, ["Crab"])
+            assert reason is None
+            log.record("forwarded", event_id=i, **fields)
+        for log in (log, trigger.TriggerLog(path)):
+            reason, fields = log.claim(200, now + 600, CFG, 1, False, 0.0, ["B1937+21", "Crab"])
+            assert reason == "beam_limit"
+            assert fields["retry_after_s"] == pytest.approx(43200 - 600, abs=5)
+            assert log.claim(201, now + 600, CFG, 1, False, 0.0, ["B1937+21"])[0] is None
+            assert log.claim(202, now + 86164, CFG, 1, False, 0.0, ["Crab"])[0] is None
+
+    def test_the_targets_of_a_request(self):
+        held = {"Crab": {"slot": 8}, "fence 0": {"slot": 0}}
+        assert trigger.beam_targets(CFG, {"beamformed": True, "beams": [8, 9]}, held) \
+            == ["Crab", "beam 9"]
+        assert len(trigger.beam_targets(CFG, {"beamformed": True}, None)) == CFG["beams"]
+        assert trigger.beam_targets(CFG, {}, held) == []
+
     def test_the_budget_survives_a_restart(self, tmp_path):
         path = tmp_path / "log.jsonl"
         log = trigger.TriggerLog(path)
@@ -435,12 +457,16 @@ class TestRoute:
     @responses.activate
     def test_no_result_is_outside_the_counted_ones(self, app, client):
         _kotekan(app)
-        app.config["trigger_cfg"] = trigger.parse_config({**BLOCK, "max_gb_per_day": 30})
+        app.config["trigger_cfg"] = trigger.parse_config({**BLOCK, "max_gb_per_day": 30,
+                                                          "max_beam_dumps": 1})
         _post(client)                                              # forwarded, 28 GB
         _post(client)                                              # duplicate
         _post(client, body={**BODY, "event_id": 123457})           # too_soon
         _post(client, body={**BODY, "event_id": 123458, "duration_nano": 500_000_000,
                             "beamformed": True, "beams": [0, 1]})  # daily_limit, 7 GB
+        for event_id in (123459, 123460):                          # forwarded, beam_limit
+            _post(client, body={**BODY, "event_id": event_id, "duration_nano": 1_000_000,
+                                "dm_error": 0.0, "beamformed": True, "beams": [2]})
         _post(client, body={**BODY, "file_path": "../../etc"})     # malformed
         _post(client, body={**BODY, "dm": 1e9})                    # out_of_range
         _post(client, body={**BODY, "start_unix_seconds": 1})      # outside_window

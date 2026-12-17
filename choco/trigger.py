@@ -53,7 +53,7 @@ MAX_BEAMS = 64
 #: ``/metrics`` counts each from zero, so the first one after a start is
 #: an increase and not a new series (a rule on ``increase()`` sees it).
 RESULTS = ("forwarded", "malformed", "out_of_range", "unknown_sender",
-           "outside_window", "duplicate", "too_soon", "daily_limit")
+           "outside_window", "duplicate", "too_soon", "daily_limit", "beam_limit")
 
 DEFAULTS = {
     "peer": None,
@@ -69,6 +69,7 @@ DEFAULTS = {
     "max_backlog_gb": 145.0,    # ... and may not pass this
     "raw_write_mb_s": 300.0,    # a dump of the inputs is written at this rate
     "max_gb_per_day": 3000.0,   # both kinds, forwarded in the last 24 h
+    "max_beam_dumps": 100,      # of one tracking beam's target, in the last 12 h
     "sweep_s_per_dm": 0.158,    # a dump of the inputs is read out for this per pc cm^-3
     "node_timeout_s": 2.0,
     # kotekan's dump geometry (config/chord/telescope.j2 and pathfinder.j2)
@@ -92,6 +93,9 @@ METADATA_BYTES = 96
 KDM_S = 4.148808e3
 REF_FREQ_MHZ = 400.0
 DAY_S = 86400.0
+#: ``max_beam_dumps`` counts over this: a target transits once a sidereal
+#: day, so 12 h hold one transit and never a part of the one before.
+NIGHT_S = 43200.0
 
 _MIN_SECRET_LEN = 32
 _NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
@@ -155,7 +159,7 @@ def parse_config(raw, proxy_secret: str | None = None) -> dict | None:
                          f"got {value!r}")
     out["sweep_s_per_dm"] = float(value)
     for key in ("channels", "beams", "beam_frame_samples", "raw_frame_samples",
-                "raw_bytes_per_sample", "max_dump_samples"):
+                "raw_bytes_per_sample", "max_dump_samples", "max_beam_dumps"):
         value = cfg[key]
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ValueError(f"baseband_trigger.{key} must be a positive integer, got {value!r}")
@@ -188,6 +192,19 @@ def dump_bytes(cfg: dict, req: dict) -> int:
         samples = min(math.ceil(span * SAMPLE_RATE_HZ) + 1, cfg["max_dump_samples"])
         frames += -(-samples // frame) + 1
     return frames * frame_bytes
+
+
+def beam_targets(cfg: dict, req: dict, held) -> list[str]:
+    """Whose dumps *req* counts as: the target of each beam it asks for,
+    from the tracking job's *held* (its state's ``beams``: ``{name:
+    {"slot": n}}``), or ``beam n`` for a beam without one.  By target
+    because a night gives one beam number to several.  Empty for a dump
+    of the inputs."""
+    if not req.get("beamformed"):
+        return []
+    names = {b.get("slot"): name for name, b in held.items() if isinstance(b, dict)} \
+        if isinstance(held, dict) else {}
+    return [names.get(n, f"beam {n}") for n in req.get("beams", range(cfg["beams"]))]
 
 
 def authorized(cfg: dict, remote_addr: str | None, supplied: str | None) -> bool:
@@ -331,6 +348,7 @@ class TriggerLog:
         self._backlog = 0.0                 # bytes not yet written ...
         self._backlog_at = -math.inf        # ... at this time
         self._sent: deque[tuple[float, int]] = deque()   # (unix, bytes) of each forward
+        self._dumps: dict[str, deque[float]] = {}        # target -> unix of its beam dumps
         self._lock = threading.Lock()
         try:
             with open(self.path) as f:
@@ -353,6 +371,10 @@ class TriggerLog:
         if isinstance(busy_until, (int, float)):
             self._busy_until = max(self._busy_until, busy_until)
         unix = summarize(rec)["unix"]
+        targets = rec.get("targets")
+        if unix is not None and isinstance(targets, list):
+            for name in targets:
+                self._dumps.setdefault(str(name), deque()).append(unix)
         size, backlog = rec.get("bytes"), rec.get("backlog_bytes")
         if unix is None or not isinstance(size, int):
             return
@@ -361,7 +383,7 @@ class TriggerLog:
             self._backlog, self._backlog_at = float(backlog), unix
 
     def claim(self, event_id: int, now: float, cfg: dict, size: int, raw: bool,
-              dm: float) -> tuple[str | None, dict]:
+              dm: float, targets=()) -> tuple[str | None, dict]:
         """Mark *event_id*, a dump of *size* bytes, as forwarded at *now*,
         or say why not and in how many seconds to try again.
 
@@ -375,6 +397,9 @@ class TriggerLog:
           so neither waits for the other.
         - ``daily_limit``: both kinds together past ``max_gb_per_day`` in
           the last 24 h.
+        - ``beam_limit``: a dump of the beams for which one of *targets*
+          (:func:`beam_targets`) has had ``max_beam_dumps`` in the last
+          12 h (``NIGHT_S``).
 
         On success the second value holds the fields for the
         ``forwarded`` record, from which a restart reads the budget back;
@@ -386,6 +411,15 @@ class TriggerLog:
         with self._lock:
             if event_id in self._forwarded:
                 return "duplicate", {}
+            waits = []
+            for name in targets:
+                dumps = self._dumps.setdefault(name, deque())
+                while dumps and dumps[0] <= now - NIGHT_S:
+                    dumps.popleft()
+                if len(dumps) >= cfg["max_beam_dumps"]:
+                    waits.append(dumps[-cfg["max_beam_dumps"]] + NIGHT_S - now)
+            if waits:
+                return "beam_limit", {"retry_after_s": max(waits)}
             backlog = max(0.0, self._backlog - rate * max(0.0, now - self._backlog_at))
             if raw and now < self._busy_until:
                 return "too_soon", {"retry_after_s": self._busy_until - now}
@@ -403,6 +437,10 @@ class TriggerLog:
             self._forwarded.add(event_id)
             self._sent.append((now, size))
             fields = {"bytes": size}
+            for name in targets:
+                self._dumps[name].append(now)
+            if targets:
+                fields["targets"] = list(targets)
             if raw:
                 self._busy_until = (now + cfg["sweep_s_per_dm"] * dm
                                     + size / (cfg["raw_write_mb_s"] * 1e6))
