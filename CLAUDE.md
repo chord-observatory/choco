@@ -148,7 +148,7 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   writes `status`, `last_seen`, `version`, `error`, `live_updatable`,
   `live_base`.  Request handlers set the
   desired flags (`started`, the mode) through the `Orchestrator`
-  (`set_flag`, `set_mode`, `lift`: the only writers, because they save
+  (`set_started`, `set_mode`, `lift`: the only writers, because they save
   the state file) and enqueue a `POLL`; they never
   probe kotekan to write status themselves.  The worker's one write to
   the mode is the hold of a restored node, below, and it too goes

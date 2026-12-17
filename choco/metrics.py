@@ -219,9 +219,8 @@ def _job(g: Gauges, name: str, root: Path, health: dict | None) -> None:
     degraded = run.get("degraded") if "degraded" in run else state.get("degraded")
     g.add("choco_job_degraded_reasons", "Reasons the last run reported itself degraded.",
           _count(degraded), job=name)
-    fn = globals().get(f"_job_{name}")
-    if fn is not None:
-        fn(g, run, state, files)
+    if name in _JOB_NUMBERS:
+        _JOB_NUMBERS[name](g, run, state, files)
 
 
 def _job_eop(g: Gauges, run: dict, state: dict, files: dict) -> None:
@@ -313,6 +312,14 @@ def _job_acqnotes(g: Gauges, run: dict, state: dict, files: dict) -> None:
           _num(run.get("backlog")))
     g.add("choco_acqnotes_measured", "Acquisitions the last run measured.", _count(run.get("measured")))
     g.add("choco_acqnotes_written", "Notes the last run wrote.", _count(run.get("written")))
+
+
+#: Each job's own numbers, from the files ``_JOB_FILES`` names for it.
+_JOB_NUMBERS = {
+    "eop": _job_eop, "bffs": _job_bffs, "calibration": _job_calibration,
+    "waterfall": _job_waterfall, "mapmaker": _job_mapmaker,
+    "pointing": _job_pointing, "acqnotes": _job_acqnotes,
+}
 
 
 def _process(g: Gauges) -> None:

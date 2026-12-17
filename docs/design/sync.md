@@ -82,8 +82,8 @@ an addition the operator can ``config use``, and the next pull removes the
 old file (refusing the whole pull would deadlock: ``use`` wants the new file
 to exist).  Every write is on disk before the sync loop hears of any of
 them, so no node re-renders a half-pulled set.  Unlike a save, the pull puts
-the nodes it re-renders in maintenance first (``_set_flag``, the toggles'
-path; nodes already paused stay so, and the reply names the ones it paused),
+the nodes it re-renders in maintenance first (``Orchestrator.set_mode``, the
+toggles' path; nodes already paused stay so, and the reply names the ones it paused),
 so a pull never restarts anything: the new set is desired state the sync
 loop pushes when the operator lifts maintenance, one restart at a time of
 their choosing — the three-commit pathfinder update that motivated the pull
@@ -343,7 +343,7 @@ itself:
   was restarted at that hour on 12-03, 12-05 and 12-09 as well.
 
 Now each node's mode and ``started`` are written to
-``<state_dir>/server/node_state.json`` at every change (``set_flag``,
+``<state_dir>/server/node_state.json`` at every change (``set_started``,
 ``set_mode``, ``lift``, a registry rebuild, the hold below; the whole file
 each time, about a kilobyte) and ``Orchestrator.restore_node_state`` reads
 it once.  A node the file has no usable entry for, or a mode now refused

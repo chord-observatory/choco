@@ -1196,9 +1196,8 @@
     }
 
     function dimLabel(i) {
-        var name = plot.dimNames && plot.dimNames[i];
         var picked = plot.picks && plot.picks[i];
-        return (name ? name : "dim" + i) + " (" +
+        return dimName(i) + " (" +
                (picked ? picked.length + " of " + plot.dims[i] : plot.dims[i]) +
                ")";
     }
@@ -2905,17 +2904,12 @@
         if (!plot.observer)
             fetchData();
         plot.timer = setInterval(tick, pollMsFor(source));
-        if (!opts.noScroll)
-            root_scroll(container);
+        if (!opts.noScroll && container.scrollIntoView)
+            container.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
 
     function pollMsFor(source) {
         return source && source.pollMs ? source.pollMs : POLL_MS;
-    }
-
-    function root_scroll(node) {
-        if (node.scrollIntoView)
-            node.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
 
     document.addEventListener("click", function (e) {

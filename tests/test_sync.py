@@ -1015,7 +1015,7 @@ class TestModesAcrossRestart:
         assert not state_file.exists()
         orch.lift([cx1, recv1])
         orch.set_mode([cx2], Mode.DEVELOPMENT)
-        orch.set_flag([recv1], "started", True)
+        orch.set_started([recv1], True)
         assert json.loads(state_file.read_text()) == {"version": 1, "nodes": {
             "cx/cx1": {"host": "cx1.example", "port": 12048, "config": "cx/cx1.yaml",
                        "mode": "normal", "started": False, "hold": None},
@@ -1275,7 +1275,7 @@ class TestModesAcrossRestart:
         cx1 = orch.registry.get_node("cx/cx1")
 
         def probe():
-            orch.set_flag([cx1], "started", True)       # lands while the probe is out
+            orch.set_started([cx1], True)       # lands while the probe is out
             return NodeStatus.IDLE
 
         cx1.get_status = probe
@@ -1416,7 +1416,7 @@ class TestModesAcrossRestart:
                        cx_cx2=("normal", True))
         orch = self._start(configs_dir, state_file)
         cx1, cx2 = orch.registry.get_node("cx/cx1"), orch.registry.get_node("cx/cx2")
-        orch.set_flag([cx1], "started", False)
+        orch.set_started([cx1], False)
         orch.set_mode([cx2], Mode.MAINTENANCE)
         assert not cx1.restored and not cx2.restored
         self._probe(cx1, NodeStatus.STARTED, cx1.rendered_config)
@@ -1428,7 +1428,7 @@ class TestModesAcrossRestart:
         self._last_run(configs_dir, state_file, cx_cx1=("normal", True))
         orch = self._start(configs_dir, state_file)
         cx1 = orch.registry.get_node("cx/cx1")
-        orch.set_flag([cx1], "started", True)
+        orch.set_started([cx1], True)
         assert orch.set_mode([cx1], Mode.NORMAL) == []
         assert cx1.restored
         self._probe(cx1, NodeStatus.STARTED, {"num_elements": 64})
@@ -2064,7 +2064,7 @@ class TestRestartEndToEnd:
         self._until(lambda: len(orch._workers) == 3, "the workers run")
         nodes = orch.registry.nodes
         orch.lift(list(nodes.values()))
-        orch.set_flag([nodes["cx/cx1"], nodes["recv/recv1"]], "started", True)
+        orch.set_started([nodes["cx/cx1"], nodes["recv/recv1"]], True)
         self._until(lambda: fakes["cx1"].config and fakes["recv1"].config,
                     "choco has started cx1 and recv1")
         assert fakes["cx2"].starts == 0

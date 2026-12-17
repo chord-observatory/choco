@@ -540,8 +540,7 @@ class NodeWorker:
         desired = node.desired_config
         if desired is None:
             node.status = probe
-            node.error = (node.load_error
-                          or f"No config file ({node.config_filename})")
+            node.error = node.config_problem
             return
 
         # Refuse to push anything while a config file failed to load — the
@@ -815,25 +814,24 @@ class Orchestrator:
             for node in self.registry.nodes.values():
                 self._enqueue(node, item)
 
-    def set_flag(self, nodes, attr: str, value: bool) -> None:
-        """Set a desired flag (``started``) on *nodes* and wake each
-        node's worker with a POLL, so the change takes effect now rather
-        than at the node's next scheduled check (which for a backed-off
-        node is up to ``max_retry_interval`` away).  A value that changes
-        the flag ends the startup guard (``Node.restored``); one that
-        repeats it does not."""
+    def set_started(self, nodes, value: bool) -> None:
+        """Set ``started`` on *nodes* and wake each node's worker with a
+        POLL, so the change takes effect now rather than at the node's
+        next scheduled check (which for a backed-off node is up to
+        ``max_retry_interval`` away).  A value that changes the flag ends
+        the startup guard (``Node.restored``); one that repeats it does
+        not."""
         self.restore_node_state()
         for node in nodes:
-            if getattr(node, attr) != value:
-                setattr(node, attr, value)
+            if node.started != value:
+                node.started = value
                 node.restored = False
-            if attr == "started":
-                node.started_set = True
+            node.started_set = True
             self.submit_node(node.key, ChangeItem(ChangeType.POLL))
         self.save_node_state()
 
     def set_mode(self, nodes, mode: Mode) -> list[Node]:
-        """Put *nodes* in *mode* and wake their workers as ``set_flag``
+        """Put *nodes* in *mode* and wake their workers as ``set_started``
         does.  All or none: the nodes whose step is refused
         (``Node.refusal``) are returned and nothing changes."""
         self.restore_node_state()

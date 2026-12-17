@@ -99,7 +99,7 @@ def choco_group_nodes(choco_url: str, group: str,
     certificate goes unverified — same rules as the flag send in
     ``bffs.py``.
     """
-    data = _choco_get(choco_url, "/api/nodes", timeout)
+    data = get_json(choco_url, "/api/nodes", timeout=timeout)
     return list((data.get("groups") or {}).get(group) or [])
 
 
@@ -111,7 +111,7 @@ def choco_group_config(choco_url: str, group: str,
     ``dish_inputs`` table is what kotekan's bad-input mask is indexed
     against, so it is the naming authority for feed labels.
     """
-    return _choco_get(choco_url, f"/api/config/{group}", timeout)
+    return get_json(choco_url, f"/api/config/{group}", timeout=timeout)
 
 
 def choco_pdb_map(choco_url: str, timeout: float = 10.0) -> dict:
@@ -123,12 +123,7 @@ def choco_pdb_map(choco_url: str, timeout: float = 10.0) -> dict:
     payload also carries choco's ``check`` — the same comparison against
     kotekan's ``dish_inputs`` that the PDB page shows.
     """
-    return _choco_get(choco_url, "/api/pdb/map", timeout)
-
-
-def _choco_get(choco_url: str, path: str, timeout: float) -> dict:
-    """GET a choco JSON endpoint (localhost auth bypass, unverified TLS)."""
-    return get_json(choco_url, path, timeout=timeout)
+    return get_json(choco_url, "/api/pdb/map", timeout=timeout)
 
 
 def project(input_good: dict[str, bool], labels: np.ndarray) -> np.ndarray:

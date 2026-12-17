@@ -33,6 +33,8 @@ import sys
 import time
 from pathlib import Path
 
+import h5py
+import numpy as np
 import yaml
 
 from choco.jobclient import (Degraded, failure, setup_logging, single_run,
@@ -203,8 +205,6 @@ def clean_work(cfg: dict, now: float, keep: str | None = None) -> None:
 def band_channels(first_file: str, freq_range=None) -> dict:
     """The files' axes and the band's place in them, from the first file.
     *freq_range* names another band than `stage_configs.FREQ_RANGE`."""
-    import h5py
-    import numpy as np
 
     with h5py.File(first_file, "r") as fh:
         freq = fh["index_map/freq"][:]
@@ -243,7 +243,6 @@ def file_decomposition(files: list[str]):
     keep the two eigenpairs EigenCalibration reads; and the digital gains must
     not change in the night, because the eigenvectors have them in.
     """
-    import h5py
 
     masks, keys = set(), set()
     for ii, path in enumerate(files):
@@ -349,8 +348,6 @@ def frame_gains(work: Path, name: str, axes: dict):
     where it has a gain, ``gain_interp`` in the channels it does not.
     Returns the gains, their weights and the weights of the measured gains
     alone; all are 0 outside the band of *axes*."""
-    import h5py
-    import numpy as np
 
     headers = []
     for path in sorted(glob.glob(str(work / "header_*.pkl"))):
@@ -383,8 +380,6 @@ def write_kotekan_gains(work: Path, name: str, found: dict, axes: dict, source: 
     """The night's gains in kotekan's frame (`frame_gains`), with the low
     band's when *low_axes* names its place in the files; returns facts about
     them.  ``good_frac`` counts the measured gains of the band only."""
-    import h5py
-    import numpy as np
 
     k_gain, k_weight, measured_weight = frame_gains(work, name, axes)
     low_facts = {}
@@ -472,7 +467,6 @@ def run_low_band(work: Path, name: str, night: dict, first_file: str, ncfg: dict
     it and does not converge there.  Runs after the band, whose input map
     names the night's good inputs.
     """
-    import h5py
 
     with h5py.File(work / "inputmap.h5", "r") as fh:
         labels = [label.decode() for label in fh["index_map/input"]["correlator_input"]]

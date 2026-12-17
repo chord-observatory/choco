@@ -100,10 +100,6 @@ def _control_reply(partial: str, context: dict, notice: tuple[str, str] | None =
     return redirect(url_for("web.dashboard"))
 
 
-def _dashboard_reply():
-    return _control_reply("_dashboard_table.html", _dashboard_context())
-
-
 def _dashboard_context() -> dict:
     """The nodes, each node's config and updatable states (``states``, by
     key), and each node's server as the instrument monitor last read it:
@@ -675,23 +671,18 @@ def _node_control(node_key: str, partial: str, apply):
     return redirect(request.referrer or url_for("web.dashboard"))
 
 
-def _scope_nodes(group: str | None) -> list:
-    """The nodes a bulk route addresses: *group*'s, or every node."""
-    registry = _registry()
-    nodes = registry.in_group(group) if group is not None else list(registry.nodes.values())
-    if group is not None and not nodes:
-        abort(404)
-    return nodes
-
-
 def _bulk(words: dict, word: str, group: str | None, apply):
     """A bulk control: *apply(nodes, value)* with *word*'s value from
     *words* on every node, or on *group*'s; the dashboard table back."""
     _check_csrf()
     if word not in words:
         abort(400)
-    apply(_scope_nodes(group), words[word])
-    return _dashboard_reply()
+    registry = _registry()
+    nodes = registry.in_group(group) if group is not None else list(registry.nodes.values())
+    if group is not None and not nodes:
+        abort(404)
+    apply(nodes, words[word])
+    return _control_reply("_dashboard_table.html", _dashboard_context())
 
 
 def _enter_mode(nodes, mode: Mode):
@@ -711,7 +702,7 @@ def set_node_started(action, node_key):
         abort(400)
 
     def want(node):
-        _orchestrator().set_flag([node], "started", _STARTED_ACTIONS[action])
+        _orchestrator().set_started([node], _STARTED_ACTIONS[action])
         return f"{node_key} {'started' if node.started else 'idle'}", "success"
     return _node_control(node_key, "_start_control.html", want)
 
@@ -722,7 +713,7 @@ def set_node_started(action, node_key):
 def set_started(action, group=None):
     """Set every node, or every node in *group*, to started or idle."""
     return _bulk(_STARTED_ACTIONS, action, group,
-                 lambda nodes, on: _orchestrator().set_flag(nodes, "started", on))
+                 lambda nodes, on: _orchestrator().set_started(nodes, on))
 
 
 @bp.route("/nodes/set-mode/<mode>/<path:node_key>", methods=["POST"])
@@ -2129,7 +2120,7 @@ def partial_service_logs(name):
     )
 
 
-def _choco_detail(state, run, svc) -> dict:
+def _choco_detail() -> dict:
     """choco's own page: the live registry, no state file."""
     registry = _registry()
     counts = _node_counts(registry)
@@ -2144,10 +2135,6 @@ def _choco_detail(state, run, svc) -> dict:
     }
 
 
-#: Each service's summariser (``jobdetail.JOB_DETAILS`` plus choco's own).
-_SERVICE_DETAILS = {"choco": _choco_detail, **JOB_DETAILS}
-
-
 def _service_detail(name: str, svc: dict) -> dict | None:
     """Per-service extras for the /service/<name> page.
 
@@ -2156,7 +2143,9 @@ def _service_detail(name: str, svc: dict) -> dict | None:
     summarized from the live registry.  A state file with unexpected
     contents must degrade to "no summary", never break the page.
     """
-    summarize = _SERVICE_DETAILS.get(name)
+    if name == "choco":
+        return _choco_detail()
+    summarize = JOB_DETAILS.get(name)
     if summarize is None:
         return None
     try:
@@ -2426,13 +2415,6 @@ def _pdb_buses(monitor) -> list[dict]:
 PDB_LAYOUTS = ("bulkhead", "dish")
 
 
-def _pdb_layout_name() -> str:
-    """The requested grid layout, defaulting to bulkhead for anything
-    not in PDB_LAYOUTS -- the name only picks a template branch."""
-    name = request.values.get("layout", "")
-    return name if name in PDB_LAYOUTS else PDB_LAYOUTS[0]
-
-
 def _pdb_dish_grid(pdb_map, buses: list[dict]) -> dict:
     """The field layout (pdbmap.dish_layout) joined with the live states.
 
@@ -2492,7 +2474,9 @@ def _pdb_context() -> dict:
     # the next render without a restart.
     pdb_map = current_app.config["pdb_map"].get()
     buses = _pdb_buses(monitor)
-    layout = _pdb_layout_name()
+    # the name only picks a template branch: anything unknown is the first
+    layout = request.values.get("layout", "")
+    layout = layout if layout in PDB_LAYOUTS else PDB_LAYOUTS[0]
     return {
         "pdb": monitor.to_dict(),
         "buses": buses,
@@ -3430,7 +3414,7 @@ def _apply_update(nodes: list, data: dict, scope: dict) -> tuple[dict, int]:
         if not isinstance(value, bool):
             return {"error": f"{attr} must be a boolean"}, 400
         if attr == "started":
-            _orchestrator().set_flag(nodes, "started", value)
+            _orchestrator().set_started(nodes, value)
         else:
             _enter_mode(nodes, Mode.MAINTENANCE if value else Mode.NORMAL)
         return {"status": "ok", **scope, attr: value}, 200
@@ -3614,32 +3598,21 @@ def _node_to_dict(node) -> dict:
     }
 
 
-def _status_summary() -> dict:
-    """Aggregate choco health: services plus node counts.
-
-    What /api/status answers; /metrics renders the same snapshots, and
-    more, through ``choco.metrics``.
-    """
-    services = _services_health()
-    return {
-        "up": True,
-        "started_at": _STARTED_AT,
-        "services": {
-            name: (health or {}).get("health", "unknown")
-            for name, health in services.items()
-        },
-        "nodes": _node_counts(_registry()),
-    }
-
-
 @bp.route("/api/status", methods=["GET"])
 @localhost_or_login_required
 def api_status():
     """Simple overall health: choco itself, services, and node counts.
 
-    The detailed per-node dump lives at /api/nodes/status.
+    The detailed per-node dump lives at /api/nodes/status; /metrics
+    renders the same snapshots, and more, through ``choco.metrics``.
     """
-    return _status_summary()
+    return {
+        "up": True,
+        "started_at": _STARTED_AT,
+        "services": {name: (health or {}).get("health", "unknown")
+                     for name, health in _services_health().items()},
+        "nodes": _node_counts(_registry()),
+    }
 
 
 @bp.route("/metrics", methods=["GET"])
