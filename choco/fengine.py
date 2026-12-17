@@ -13,10 +13,9 @@ from __future__ import annotations
 import time
 
 import gevent
-import requests
 
 from .fpga import _failure
-from .http import fetch
+from .http import fetch, Response
 from .monitor import HttpMonitor
 
 #: The supply's readings, as its ``/psu`` JSON names them.
@@ -200,7 +199,7 @@ class FengineMonitor(HttpMonitor):
         self.progress: dict | None = None
         self.master_log: list[str] = []
 
-    def _get(self, path: str, **kwargs) -> requests.Response:
+    def _get(self, path: str, **kwargs) -> Response:
         return fetch("GET", f"{self.base_url}{path}", timeout=self.timeout, retries=1, **kwargs)
 
     def poll_once(self) -> None:

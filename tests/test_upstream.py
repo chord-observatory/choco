@@ -4,7 +4,7 @@ directory by git blob sha, names validated before they become paths or
 URLs, and every download checked against the listing."""
 
 import pytest
-import responses
+from tests import fakehttp as responses
 
 from choco.upstream import (
     DEFAULTS, MAX_FILE_BYTES, Upstream, UpstreamError, git_blob_sha,

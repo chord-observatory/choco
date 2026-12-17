@@ -3,7 +3,7 @@
 import json
 
 import pytest
-import responses
+from tests import fakehttp as responses
 
 from choco.state import Mode, Node, NodeStatus
 

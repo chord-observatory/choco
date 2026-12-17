@@ -11,7 +11,7 @@ token, and on those three prefixes must be JSON as well.
 import re
 
 import pytest
-import responses
+from tests import fakehttp as responses
 
 from choco.app import create_app
 from tests.helpers import csrf, login

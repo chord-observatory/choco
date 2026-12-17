@@ -11,7 +11,7 @@ import math
 import time
 
 import pytest
-import responses
+from tests import fakehttp as responses
 
 from choco import trigger
 from choco.app import _DEFAULT_CONFIG, create_app, load_config

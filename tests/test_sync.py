@@ -7,7 +7,7 @@ import time
 
 import gevent
 import pytest
-import responses
+from tests import fakehttp as responses
 from unittest.mock import MagicMock
 
 import yaml

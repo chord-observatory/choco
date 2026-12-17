@@ -14,7 +14,7 @@ import copy
 import re
 
 import pytest
-import responses
+from tests import fakehttp as responses
 import yaml
 
 from choco.app import _DEFAULT_CONFIG, create_app, load_config

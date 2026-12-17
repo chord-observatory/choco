@@ -4,7 +4,7 @@ Design rationale moved out of CLAUDE.md (2026-09).
 
 Dependencies are deliberately minimal: core = flask (plus jinja2, declared
 explicitly because `state.py` imports it directly for config rendering),
-gevent, requests, pyyaml; the scientific stack (astropy,
+gevent, pyyaml (requests until 2026-12, below); the scientific stack (astropy,
 numpy, h5py, hdf5plugin, matplotlib) lives in the `[jobs]` extra because
 nothing in the web process imports it — the timer jobs do, and so does
 `choco.h5read`, which the FPGA page's gain card runs as a *subprocess*
@@ -40,7 +40,20 @@ and choco used only ``login_user`` / ``logout_user`` / ``current_user`` /
 the session key ``_user_id`` unchanged.  Reviewed then and kept: requests
 (urllib3 is where most advisories land, but the vendored
 ``jobs/eop/eop_utils.py`` imports requests, so the five pins stay for the
-EOP job whatever the web process uses).  Audited 2026-09: the
+EOP job whatever the web process uses).  Dropped 2026-12 all the same:
+``choco/http.py`` is ``urllib`` (the requests choco makes are GETs and
+JSON POSTs to five services; the helper is about 100 lines, tested
+against a local server in ``tests/test_http.py``, and the suites register
+replies with ``tests/fakehttp.py`` in place of the ``responses`` package),
+and the EOP job reads frame0 through ``jobclient.get_json``.  The cost is
+a local patch of the vendored file, to carry across an update from
+upstream: its two ``import requests`` lines sit inside the two functions
+that send (``make_rest_get_request``, ``make_rest_post_request``), so the
+module loads without the package.  That took requests, urllib3, certifi,
+charset-normalizer and idna out of the lock.  What changed in behaviour:
+TLS is checked against the system's CA store, not certifi's bundle (only
+the GitHub pull makes a verified request), and a reply with no charset
+reads as UTF-8, not ISO-8859-1.  Audited 2026-09: the
 lock's 37 pins (35 since ldap3 went) were 20 for the web process (six declared, the rest their
 closure), 16 for the jobs extra, plus pip; nothing declared is unused (a
 never-imported `pytest-mock` was dropped from `[dev]` then).  The one fat

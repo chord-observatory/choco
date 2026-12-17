@@ -5,7 +5,7 @@ import time
 from unittest.mock import patch
 
 import pytest
-import responses
+from tests import fakehttp as responses
 
 from choco.fpga import FpgaMonitor, parse_hw_map, parse_monitoring
 
@@ -125,7 +125,7 @@ class TestFpgaMonitorPollOnce:
     def test_bare_oserror_is_down_not_an_escape(self, monitor):
         """gevent can fail a connect with the builtin ConnectionError,
         which requests never wraps; it must read as down like any other."""
-        with patch("choco.http.requests.request",
+        with patch("choco.http._request",
                    side_effect=ConnectionResetError("reset by peer")):
             monitor.poll_once()
         assert monitor.health == "down" and "ConnectionResetError" in monitor.error
@@ -186,11 +186,10 @@ class TestFpgaMonitorPollOnce:
 
     @responses.activate
     def test_single_dropped_request_is_retried(self, monitor):
-        import requests as _requests
         # First /status attempt drops; the immediate retry succeeds —
         # the badge must not flip red on one transient blip.
         responses.get(f"{BASE}/status",
-                      body=_requests.ConnectionError("blip"))
+                      body=ConnectionError("blip"))
         responses.get(f"{BASE}/status", json={"state": "on"})
         responses.get(f"{BASE}/get-frame0-time",
                       json={"frame0_nano": 1, "start_ctime": 0.0})
@@ -200,10 +199,9 @@ class TestFpgaMonitorPollOnce:
 
     @responses.activate
     def test_persistent_failure_still_down(self, monitor):
-        import requests as _requests
         # One registration serves every attempt, including the retry.
         responses.get(f"{BASE}/status",
-                      body=_requests.ConnectionError("gone"))
+                      body=ConnectionError("gone"))
         monitor.poll_once()
         assert monitor.health == "down"
         assert len(responses.calls) == 2  # original + retry

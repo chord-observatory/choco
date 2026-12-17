@@ -209,3 +209,17 @@ class TestLoadConfig:
         path.write_text(text)
         with pytest.raises(ValueError, match=match):
             eop_update.load_config(path)
+
+
+def test_frame0_is_read_without_requests(monkeypatch):
+    """eop_utils' rollover correction, fed by the job's own GET."""
+    asked = []
+
+    def get_json(base, path, timeout):
+        asked.append((base, path, timeout))
+        return {"frame0_nano": 1_100_000_000_000_000_000, "start_ctime": 1_800_000_000.0}
+    monkeypatch.setattr(eop_update, "get_json", get_json)
+    frame0 = eop_update.eop_utils.read_fpga_master_frame0_ns("crs-control", 54321, 30.0)
+    assert asked == [("http://crs-control:54321", "/get-frame0-time", 30.0)]
+    week_1024_ns = 1024 * 7 * 86400 * 10 ** 9
+    assert frame0 == 1_100_000_000_000_000_000 + week_1024_ns

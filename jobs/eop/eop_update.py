@@ -23,6 +23,7 @@ import logging
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import yaml
 from astropy.time import Time
@@ -34,6 +35,18 @@ from choco.jobclient import (STATE_NAME, Degraded, failure, get_json, job_state_
 
 sys.path.insert(0, str(Path(__file__).parent))
 import eop_utils  # noqa: E402
+
+
+def _rest_get(host, port, endpoint, timeout, protocol="http://"):
+    """eop_utils' one GET (frame0 from fpga_master) on the standard
+    library.  The vendored file makes it with ``requests``, which choco
+    no longer installs; its two request functions import it only when
+    called, and this takes the place of the one the job calls."""
+    reply = get_json(f"{protocol}{host}:{port}", f"/{endpoint}", timeout=timeout)
+    return SimpleNamespace(json=lambda: reply)
+
+
+eop_utils.make_rest_get_request = _rest_get
 
 astropy.utils.iers.conf.auto_download = True
 astropy.utils.iers.conf.auto_max_age = 10.0

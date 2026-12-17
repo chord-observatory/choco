@@ -5,7 +5,7 @@ import re
 import time
 
 import pytest
-import responses
+from tests import fakehttp as responses
 
 from tests.helpers import TRANSIT_SAMPLE as SAMPLE, configure_gain_archive, login, retimed
 

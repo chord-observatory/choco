@@ -40,7 +40,7 @@ which is not a ``SubprocessError`` and would 500 the route.
 ``get_pipeline_dot`` forces ``resp.encoding = "utf-8"`` for the same reason on
 the way in — kotekan builds before the charset fix label the reply
 ``text/vnd.graphviz`` with no charset, which HTTP defines as ISO-8859-1 and
-``requests`` believes — and asks for ``urls=0``, since kotekan's
+``requests``, the HTTP client then, believed — and asks for ``urls=0``, since kotekan's
 ``/buffer_frame?name=…`` links are relative to the *node* (they resolve
 against choco and 404) and would fight the inline view's own click-to-plot
 handler.  It also asks for ``cluster=0`` (2026-11-17): kotekan boxes the

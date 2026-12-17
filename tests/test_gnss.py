@@ -5,7 +5,7 @@ import json
 import time
 
 import pytest
-import responses
+from tests import fakehttp as responses
 
 from tests.helpers import TRANSIT_SAMPLE as SAMPLE, retimed
 from choco.gnss import (BORESIGHT_TOL_DEG, STALE_AFTER_S, TransitMonitor, boresight_check,

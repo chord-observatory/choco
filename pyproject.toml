@@ -18,7 +18,6 @@ dependencies = [
     "werkzeug>=3.0",      # auth.py
     "markupsafe>=2.1",    # web.py, datafiles.py
     "gevent>=24.0",
-    "requests>=2.31",
     "pyyaml>=6.0",
 ]
 
@@ -32,7 +31,6 @@ jobs = [
 ]
 dev = [
     "pytest>=8.0",
-    "responses>=0.25",    # mocks `requests` in test_kotekan / test_services
 ]
 
 [project.scripts]

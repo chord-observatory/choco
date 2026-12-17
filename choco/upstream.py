@@ -26,7 +26,7 @@ directory, a symlink, a README) is skipped and reported, and never
 causes a removal.  Stateless: no clone is kept and nothing is cached.
 The repository is public, so no token is used; the anonymous API limit
 (60 requests/hour) is far above a pull's cost of two requests plus one
-per changed file.  ``requests`` is cooperative under gevent, so the
+per changed file.  ``http.fetch`` is cooperative under gevent, so the
 pull runs inline in the request handler.
 """
 

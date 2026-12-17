@@ -3,7 +3,7 @@
 from unittest.mock import patch
 
 import pytest
-import responses
+from tests import fakehttp as responses
 
 from choco.fengine import FengineMonitor, parse_archives, parse_boards, parse_master, parse_psu
 from tests.helpers import csrf, login

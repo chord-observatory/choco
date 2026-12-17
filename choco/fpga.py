@@ -20,17 +20,16 @@ import tempfile
 import time
 from pathlib import Path
 
-import requests
 from gevent.lock import BoundedSemaphore
 
 from .h5read import run as _h5read
-from .http import fetch
+from .http import fetch, Response
 from .monitor import HttpMonitor
 
 logger = logging.getLogger(__name__)
 
 
-def _wtl_result(resp: requests.Response) -> tuple[bool, str]:
+def _wtl_result(resp: Response) -> tuple[bool, str]:
     """Interpret a wtl.rest control response.
 
     fpga_master's server (wtl.rest) reports handler exceptions as HTTP
@@ -46,7 +45,7 @@ def _wtl_result(resp: requests.Response) -> tuple[bool, str]:
     return True, str(data)[:300]
 
 
-def _service_result(resp: requests.Response) -> tuple[bool, str]:
+def _service_result(resp: Response) -> tuple[bool, str]:
     """Interpret the F-engine service's answer to a start or stop: its
     supervisor facts, where ``error`` is a key that is null when all is
     well."""
@@ -198,7 +197,7 @@ class FpgaMonitor(HttpMonitor):
         # visible trail of who started/stopped what and how it went.
         self.actions: list[dict] = []
 
-    def _get(self, path: str) -> requests.Response:
+    def _get(self, path: str) -> Response:
         """GET with one retry, like every monitor probe."""
         return fetch("GET", f"{self.base_url}{path}", timeout=self.timeout, retries=1)
 
@@ -449,7 +448,7 @@ class GainArchive(_H5Archive):
     The result is **cached** for ``ttl_s``: the plot panel polls every
     few seconds, while the gains change when someone recalibrates, so
     without a cache every poll would re-download 8.4 MB and pay for a
-    fresh interpreter.  The download itself is cooperative (``requests``
+    fresh interpreter.  The download itself is cooperative (``http.fetch``
     under ``monkey.patch_all()``), so only the parse needed isolating.
     """
 

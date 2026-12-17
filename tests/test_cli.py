@@ -12,7 +12,7 @@ import urllib.error
 from unittest.mock import patch
 
 import pytest
-import responses
+from tests import fakehttp as responses
 
 from choco import cli
 from choco.state import Mode

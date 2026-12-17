@@ -13,7 +13,6 @@ import json
 from pathlib import Path
 import sys
 import time
-import requests
 from astropy.time import Time, TimeDelta
 import astropy.units as units
 import astropy.utils.iers
@@ -57,6 +56,7 @@ def make_rest_get_request(host, port, endpoint, timeout, protocol="http://"):
 
     url = "{0:s}{1:s}:{2:d}/{3:s}".format(protocol, host, port, endpoint)
 
+    import requests  # choco: imported here, so the module loads without it
     resp = requests.get(url, timeout=timeout)
     resp.raise_for_status()
     if resp.status_code != 200:
@@ -105,6 +105,7 @@ def make_rest_post_request(
 
     url = "{0:s}{1:s}:{2:d}/{3:s}".format(protocol, host, port, endpoint)
 
+    import requests  # choco: imported here, so the module loads without it
     resp = requests.post(url, json=json_payload, timeout=timeout)
     resp.raise_for_status()
     if resp.status_code != 200:

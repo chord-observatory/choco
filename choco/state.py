@@ -13,10 +13,9 @@ import jinja2
 import jinja2.loaders
 from jinja2 import meta as _jinja_meta
 from jinja2.sandbox import ImmutableSandboxedEnvironment
-import requests
 import yaml
 
-from .http import fetch
+from .http import fetch, HTTPError, Response
 from .jobclient import write_json_atomic, write_text_atomic
 
 logger = logging.getLogger(__name__)
@@ -768,7 +767,7 @@ class Node:
     def _request(
         self, method: str, path: str, accept_statuses: tuple[int, ...] = (),
         retries: int = 0, **kwargs,
-    ) -> requests.Response | None:
+    ) -> Response | None:
         """One kotekan REST call.  Returns None on any transport or HTTP
         error, except that statuses in ``accept_statuses`` are returned to
         the caller (for endpoints where an error status is a meaningful
@@ -785,7 +784,7 @@ class Node:
         try:
             return fetch(method, url, timeout=self.timeout, retries=retries,
                          retry_delay=0, accept_statuses=accept_statuses, **kwargs)
-        except requests.HTTPError as e:
+        except HTTPError as e:
             logger.warning(f"HTTP error from {url}: {e}")
         except OSError as e:
             # Every transport failure, the rarer ones included, degrades
@@ -925,8 +924,8 @@ class Node:
 
         The reply is decoded as UTF-8 whatever the node says: layout lines
         hold ``×`` and ``·``, and kotekan builds before the charset fix
-        label the body ``text/vnd.graphviz`` with no charset — which HTTP
-        defines as ISO-8859-1, and ``requests`` believes it.
+        label the body ``text/vnd.graphviz`` with no charset, and one
+        that names another must not be believed.
         """
         resp = self._request("GET", "/pipeline_dot",
                              params={"urls": 0, "cluster": 0})

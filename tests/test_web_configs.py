@@ -6,7 +6,7 @@ import logging
 from unittest.mock import patch
 
 import pytest
-import responses
+from tests import fakehttp as responses
 import yaml
 
 from choco.state import Mode, Node, NodeStatus

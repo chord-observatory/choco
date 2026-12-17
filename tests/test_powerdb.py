@@ -4,7 +4,7 @@ wire conventions it shares with bffs, choco.pdbmap)."""
 from unittest.mock import patch
 
 import pytest
-import responses
+from tests import fakehttp as responses
 
 from choco.pdbmap import decode_out_bytes
 from choco.powerdb import PdbMonitor
@@ -72,9 +72,8 @@ class TestPdbMonitorPollOnce:
 
     @responses.activate
     def test_status_unreachable(self, pdb):
-        import requests as _requests
         responses.get(f"{PDB_BASE}/status",
-                      body=_requests.ConnectionError("refused"))
+                      body=ConnectionError("refused"))
         pdb.poll_once()
         assert pdb.health == "down"
 
@@ -233,7 +232,7 @@ class TestPdbSetChannel:
         assert "ConnectionError" in message
 
     def test_bare_oserror_is_reported_not_raised(self, pdb):
-        with patch("choco.http.requests.request",
+        with patch("choco.http._request",
                    side_effect=ConnectionResetError("reset by peer")):
             ok, message = pdb.set_channel(0, 0, "A", 0, True)
         assert ok is False and "ConnectionResetError" in message

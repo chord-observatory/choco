@@ -66,7 +66,7 @@ choco/
 ├── metrics.py      # /metrics: Prometheus exposition of the status snapshots, the sync loop and the jobs' run/state files (no Flask)
 ├── manualflags.py  # the bffs manual override file, read and edited by one rule (shared with bffs)
 ├── monitor.py      # PolledMonitor / HttpMonitor: the menu's pollers' shared lifecycle
-├── http.py         # fetch(): the one HTTP request helper (retries, OSError) of the web process
+├── http.py         # fetch(): the one HTTP request helper (urllib; retries, OSError) of the web process
 ├── hosttool.py     # run_tool(): systemctl, journalctl, dot, openssl, the SNMP readers; the one way
 ├── pdbmap.py       # Master dish-input <-> PDB channel CSV + kotekan cross-check + power_db wire conventions (stdlib; shared with bffs)
 ├── instrument.py   # / (front page): wiring.csv, boards from kotekan's config, InstrumentMonitor, what the readings mean (overview)
@@ -106,7 +106,7 @@ jobs/               # One dir per job: systemd units, code, tests; run-job.sh ru
 ├── dumpplot/       # A dedispersed plot of each triggered dump for /triggers; dumpgains.py puts the F-engine gains beside a beam dump (5 min timers)
 └── acqnotes/       # Per-acquisition README + acq_info.yaml written into subset/ (hourly); timeline.yaml is curated history
 configs/            # nodes.yaml, vars.yaml, pdb_map.csv, wiring.csv, the config library (<dir>/<file>.j2, legacy <group>/<node>.yaml|.j2)
-tests/              # pytest; test_<module>.py per module, test_web_<area>.py for routes, test_route_auth.py sweeps every route's exposure
+tests/              # pytest; test_<module>.py per module, test_web_<area>.py for routes, test_route_auth.py sweeps every route's exposure; fakehttp.py registers the replies http.fetch gets
 docs/design/        # Design rationale, one file per subsystem (see the end of this file)
 ```
 
@@ -499,7 +499,10 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   the name, and never a source's newest file
   ([jobs.md](docs/design/jobs.md)).
 - `jobs/eop/eop_utils.py` is vendored from kotekan: do not modify, update
-  from upstream.  EOP merging is append-only and never overwrites a stored
+  from upstream.  One local patch goes with every update: its two
+  `import requests` lines sit inside the two functions that send, because
+  choco does not install requests (`eop_update._rest_get` reads frame0;
+  [dependencies.md](docs/design/dependencies.md)).  EOP merging is append-only and never overwrites a stored
   entry ([jobs.md](docs/design/jobs.md)).
 
 **kotekan compatibility**
