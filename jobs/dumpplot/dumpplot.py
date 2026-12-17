@@ -391,7 +391,8 @@ def run(cfg: dict, state_dir, dry_run: bool = False, now: float | None = None) -
                      if e.get("status") in ("waiting", "arriving", "ready"))
     if dry_run:
         return 0, {"ready": [f["event_id"] for f, _ in ready], "waiting": waiting}
-    write_json_atomic(state_dir / STATE_NAME, {"events": events})
+    # plot_version: dumpclean keeps the raw files of a dump that waits to be drawn again
+    write_json_atomic(state_dir / STATE_NAME, {"events": events, "plot_version": PLOT_VERSION})
     facts = {"plotted": plotted, "waiting": waiting}
     degraded = [f"event {e}: no {DUMP_GAINS_NAME} (choco-dumpgains.service)" for e in no_gains]
     if plotted is not None and events[str(plotted)]["status"] == "failed":

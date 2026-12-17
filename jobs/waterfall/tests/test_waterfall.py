@@ -874,7 +874,7 @@ class TestExpire:
     @pytest.fixture(autouse=True)
     def by_name(self, monkeypatch):
         # the fixtures' files all carry one time: date them by name
-        monkeypatch.setattr(W.expire, "ended_at", lambda d, acq: W.expire.started_at(acq))
+        monkeypatch.setattr(W.expire, "ended_at", lambda d, acq, src=None: W.expire.started_at(acq))
 
     def test_off_by_default(self, tree, tmp_path):
         report = W.run(self.cfg(tmp_path, tree[1]))
@@ -966,3 +966,10 @@ def test_an_acquisition_ages_from_its_last_scanline(tmp_path):
     assert abs(W.expire.ended_at(tmp_path, acq) - end) < 1
     assert not W.expire.expired({}, tmp_path, acq, 30, start + 60 * 86400)
     assert W.expire.expired({}, tmp_path, acq, 30, start + 71 * 86400)
+    # a file landed later than the last scanline drawn: the job is behind
+    src = tmp_path / "src"
+    src.mkdir()
+    os.utime(src, (end + 20 * 86400,) * 2)
+    assert not W.expire.expired({}, tmp_path, acq, 30, start + 71 * 86400, src)
+    assert W.expire.expired({}, tmp_path, acq, 30, start + 91 * 86400, src)
+    assert W.expire.expired({}, tmp_path, acq, 30, start + 71 * 86400, tmp_path / "gone")

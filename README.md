@@ -646,7 +646,9 @@ A dump that is not complete after `give_up_s` (6 hours) is assembled with what a
 
 To give gains to the files that have none (files made before 2026-12-17, or a night that was solved late), run the job as `choco` with `--add-gains`: `jobs/run-job.sh dumpfile/dumpfile.py /etc/choco/dumpfile.yaml --add-gains`. It copies each file, adds the gains, compares all the samples with the original, and then replaces the file.
 
-**The raw files are deleted** by a second unit, `choco-dumpclean.timer` (every hour). It deletes `baseband_raw_<event_id>` only if the job assembled and verified the dump, the HDF5 file still has its verified size, the dump is plotted, and Fir holds the file with the same size and modification time. If one of these is not true, or if Fir does not answer, the raw files stay. A dump without an HDF5 file is never deleted. To see what would be deleted: `jobs/run-job.sh dumpfile/dumpclean.py /etc/choco/dumpfile.yaml -n -v`.
+**A dump that fails.** A dump whose data is wrong fails at once. For any other error the job tries the dump three times, after the dumps that it tried less often. The job stays degraded while a failed dump has its raw files, because nothing deletes them. To assemble the dump again, run the job as `choco` with `--retry <event_id>`; to accept the failure, delete the raw directory.
+
+**The raw files are deleted** by a second unit, `choco-dumpclean.timer` (every hour). It deletes `baseband_raw_<event_id>` only if the job assembled and verified the dump, the HDF5 file still has its verified size, no raw file changed after the job began to assemble the dump, the dump is plotted (with the present version of the plot), and Fir holds the file with the same size and modification time. If one of these is not true, or if Fir does not answer, the raw files stay. A dump without an HDF5 file is never deleted. To see what would be deleted: `jobs/run-job.sh dumpfile/dumpclean.py /etc/choco/dumpfile.yaml -n -v`.
 
 ## Satellite orbits
 

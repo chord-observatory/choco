@@ -566,7 +566,7 @@ def run(cfg: dict, only_acq: str | None = None) -> dict:
             if only_acq and acq != only_acq:
                 continue
             if expire.expired(cfg, Path(cfg["waterfalls_dir"]) / root["name"] / acq, acq,
-                              cfg["keep_days"], time.time()):
+                              cfg["keep_days"], time.time(), os.path.join(root["path"], acq)):
                 continue
             n = process_acquisition(root, acq, cfg, budget, report)
             if n:
@@ -638,7 +638,8 @@ def main(argv=None) -> int:
                 return 2
             for acq in acqs:
                 out_dir = Path(cfg["waterfalls_dir"]) / root["name"] / acq
-                if expire.expired(cfg, out_dir, acq, cfg["keep_days"], time.time()):
+                if expire.expired(cfg, out_dir, acq, cfg["keep_days"], time.time(),
+                                  os.path.join(root["path"], acq)):
                     continue
                 store = AcquisitionStore(out_dir, acq, root["name"])
                 files = source_files(os.path.join(root["path"], acq))

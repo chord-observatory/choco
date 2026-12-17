@@ -81,7 +81,7 @@ class TestParseRequest:
         {"beams": [0]}, {"beamformed": False, "beams": [0]}, {"beamformed": "yes"},
         {"beamformed": 1}, {"beamformed": True, "beams": []},
         {"beamformed": True, "beams": [1, 1]}, {"beamformed": True, "beams": [-1]},
-        {"beamformed": True, "beams": [trigger.MAX_BEAM + 1]},
+        {"beamformed": True, "beams": [16]},
         {"beamformed": True, "beams": "0"}, {"beamformed": True, "beams": [True]},
         {"beamformed": True, "beams": [0.0]},
         {"beamformed": True, "beams": list(range(trigger.MAX_BEAMS + 1))},

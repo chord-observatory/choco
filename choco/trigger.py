@@ -45,8 +45,7 @@ FIELDS = ("event_id", "start_unix_seconds", "start_unix_nano", "duration_nano",
 #: kotekan's optional fields: ``beamformed`` asks for the formed beams in
 #: place of the inputs, ``beams`` for some of them (default all).
 OPTIONAL_FIELDS = ("beamformed", "beams")
-#: The largest beam number, and the most beams one request may list.
-MAX_BEAM = 255
+#: The most beams one request may list.
 MAX_BEAMS = 64
 
 #: What becomes of a trigger: ``forwarded``, or why it was refused.
@@ -298,7 +297,7 @@ def parse_request(data: bytes, cfg: dict, sender: str, now: float) -> dict:
             raise Refused("malformed", "beams needs beamformed")
         if not isinstance(beams, list) or not 1 <= len(beams) <= MAX_BEAMS:
             raise Refused("malformed", f"beams must be a list of 1 to {MAX_BEAMS} beam numbers")
-        beams = [_integer({"beams": b}, "beams", 0, MAX_BEAM) for b in beams]
+        beams = [_integer({"beams": b}, "beams", 0, cfg["beams"] - 1) for b in beams]
         if len(set(beams)) != len(beams):
             raise Refused("malformed", "beams names a beam twice")
 
@@ -434,6 +433,7 @@ class TriggerLog:
                     excess -= sent
                     if excess <= 0:
                         return "daily_limit", {"retry_after_s": unix + DAY_S - now}
+                return "daily_limit", {"retry_after_s": DAY_S}      # larger than a day's limit
             self._forwarded.add(event_id)
             self._sent.append((now, size))
             fields = {"bytes": size}

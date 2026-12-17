@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 from datetime import datetime, timezone
 
 import h5py
@@ -379,3 +380,40 @@ def test_add_gains_to_a_file_that_has_none(setup):
     assert s.entry()["bytes"] == s.out.stat().st_size and s.entry()["calibration"] == name
     assert [p.name for p in s.out.parent.iterdir()] == [s.out.name]
     assert dumpfile.add_gains(s.cfg, s.state_dir, now=LATE) == {}           # once
+
+
+def test_an_error_that_may_pass_is_tried_again_then_fails(setup, monkeypatch):
+    s, calls = setup, []
+
+    def broken(*args):
+        calls.append(1)
+        raise KeyError("index_map/dish_idx")
+    monkeypatch.setattr(dumpfile, "assemble", broken)
+    for attempt in range(1, dumpfile.MAX_ATTEMPTS):
+        rc, facts = dumpfile.run(s.cfg, s.state_dir, now=LATE * 2)
+        assert rc == 2 and "KeyError" in facts["degraded"][0]
+        assert s.entry()["status"] == "waiting" and s.entry()["attempts"] == attempt
+    rc, facts = dumpfile.run(s.cfg, s.state_dir, now=LATE * 2)
+    assert rc == 2 and s.entry()["status"] == "failed"
+    # it stays degraded while the raw files are there, and is not tried again
+    rc, facts = dumpfile.run(s.cfg, s.state_dir, now=LATE * 2)
+    assert rc == 2 and "--retry" in facts["degraded"][0] and len(calls) == dumpfile.MAX_ATTEMPTS
+    shutil.rmtree(s.dump)
+    assert dumpfile.run(s.cfg, s.state_dir, now=LATE * 2)[0] == 0
+
+
+def test_a_run_that_died_counts_as_an_attempt(setup):
+    s = setup
+    (s.state_dir / "state.json").write_text(json.dumps({"events": {str(EVENT): {
+        "status": "assembling", "attempts": dumpfile.MAX_ATTEMPTS}}}))
+    rc, facts = dumpfile.run(s.cfg, s.state_dir, now=LATE * 2)
+    assert rc == 2 and s.entry()["status"] == "failed" and not s.out.exists()
+
+
+def test_retry_forgets_a_failure(setup, capsys):
+    s = setup
+    (s.state_dir / "state.json").write_text(json.dumps({"events": {
+        str(EVENT): {"status": "failed", "error": "x"}, "5": {"status": "assembled"}}}))
+    assert dumpfile.main(["--state-dir", str(s.state_dir), "--retry", str(EVENT)]) == 0
+    assert json.loads((s.state_dir / "state.json").read_text()) == {
+        "events": {"5": {"status": "assembled"}}}

@@ -42,6 +42,12 @@ The file is read back before it gets its name, and every sample is
 compared with the raw files.  This job deletes nothing; dumpclean.py
 deletes the raw files once Fir holds the new one.
 
+A dump whose data is wrong (``ValueError``) fails at once.  Any other error
+may pass, so the dump is tried ``MAX_ATTEMPTS`` times, after the dumps
+that have had fewer.  The job stays degraded while a failed dump has its
+raw files: nothing deletes them.  ``--retry <event_id>`` forgets the
+failure.
+
 ``--add-gains`` gives the files that have no calibration gains theirs, if
 a night is valid for them now.
 """
@@ -109,6 +115,8 @@ GEOMETRY = ("instrument_name", "itrs_lat_deg", "itrs_lon_deg", "grid_orientation
             "dish_orientation", "dish_coelev_deg", "feed_separation_x_m", "feed_separation_y_m",
             "input_order")
 FINAL = ("assembled", "failed", "no_files")
+#: How often a dump is assembled before it fails for good.
+MAX_ATTEMPTS = 3
 
 
 def load_config(path) -> dict:
@@ -464,10 +472,20 @@ def run(cfg: dict, state_dir, dry_run: bool = False, now: float | None = None) -
         if not isinstance(event_id, int) or fwd.get("beamformed") or not fwd.get("files"):
             continue
         key = str(event_id)
-        if events.get(key, {}).get("status") in FINAL:
+        held = events.get(key, {})
+        dump = Path(cfg["dump_root"]) / f"baseband_raw_{event_id}"
+        if held.get("status") in FINAL:
+            if held["status"] == "failed" and dump.is_dir():
+                degraded.append(f"event {event_id} failed ({held.get('error')}); "
+                                f"its raw files stay (--retry {event_id})")
+            continue
+        tries = held.get("attempts", 0)
+        if tries >= MAX_ATTEMPTS:               # the last attempt killed the job
+            events[key] = {"status": "failed", "attempts": tries,
+                           "error": held.get("error") or "the job died while it assembled the dump"}
+            degraded.append(f"event {event_id}: {events[key]['error']}")
             continue
         late = now - (fwd.get("unix") or now) > cfg["give_up_s"]
-        dump = Path(cfg["dump_root"]) / f"baseband_raw_{event_id}"
         if not dump.is_dir():
             events[key] = {"status": "no_files" if late else "waiting", "lacks": ["no directory"]}
             continue
@@ -488,21 +506,33 @@ def run(cfg: dict, state_dir, dry_run: bool = False, now: float | None = None) -
             events[key] = {"status": "waiting", "lacks": [wait]}
         else:
             events[key] = {"status": "ready", "lacks": missing}
-            ready.append((rec, want, dump, missing))
+            ready.append((rec, want, dump, missing, tries))
+        if tries:
+            events[key]["attempts"] = tries
     if dry_run:
         return 0, {"events": events}
     if ready:
-        rec, want, dump, missing = ready[0]
-        assembled = rec["event_id"]
+        # the dump tried least: one that keeps failing does not hold the others
+        rec, want, dump, missing, tries = min(ready, key=lambda r: r[4])
+        assembled, tries = rec["event_id"], tries + 1
         if missing:
             log.warning("event %d is not whole: %s", assembled, "; ".join(missing))
-        write_json_atomic(state, {"events": {**events, str(assembled): {"status": "assembling"}}})
+        write_json_atomic(state, {"events": {**events, str(assembled): {
+            "status": "assembling", "attempts": tries}}})
         try:
             events[str(assembled)] = assemble(cfg, rec, want, dump, missing)
         except ValueError as e:
             log.error("event %d: %s", assembled, e)
-            events[str(assembled)] = {"status": "failed", "error": str(e)}
+            events[str(assembled)] = {"status": "failed", "error": str(e), "attempts": tries}
             degraded.append(f"event {assembled}: {e}")
+        except Exception as e:
+            log.exception("event %d: attempt %d of %d", assembled, tries, MAX_ATTEMPTS)
+            error = f"{type(e).__name__}: {e}"
+            events[str(assembled)] = (
+                {"status": "failed", "error": error, "attempts": tries} if tries >= MAX_ATTEMPTS
+                else {"status": "waiting", "lacks": [f"another attempt, after: {error}"],
+                      "error": error, "attempts": tries})
+            degraded.append(f"event {assembled}: {error}")
     write_json_atomic(state, {"events": events})
     facts = {"assembled": assembled,
              "waiting": sorted(int(k) for k, e in events.items() if e.get("status") not in FINAL)}
@@ -521,6 +551,9 @@ def main(argv=None) -> int:
                         help="print what each dump lacks; write nothing")
     parser.add_argument("--add-gains", action="store_true",
                         help="only give the files without calibration gains theirs")
+    parser.add_argument("--retry", type=int, metavar="EVENT_ID",
+                        help="only forget what the job knows of this dump, so that the next "
+                             "run assembles it again")
     parser.add_argument("-v", "--verbose", action="count", default=0)
     args = parser.parse_args(argv)
     setup_logging(args.verbose, log)
@@ -543,6 +576,11 @@ def main(argv=None) -> int:
         try:
             if args.add_gains:
                 print(json.dumps(add_gains(cfg, state_dir), indent=2))
+                return 0
+            if args.retry is not None:
+                events = read_events(state_dir / STATE_NAME)
+                print(json.dumps({str(args.retry): events.pop(str(args.retry), None)}, indent=2))
+                write_json_atomic(state_dir / STATE_NAME, {"events": events})
                 return 0
             rc, facts = run(cfg, state_dir)
         except (Degraded, OSError, ValueError) as e:

@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 
 import pytest
 
@@ -27,7 +28,7 @@ def site(tmp_path, monkeypatch):
         pass
     s = S()
     s.cfg, s.raw, s.out, s.asked = cfg, raw, out, 0
-    s.files = {"7": {"status": "assembled", "bytes": 5}}
+    s.files = {"7": {"status": "assembled", "bytes": 5, "assembled": time.time() + 60}}
     s.plots = {"7": {"status": "plotted"}}
     s.fir = {"baseband_7.h5": (5, 1000)}
 
@@ -59,6 +60,9 @@ def test_a_dump_that_fir_holds_goes(site):
     lambda s: s.files["7"].update(bytes=6),
     lambda s: s.out.unlink(),
     lambda s: s.plots["7"].update(status="failed"),
+    lambda s: s.plots["7"].update(version=0),
+    lambda s: s.files["7"].update(assembled=time.time() - 60, write_s=1, verify_s=1),
+    lambda s: s.files["7"].pop("assembled"),
     lambda s: s.fir.clear(),
     lambda s: s.fir.update({"baseband_7.h5": (4, 1000)}),
     lambda s: s.fir.update({"baseband_7.h5": (5, 999)}),

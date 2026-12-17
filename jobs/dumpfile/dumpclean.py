@@ -6,7 +6,10 @@ A directory ``baseband_raw_<event_id>`` goes when all of these are true:
 - the dumpfile job assembled the event, and so compared every sample with
   these raw files;
 - ``baseband_<event_id>.h5`` is still the size it had then;
-- the dump is plotted (the plot reads the raw files);
+- no raw file has changed since the job began to assemble it: what comes
+  after that is not in the HDF5 file;
+- the dump is plotted (the plot reads the raw files), by the dumpplot job's
+  present version of the plot;
 - Fir holds that file, with the same size and modification time.  The
   transfer host is asked (``choco.archive``), and only when a directory
   passes the other checks.
@@ -20,7 +23,9 @@ The directories are kotekan's, so this is a unit of its own with that uid
     dumpclean.py --config /etc/choco/dumpfile.yaml [-n]
 """
 import argparse
+import json
 import logging
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -37,16 +42,36 @@ from dumpfile import load_config, read_events  # noqa: E402
 log = logging.getLogger("dumpclean")
 
 
-def why_keep(event_id: str, out_root, files: dict, plots: dict) -> str | None:
-    """Why the raw files of an event stay, by what is on site."""
+def plot_version(path) -> int:
+    """The version of the plot that the dumpplot job draws now, from its
+    state; 1 for a state that does not say."""
+    try:
+        with open(path) as f:
+            return int(json.load(f).get("plot_version", 1))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 1
+
+
+def why_keep(event_id: str, dump, out_root, files: dict, plots: dict,
+             version: int = 1) -> str | None:
+    """Why the raw files of an event, in *dump*, stay, by what is on site."""
     entry = files.get(event_id, {})
     if entry.get("status") != "assembled":
         return f"no HDF5 file ({entry.get('status', 'not a trigger choco forwarded')})"
     path = Path(out_root) / f"baseband_{event_id}.h5"
     if not path.is_file() or path.stat().st_size != entry.get("bytes"):
         return f"{path} is not the file that was verified"
-    if plots.get(event_id, {}).get("status") != "plotted":
+    plot = plots.get(event_id, {})
+    if plot.get("status") != "plotted":
         return "not plotted"
+    if plot.get("version", 1) < version:
+        return "its plot is to be drawn again"
+    try:
+        began = entry["assembled"] - entry.get("write_s", 0) - entry.get("verify_s", 0)
+    except (KeyError, TypeError):
+        return "no time of the assembly"
+    if any(e.stat().st_mtime > began for e in os.scandir(dump)):
+        return "a raw file changed after the HDF5 file was made"
     return None
 
 
@@ -62,12 +87,13 @@ def on_fir(cfg: dict) -> dict:
 def run(cfg: dict, dry_run: bool = False) -> list[str]:
     """Delete what may go; returns the names of the directories."""
     files, plots = read_events(cfg["dumpfile_state"]), read_events(cfg["dumpplot_state"])
+    version = plot_version(cfg["dumpplot_state"])
     ready = []
     for dump in sorted(Path(cfg["dump_root"]).iterdir()):
         m = RAW_DUMP_NAME_RE.match(dump.name)
         if not m or dump.is_symlink() or not dump.is_dir():
             continue
-        why = why_keep(m.group(1), cfg["out_root"], files, plots)
+        why = why_keep(m.group(1), dump, cfg["out_root"], files, plots, version)
         if why:
             log.info("keep %s: %s", dump, why)
         else:

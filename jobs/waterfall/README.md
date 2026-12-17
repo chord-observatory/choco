@@ -175,7 +175,9 @@ paths, so it can be moved or copied wholesale with the data.
 `keep_cross_days` removes the cross products' images of an acquisition
 that ended that many days ago, and `keep_days` removes its whole image
 directory (`expire.py`; both off by default, 30 and 90 on site). The age
-counts from the last scanline. Autocorrelations, coherence images and the
+counts from the last scanline, or from the last change of the source
+directory if that is later: the job can be behind on an acquisition that
+still records. Autocorrelations, coherence images and the
 overview stay until `keep_days`, so every pair can still be opened at cell
 resolution where there is an overview.
 

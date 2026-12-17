@@ -8,8 +8,10 @@ config is refused if it overlaps a source root (:func:`check_trees`), and
 a file that is not of a kind the job writes is left and reported, so
 kotekan's data cannot be removed from here.
 
-An acquisition's age counts from its last scanline (``times.bin``), or
-from its start (its name) when it has none.  The job does not render what
+An acquisition's age counts from the latest of its last scanline
+(``times.bin``), the last change of its source directory (a file that
+landed: the job may be behind on an acquisition that still records) and
+its start (its name).  The job does not render what
 it would remove (:func:`expired`, and ``AcquisitionStore.trimmed``), so
 nothing removed comes back while the source files are still on disk.
 """
@@ -62,11 +64,17 @@ def started_at(acq: str) -> float | None:
         return None
 
 
-def ended_at(out_dir: Path, acq: str) -> float | None:
-    """When the acquisition's last scanline was taken, else its start."""
+def ended_at(out_dir: Path, acq: str, src_dir=None) -> float | None:
+    """When the acquisition's last scanline was taken or, if later, when
+    *src_dir* (its source directory) last got a file; else its start."""
     start = started_at(acq)
     if start is None:
         return None
+    if src_dir is not None:
+        try:
+            start = max(start, os.stat(src_dir).st_mtime)
+        except OSError:
+            pass                              # the data is gone: the images age alone
     try:
         with open(out_dir / "times.bin", "rb") as f:
             n = f.seek(0, 2) // 8
@@ -78,14 +86,15 @@ def ended_at(out_dir: Path, acq: str) -> float | None:
     return start
 
 
-def expired(cfg: dict, out_dir: Path, acq: str, days: float | None, now: float) -> bool:
+def expired(cfg: dict, out_dir: Path, acq: str, days: float | None, now: float,
+            src_dir=None) -> bool:
     """Whether the acquisition ended more than *days* ago (never for None)."""
     if days is None:
         return False
     start = started_at(acq)
     if start is None or now - start <= days * DAY_S:
         return False                          # young by its name: no file read
-    return now - ended_at(out_dir, acq) > days * DAY_S
+    return now - ended_at(out_dir, acq, src_dir) > days * DAY_S
 
 
 def _trimmed(out_dir: Path) -> bool:
@@ -145,9 +154,9 @@ def run(cfg: dict, report: dict, now: float | None = None, dry_run: bool = False
         for acq in acqs:
             if not dry_run and report["images_removed"] >= REMOVE_PER_RUN:
                 return
-            out_dir = tree / acq
+            out_dir, src = tree / acq, Path(root["path"]) / acq
             try:
-                if expired(cfg, out_dir, acq, days, now):
+                if expired(cfg, out_dir, acq, days, now, src):
                     if dry_run:
                         print(f"{root['name']}/{acq}: remove every image")
                         continue
@@ -158,7 +167,7 @@ def run(cfg: dict, report: dict, now: float | None = None, dry_run: bool = False
                     if n:
                         report["acquisitions_removed"] += 1
                         log.info("%s/%s: %d files removed", root["name"], acq, n)
-                elif expired(cfg, out_dir, acq, cross_days, now) and not _trimmed(out_dir):
+                elif expired(cfg, out_dir, acq, cross_days, now, src) and not _trimmed(out_dir):
                     store = AcquisitionStore(out_dir, acq, root["name"])
                     if not store.started:
                         continue
