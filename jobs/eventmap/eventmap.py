@@ -31,7 +31,7 @@ import yaml
 
 from choco.jobclient import (STATE_NAME, Degraded, atomic_output, failure, job_state_dir,
                              setup_logging, single_run, write_json_atomic, write_run)
-from choco.observatory import SITE_LON_DEG
+from choco.observatory import SIDEREAL_DAY_S, SITE_LON_DEG
 
 import matplotlib
 matplotlib.use("Agg")
@@ -58,7 +58,6 @@ READ_CHUNK = 64 * 1024 * 1024
 TBIN_MIN = 3
 DM_RANGE = (3.0, 1500.0)
 NDM = 160
-SIDEREAL_DAY_S = 86164.0905
 
 #: Catalogue pulsars within 8 deg of the pointing (Dec +22), from the
 #: 2026-11 study of a week of the log: those seen in the stack and those

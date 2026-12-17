@@ -4,6 +4,7 @@ import pytest
 np = pytest.importorskip("numpy")
 
 from choco import beamdump  # noqa: E402
+from choco.observatory import SAMPLE_S  # noqa: E402
 
 S = beamdump.SAMPLES
 SEQ0 = 1_000_000
@@ -45,7 +46,7 @@ def test_read_frequency_puts_the_beams_on_one_sample_axis(tmp_path):
     assert (dump["freq_id"], dump["event_id"], dump["beams"]) == (2048, 7, [0, 2])
     assert dump["freq_mhz"] == 400.0
     assert dump["seq0"] == SEQ0 + 10
-    assert dump["t0_unix"] == pytest.approx(1.8e9 + 10 * beamdump.SEQ_S)
+    assert dump["t0_unix"] == pytest.approx(1.8e9 + 10 * SAMPLE_S)
     nt = 2 * S + 100 - 10
     assert dump["voltage"].shape == (2, 2, nt) and dump["valid"].shape == (2, nt)
     assert dump["valid"][0].all()

@@ -18,6 +18,7 @@ from .auth import localhost_or_login_required, login_required
 from .datafiles import run_blocking
 from .jobclient import STATE_NAME
 from .jobstatus import read_state_json
+from .observatory import SAMPLE_S
 from .web import (_audit_user, bp, _BUFFER_NAME_RE, _check_csrf, _journal_lines_arg, logger,
                   _registry, _send_png, _service_page_context, _service_registry, _state_root,
                   _trigger_log)
@@ -144,7 +145,7 @@ def beam_waterfall():
     resp.headers["X-Beam-First"] = str(first)
     resp.headers["X-Beam-Newest"] = str(image["first"] + image["rows"] - 1)
     resp.headers["X-Beam-Columns"] = str(image["columns"])
-    resp.headers["X-Beam-Row-Seconds"] = repr(image["step"] * beam.FPGA_SEQ_S)
+    resp.headers["X-Beam-Row-Seconds"] = repr(image["step"] * SAMPLE_S)
     path = stage.get("candidate_file")
     end = beam.row_unix(_beam_cache("beam_events", beam.EventsCache).clock(path), image,
                         image["first"] + image["rows"])

@@ -30,7 +30,8 @@ import numpy as np
 import yaml
 
 from choco.acqtree import DUMP_GAINS_NAME, RAW_DUMP_FILE_RE, RAW_DUMP_NAME_RE
-from choco.beamdump import HDR, SEQ_S
+from choco.beamdump import HDR
+from choco.observatory import SAMPLE_S
 from choco.jobclient import atomic_output, setup_logging
 
 log = logging.getLogger("dumpgains")
@@ -63,7 +64,7 @@ def dump_start(dump: Path) -> float | None:
         h = np.fromfile(path, HDR, count=1)
         if h.size and h["event_id"][0] == event_id:
             return (float(h["time0_ctime"][0])
-                    + (int(h["event_start_fpga"][0]) - int(h["time0_fpga"][0])) * SEQ_S)
+                    + (int(h["event_start_fpga"][0]) - int(h["time0_fpga"][0])) * SAMPLE_S)
     return None
 
 

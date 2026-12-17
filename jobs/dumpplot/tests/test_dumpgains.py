@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 
 import dumpgains
-from choco.beamdump import HDR, SEQ_S
+from choco.beamdump import HDR
+from choco.observatory import SAMPLE_S
 
 T0 = 1796662132.0           # 2026-12-07 16:48:52 UTC
 
@@ -26,7 +27,7 @@ def setup(tmp_path):
         d.mkdir()
         h = np.zeros(1, HDR)
         h["event_id"], h["time0_fpga"], h["time0_ctime"] = event_id, 1000, start - 10
-        h["event_start_fpga"] = 1000 + round(10 / SEQ_S)
+        h["event_start_fpga"] = 1000 + round(10 / SAMPLE_S)
         (d / f"baseband_{event_id}_2000.data").write_bytes(h.tobytes() + bytes(100))
         return d
     return cfg, dump

@@ -3,7 +3,7 @@
 import base64
 import json
 
-from choco import beam
+from choco import beam, observatory
 
 
 def frame(first_seq=8192 * 1000, rows=4, columns=3, step=8192, data=None):
@@ -162,7 +162,7 @@ def test_events_cache_keeps_the_clock_through_an_unreadable_file(monkeypatch):
 def test_row_unix_dates_a_row_from_a_candidate():
     image = beam.decode_waterfall(frame())
     # 8192 sequence numbers of 5.12 us are 41.94 ms.
-    assert abs(beam.FPGA_SEQ_S - 5.12e-6) < 1e-15
+    assert abs(observatory.SAMPLE_S - 5.12e-6) < 1e-15
     unix = beam.row_unix((5000.0, 8192 * 1000), image, 1100)
     assert abs(unix - (5000.0 + 100 * 8192 * 5.12e-6)) < 1e-9
     assert beam.row_unix(None, image, 1100) is None

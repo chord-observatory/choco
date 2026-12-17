@@ -10,7 +10,8 @@ import numpy as np
 import pytest
 
 import dumpfile
-from dumpfile import FRAME_BYTES, HDR, INPUTS, SAMPLE_NS, SAMPLES
+from dumpfile import HDR, SAMPLE_NS
+from dumpfile import RAW_FRAME_BYTES as FRAME_BYTES, RAW_INPUTS as INPUTS, RAW_SAMPLES as SAMPLES
 
 T0 = 1796662132
 AGE = 2 * 86400            # the F-engine has run this long

@@ -30,7 +30,7 @@ from pathlib import Path
 import yaml
 
 from .jobclient import write_text_atomic
-from .observatory import SITE_LAT_DEG, SITE_LON_DEG, SOURCES
+from .observatory import SIDEREAL_DAY_S, SITE_LAT_DEG, SITE_LON_DEG, SOURCES
 
 #: The tracking beams kotekan forms (``bb_num_beams`` in its
 #: ``telescope.j2``: the count the generated beamformer kernel is built
@@ -45,8 +45,6 @@ TARGETS_NAME = "targets.yaml"
 #: before the next run, so a window is open for up to this long before
 #: its start; ``occupancy`` counts that lead.
 TICK_S = 60.0
-
-SIDEREAL_DAY_S = 86164.0905
 
 DEFAULT_HALF_WINDOW_MIN = 10.0
 #: Half a sidereal day and more is a beam that never goes off.

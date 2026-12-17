@@ -81,7 +81,7 @@ choco/
 ├── h5read.py       # h5py subprocess for the gain archive (never imported for its deps)
 ├── dishlabels.py   # dish_inputs table (dish_table, DishType) + per-element label layout (stdlib; shared with the jobs)
 ├── acqtree.py      # the data trees and their names: acquisitions, vis files, waterfall shards (stdlib)
-├── observatory.py  # the site and the bright sources, once (stdlib; jobs only)
+├── observatory.py  # the site, the bright sources, the sample length and the dispersion constants, once (stdlib)
 ├── healpix.py      # 408 MHz HEALPix map: FITS reader + RING lookup (numpy; jobs only, never the web)
 ├── n2file.py       # kotekan N² file axes: element labels, freq, prod (h5py; jobs only, never the web)
 ├── beamdump.py     # a triggered beam dump read back (numpy; jobs only, never the web)

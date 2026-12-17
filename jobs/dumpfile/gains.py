@@ -21,6 +21,7 @@ import h5py
 import numpy as np
 
 from choco.acqtree import file_time, list_acquisitions, source_files
+from choco.observatory import SIDEREAL_DAY_S
 
 for _job in ("calibration", "dumpplot"):
     sys.path.insert(1, str(Path(__file__).resolve().parent.parent / _job))
@@ -29,7 +30,6 @@ import gainfile  # noqa: E402
 from calibration import fengine_start, transit_file  # noqa: E402
 from dumpgains import gain_sets  # noqa: E402
 
-SIDEREAL_DAY_S = 86164.0905
 GROUP = "calibration_gains"
 CONVENTION = ("the calibrated voltage of an input is gain * baseband, the samples as they are "
               "in this file (the digital gains are in them); a gain of 0 is no solution")

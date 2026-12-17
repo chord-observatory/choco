@@ -38,6 +38,7 @@ from pathlib import Path
 import numpy as np
 
 from .acqtree import COARSE_CHANNEL_MHZ, RAW_DUMP_FILE_RE
+from .observatory import SAMPLE_S
 
 #: kotekan's BasebandMetadata, the head of every frame.
 HDR = np.dtype([("event_id", "<u8"), ("freq_id", "<u8"), ("event_start_fpga", "<u8"),
@@ -50,8 +51,11 @@ HDR = np.dtype([("event_id", "<u8"), ("freq_id", "<u8"), ("event_start_fpga", "<
 #: 2026-12-15 have 8192.
 SAMPLES = 1024
 SAMPLE_BYTES = 4
-#: The length of a sample in seconds.
-SEQ_S = 5.12e-6
+#: A frame of a raw dump (the inputs, ``baseband_raw/``): the same head,
+#: then 4096 samples of 128 inputs, a byte each: int4 + int4 with an
+#: offset of 8, so a byte 0x00 is a flagged sample.
+RAW_SAMPLES, RAW_INPUTS = 4096, 128
+RAW_FRAME_BYTES = HDR.itemsize + RAW_SAMPLES * RAW_INPUTS
 
 
 #: A frame as kotekan's ``BasebandWriter`` appends it.
@@ -137,7 +141,7 @@ def read_frequency(opened: dict, freq_id: int) -> dict:
         "event_start_fpga": int(h["event_start_fpga"][0]),
         "event_end_fpga": int(h["event_end_fpga"][0]),
         "seq0": seq0,
-        "t0_unix": float(h["time0_ctime"][0]) + (seq0 - int(h["time0_fpga"][0])) * SEQ_S,
+        "t0_unix": float(h["time0_ctime"][0]) + (seq0 - int(h["time0_fpga"][0])) * SAMPLE_S,
         "beams": beams, "voltage": voltage, "valid": valid,
     }
 
@@ -191,7 +195,7 @@ def main(argv=None) -> int:
             dump = read_frequency(opened, freq_id)
             asked = dump["event_end_fpga"] - dump["event_start_fpga"]
             print(f"  freq_id {freq_id} ({dump['freq_mhz']:.2f} MHz): asked for "
-                  f"{asked * SEQ_S:.3f} s from sample {dump['event_start_fpga']}")
+                  f"{asked * SAMPLE_S:.3f} s from sample {dump['event_start_fpga']}")
             for beam, s in summarize(dump).items():
                 print(f"    beam {beam:2d}: {100 * s['complete']:5.1f} % there, rms X "
                       f"{s['rms'][0]}, Y {s['rms'][1]}, clipped {100 * s['clipped']:.3f} %")

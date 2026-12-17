@@ -71,11 +71,11 @@ import numpy as np
 import yaml
 
 from choco.acqtree import COARSE_CHANNEL_MHZ
-from choco.beamdump import HDR
+from choco.beamdump import HDR, RAW_FRAME_BYTES, RAW_INPUTS, RAW_SAMPLES
 from choco.jobclient import (STATE_NAME, Degraded, atomic_output, failure, get_json,
                              job_state_dir, setup_logging, single_run, write_json_atomic,
                              write_run)
-from choco.trigger import KDM_S, REF_FREQ_MHZ
+from choco.observatory import KDM_S, REF_FREQ_MHZ
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -102,8 +102,6 @@ DEFAULTS = {
 }
 SECONDS = ("settle_s", "give_up_s", "calibration_wait_s")
 FORMAT = "chord-baseband-dump-1"
-SAMPLES, INPUTS = 4096, 128
-FRAME_BYTES = HDR.itemsize + SAMPLES * INPUTS
 SAMPLE_NS = 5120
 #: Files read at a time, and how many are held.
 READERS, BATCH = 4, 32
@@ -184,7 +182,7 @@ def lacks(dump: Path, event_id: int, want: dict, silent: list[str]) -> tuple[lis
         st = stats.get(raw_path(dump, event_id, freq_id).name)
         if st is None:
             absent.append(freq_id)
-        elif st.st_size != math.ceil(length / SAMPLES) * FRAME_BYTES:
+        elif st.st_size != math.ceil(length / RAW_SAMPLES) * RAW_FRAME_BYTES:
             short.append(freq_id)
     for what, ids in (("absent", absent), ("not the promised size", short)):
         if ids:
@@ -202,28 +200,28 @@ def read_raw(path, event_id: int, freq_id: int, start: int, length: int):
     came, how many came, and the time of FPGA count 0 (None without a
     frame).  A frame that is not one of those promised raises
     ``ValueError``."""
-    out = np.zeros((length, INPUTS), np.uint8)
+    out = np.zeros((length, RAW_INPUTS), np.uint8)
     try:
         raw = np.fromfile(path, np.uint8)
     except FileNotFoundError:
         raw = np.zeros(0, np.uint8)
-    n = raw.size // FRAME_BYTES             # a frame cut short is not one
+    n = raw.size // RAW_FRAME_BYTES             # a frame cut short is not one
     if not n:
         return out, 0, None
-    frames = raw[:n * FRAME_BYTES].reshape(n, FRAME_BYTES)
+    frames = raw[:n * RAW_FRAME_BYTES].reshape(n, RAW_FRAME_BYTES)
     h = frames[:, :HDR.itemsize].copy().view(HDR).ravel()
     at = h["frame_fpga_seq"].astype(np.int64) - start
-    if (at % SAMPLES).any() or (np.diff(at) <= 0).any() or at[0] < 0 or at[-1] >= length:
+    if (at % RAW_SAMPLES).any() or (np.diff(at) <= 0).any() or at[0] < 0 or at[-1] >= length:
         raise ValueError(f"{path}: frame_fpga_seq is not what the node promised")
-    valid = np.minimum(SAMPLES, length - at)
-    for name, expected in (("event_id", event_id), ("freq_id", freq_id), ("num_elements", INPUTS),
+    valid = np.minimum(RAW_SAMPLES, length - at)
+    for name, expected in (("event_id", event_id), ("freq_id", freq_id), ("num_elements", RAW_INPUTS),
                            ("event_start_fpga", start), ("event_end_fpga", start + length),
                            ("valid_to", valid),
                            ("fpga0_ns", h["fpga0_ns"][0])):
         if not np.all(h[name] == expected):
             raise ValueError(f"{path}: {name} is not what the node promised")
     for frame, a, v in zip(frames, at, valid):
-        out[a:a + v] = frame[HDR.itemsize:].reshape(SAMPLES, INPUTS)[:v]
+        out[a:a + v] = frame[HDR.itemsize:].reshape(RAW_SAMPLES, RAW_INPUTS)[:v]
     return out, int(valid.sum()), h["fpga0_ns"][0]
 
 
@@ -299,7 +297,7 @@ def write(path, cfg: dict, rec: dict, want: dict, dump: Path, n2: Path,
         mhz["centre"], mhz["width"] = ids * COARSE_CHANNEL_MHZ, COARSE_CHANNEL_MHZ
         f.create_dataset("index_map/freq", data=mhz)
         with h5py.File(n2, "r") as src:
-            if src["index_map/label"].shape != (INPUTS,):
+            if src["index_map/label"].shape != (RAW_INPUTS,):
                 raise ValueError(f"{n2}: labels of {src['index_map/label'].shape} inputs")
             for name in INPUT_MAPS:
                 src.copy(f"index_map/{name}", f["index_map"])
@@ -307,8 +305,8 @@ def write(path, cfg: dict, rec: dict, want: dict, dump: Path, n2: Path,
             for name in GEOMETRY:
                 telescope.attrs[name] = src.attrs[name]
 
-        d = f.create_dataset("baseband", (ids.size, length, INPUTS), np.uint8,
-                             chunks=(1, length, INPUTS), fillvalue=0, **hdf5plugin.Zstd(clevel=1))
+        d = f.create_dataset("baseband", (ids.size, length, RAW_INPUTS), np.uint8,
+                             chunks=(1, length, RAW_INPUTS), fillvalue=0, **hdf5plugin.Zstd(clevel=1))
         d.attrs["axis"] = ["freq", "time", "input"]
         d.attrs["encoding"] = ("offset binary 4+4 bits: real = (byte >> 4) - 8, "
                                "imaginary = (byte & 15) - 8; a byte 0 is no data")
@@ -320,7 +318,7 @@ def write(path, cfg: dict, rec: dict, want: dict, dump: Path, n2: Path,
                 raise ValueError(f"frequency {ids[i]} has another time of FPGA count 0")
             if not present[i]:
                 continue
-            row = np.zeros((length, INPUTS), np.uint8)
+            row = np.zeros((length, RAW_INPUTS), np.uint8)
             row[first[i]: first[i] + num[i]] = data
             d[i] = row
         if not present.any():

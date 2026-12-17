@@ -25,9 +25,7 @@ import threading
 import time
 
 from .acqtree import COARSE_CHANNEL_MHZ
-
-#: One FPGA frame (a step of ``fpga_seq``): 16384 samples at 3200 MHz.
-FPGA_SEQ_S = 16384 / 3200e6
+from .observatory import SAMPLE_S
 
 #: The stage's defaults (kotekan ``lib/stages/IncoherentBeamSearch.cpp``).
 DEFAULT_FREQ_BIN = 8
@@ -337,4 +335,4 @@ def row_unix(clock, image: dict, row: int) -> float | None:
     if clock is None:
         return None
     unix, seq = clock
-    return unix + (row * image["step"] - seq) * FPGA_SEQ_S
+    return unix + (row * image["step"] - seq) * SAMPLE_S

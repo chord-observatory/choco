@@ -45,9 +45,11 @@ import yaml
 
 from choco import beamdump
 from choco.acqtree import COARSE_CHANNEL_MHZ, DUMP_GAINS_NAME, RAW_DUMP_FILE_RE
+from choco.beamdump import HDR, RAW_FRAME_BYTES, RAW_INPUTS, RAW_SAMPLES
 from choco.jobclient import (STATE_NAME, Degraded, atomic_output, failure, get_json,
                              job_state_dir, setup_logging, single_run, write_json_atomic,
                              write_run)
+from choco.observatory import KDM_S, REF_FREQ_MHZ, SAMPLE_S
 
 import matplotlib
 matplotlib.use("Agg")
@@ -64,30 +66,17 @@ DEFAULTS = {
     "procs": 2,
 }
 
-#: kotekan's BasebandMetadata, the head of every frame of a raw dump file,
-#: then 4096 samples of 128 inputs, int4+int4 with an offset of 8 (a byte
-#: 0x00 is a flagged sample).
-HDR = np.dtype([("event_id", "<u8"), ("freq_id", "<u8"), ("event_start_fpga", "<u8"),
-                ("event_end_fpga", "<u8"), ("time0_fpga", "<u8"), ("time0_ctime", "<f8"),
-                ("time0_ctime_offset", "<f8"), ("first_packet_recv_time", "<f8"),
-                ("frame_fpga_seq", "<i8"), ("valid_to", "<i8"), ("fpga0_ns", "<u8"),
-                ("num_elements", "<i4"), ("reserved", "<i4")])
-SAMPLES, INPUTS = 4096, 128
 #: Below LOW_MHZ only rows G and H have sky signal: dishes 48-63 of
 #: kotekan's [P][D] inputs, before and after the re-cabling of 2026-12-15.
 #: The digital gains bring the other rows' noise to the same level, so in
 #: the mean of all the inputs it would hide three quarters of the signal.
 LOW_MHZ = 300.0
 LOW_INPUTS = np.r_[48:64, 112:128]
-FRAME_BYTES = HDR.itemsize + SAMPLES * INPUTS
 _b = np.arange(256)
 #: |x|^2 of a byte; a flagged byte adds nothing.
 POWER_LUT = (((_b >> 4) - 8) ** 2 + ((_b & 15) - 8) ** 2).astype(np.float32)
 POWER_LUT[0] = 0.0
 
-SEQ_S = 5.12e-6
-KDM_S = 4.148808e3          # s MHz^2 / (pc cm^-3)
-FREF_MHZ = 400.0
 #: Samples averaged in the reduction (41 us), and the plot's rows (1.56 MHz)
 #: and columns (0.33 ms).
 DS, FBIN, TBIN = 8, 8, 8
@@ -123,10 +112,10 @@ def reduce_file(path):
     Power is the mean |x|^2 over the inputs not flagged (below LOW_MHZ
     those of LOW_INPUTS); samples past a frame's ``valid_to`` are dropped."""
     raw = np.fromfile(path, np.uint8)
-    n = raw.size // FRAME_BYTES
+    n = raw.size // RAW_FRAME_BYTES
     if n == 0:
         return None
-    fr = raw[: n * FRAME_BYTES].reshape(n, FRAME_BYTES)
+    fr = raw[: n * RAW_FRAME_BYTES].reshape(n, RAW_FRAME_BYTES)
     h = fr[:, : HDR.itemsize].copy().view(HDR).ravel()
     low = int(h["freq_id"][0]) * COARSE_CHANNEL_MHZ < LOW_MHZ
     seq0 = int(h["frame_fpga_seq"][0])
@@ -134,7 +123,7 @@ def reduce_file(path):
     pw = np.full(nt, np.nan, np.float32)
     for i in range(n):
         v = int(h["valid_to"][i])
-        d = fr[i, HDR.itemsize:].reshape(SAMPLES, INPUTS)[:v]
+        d = fr[i, HDR.itemsize:].reshape(RAW_SAMPLES, RAW_INPUTS)[:v]
         if low:
             d = d[:, LOW_INPUTS]
         p = POWER_LUT[d].sum(axis=1)
@@ -156,8 +145,8 @@ def reduce_dump(files, procs: int) -> dict:
     many inputs each channel's power is the mean of), by frequency."""
     with multiprocessing.get_context("fork").Pool(procs) as pool:
         res = [r for r in pool.imap_unordered(reduce_file, files, chunksize=4) if r]
-    red = _stack([(r[0], r[3] + (r[1] - r[4]) * SEQ_S, r[2]) for r in res])
-    red["inputs"] = np.where(red["freq_mhz"] < LOW_MHZ, LOW_INPUTS.size, INPUTS)
+    red = _stack([(r[0], r[3] + (r[1] - r[4]) * SAMPLE_S, r[2]) for r in res])
+    red["inputs"] = np.where(red["freq_mhz"] < LOW_MHZ, LOW_INPUTS.size, RAW_INPUTS)
     return red
 
 
@@ -214,7 +203,7 @@ def plot(red: dict, path, dm: float, t400: float, duration_s: float, title: str)
     row's noise against the radiometer level beside it.  Returns the
     facts for ``state.json``."""
     f, P = red["freq_mhz"], red["power"].astype(np.float64)
-    dt = DS * SEQ_S
+    dt = DS * SAMPLE_S
     nf, nt = P.shape
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
@@ -227,7 +216,7 @@ def plot(red: dict, path, dm: float, t400: float, duration_s: float, title: str)
         # The band sum uses the clean channels only; the waterfall shows all.
         clean = np.isfinite(rel) & (rel < 1.5) & (rel > 0.5) & (np.nanmean(X ** 2, axis=1) < 3)
 
-    t0 = red["t_start"] - t400 - KDM_S * dm * (f ** -2 - FREF_MHZ ** -2)
+    t0 = red["t_start"] - t400 - KDM_S * dm * (f ** -2 - REF_FREQ_MHZ ** -2)
     g0 = np.floor(t0.min() / dt)
     idx = np.rint(t0 / dt - g0).astype(int)
     W = np.full((nf, idx.max() + nt), np.nan, np.float32)

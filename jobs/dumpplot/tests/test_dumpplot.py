@@ -94,7 +94,7 @@ class TestReduceBeams:
         # |X|^2 + |Y|^2
         assert np.all(red[0]["power"][0] == 18) and np.all(red[0]["power"][1] == 8)
         assert np.all(red[3]["power"] == 2)
-        assert red[0]["t_start"][0] == pytest.approx(T0 - 10 + 2000 * dumpplot.SEQ_S)
+        assert red[0]["t_start"][0] == pytest.approx(T0 - 10 + 2000 * dumpplot.SAMPLE_S)
 
 
 class TestPlot:
@@ -102,9 +102,9 @@ class TestPlot:
         """A pulse 50 ms after the start at 400 MHz, swept at the DM, as
         kotekan would cut it (each channel's window follows the sweep)."""
         rng = np.random.default_rng(1)
-        dm, nt, dt = 100.0, 2000, dumpplot.DS * dumpplot.SEQ_S
+        dm, nt, dt = 100.0, 2000, dumpplot.DS * dumpplot.SAMPLE_S
         f = np.linspace(400, 800, 256)
-        delay = dumpplot.KDM_S * dm * (f ** -2 - dumpplot.FREF_MHZ ** -2)
+        delay = dumpplot.KDM_S * dm * (f ** -2 - dumpplot.REF_FREQ_MHZ ** -2)
         t_start = T0 - 0.02 + delay
         power = 100 + rng.normal(0, 1, (f.size, nt)).astype(np.float32)
         k = np.rint((T0 + 0.05 + delay - t_start) / dt).astype(int)

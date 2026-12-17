@@ -28,6 +28,8 @@ from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .observatory import KDM_S, REF_FREQ_MHZ
+
 logger = logging.getLogger(__name__)
 
 #: Sent by the proxy with every trigger; the value is
@@ -87,10 +89,6 @@ SAMPLE_RATE_HZ = 195312.5
 BEAM_BYTES_PER_SAMPLE = 4
 #: kotekan's BasebandMetadata, sent and written with every frame.
 METADATA_BYTES = 96
-#: kotekan's dispersion delay constant (s MHz^2 per pc cm^-3) and the
-#: reference frequency of a request's start (basebandApiManager).
-KDM_S = 4.148808e3
-REF_FREQ_MHZ = 400.0
 DAY_S = 86400.0
 #: ``max_beam_dumps`` counts over this: a target transits once a sidereal
 #: day, so 12 h hold one transit and never a part of the one before.
