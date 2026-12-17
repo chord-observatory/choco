@@ -100,7 +100,7 @@ def analyse(d, previous=None):
                 r["live"] = float(np.mean(np.nanmean(fl_, axis=1) < 0.99))
                 r["gains"] = str(f["digital_gains/update_id"][()][0]) if "digital_gains/update_id" in f else None
                 r["bfm"] = "bad_feed_mask" in f
-        except Exception as e:  # noqa
+        except Exception as e:      # whatever a damaged file raises is that file's record
             r["error"] = repr(e)
         rec["files"].append(r)
     return rec

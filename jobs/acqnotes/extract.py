@@ -173,7 +173,7 @@ def analyse(d):
         for i in idx:
             try:
                 r["samples"].append(summarize_file(files[i]))
-            except Exception as e:  # noqa
+            except Exception as e:      # whatever a damaged file raises is that file's record
                 r["samples"].append({"file": os.path.basename(files[i]), "error": repr(e)})
     # through JSON once, so numpy scalars left in the attributes become plain values
     return json.loads(json.dumps(r, default=jsonable))

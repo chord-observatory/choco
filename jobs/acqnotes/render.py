@@ -14,6 +14,7 @@ Joins three sources:
 import collections
 import datetime
 import json
+import math
 import os
 import re
 import statistics
@@ -884,7 +885,7 @@ def _element_table(L, a, st):
     ha_ref = median(has)
     autos = [x["auto"] for x, el in zip(st, a["axis"]) if x["auto"] and el["dish"] and not el["dish"].startswith("RFI")]
     auto_ref = median(autos)
-    cosd = __import__("math").cos(__import__("math").radians(a["sky_dec"] or 0))
+    cosd = math.cos(math.radians(a["sky_dec"] or 0))
     for i, (el, x) in enumerate(zip(a["axis"], st)):
         if el["dish"] is None:
             continue

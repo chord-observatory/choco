@@ -175,7 +175,7 @@ def run(cfg: dict, work: Path, *, max_acqs: int, out=None) -> dict:
             report["degraded"].append(f"{name}: {e}")
             log.warning("%s: %s", name, e)
             continue
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:      # a measurement's bug costs its acquisition, not the run
             report["errors"].append(f"{name}: {type(e).__name__}: {e}")
             log.error("%s: %s: %s", name, type(e).__name__, e)
             log.debug("traceback:", exc_info=e)
