@@ -72,7 +72,7 @@ import yaml
 
 from choco.acqtree import COARSE_CHANNEL_MHZ
 from choco.beamdump import HDR, RAW_FRAME_BYTES, RAW_INPUTS, RAW_SAMPLES
-from choco.jobclient import (STATE_NAME, Degraded, atomic_output, failure, get_json,
+from choco.jobclient import (STATE_NAME, STATE_ROOT, Degraded, atomic_output, failure, get_json,
                              job_state_dir, setup_logging, single_run, write_json_atomic,
                              write_run)
 from choco.observatory import KDM_S, REF_FREQ_MHZ
@@ -85,8 +85,6 @@ log = logging.getLogger("dumpfile")
 
 DEFAULTS = {
     "choco_url": "https://localhost:5000",
-    "trigger_record": "/var/lib/choco/server/baseband_triggers.jsonl",
-    "dumpplot_state": "/var/lib/choco/dumpplot/state.json",
     "dump_root": "/mnt/cs00/data/baseband_raw",
     "n2_root": "/mnt/cs00/data/kotekan_vis_files/subset",
     "gain_root": "/mnt/cs00/data/chord_pathfinder_f_engine_data/data/digital_gains",
@@ -96,7 +94,6 @@ DEFAULTS = {
     "give_up_s": 21600,
     "calibration_wait_s": 57600,
     # dumpclean.py's
-    "dumpfile_state": "/var/lib/choco/dumpfile/state.json",
     "archive_host": "alpenhorn.site.chord-observatory.ca",
     "archive_port": 9873,
 }
@@ -117,13 +114,27 @@ FINAL = ("assembled", "failed", "no_files")
 MAX_ATTEMPTS = 3
 
 
-def load_config(path) -> dict:
-    cfg = dict(DEFAULTS)
+def state_paths(root=STATE_ROOT) -> dict:
+    """The files of choco and of the other jobs that this one reads.  Their
+    place under the state root is a convention, the same as for a job's
+    own files, never a config key."""
+    root = Path(root)
+    return {"trigger_record": str(root / "server" / "baseband_triggers.jsonl"),
+            "dumpplot_state": str(root / "dumpplot" / STATE_NAME),
+            "dumpfile_state": str(root / "dumpfile" / STATE_NAME)}
+
+
+def load_config(path, state_root=STATE_ROOT) -> dict:
+    cfg = DEFAULTS | state_paths(state_root)
     if path:
         with open(path) as f:
             loaded = yaml.safe_load(f) or {}
         if not isinstance(loaded, dict):
             raise ValueError(f"{path}: top level must be a mapping")
+        retired = sorted(set(loaded) & set(state_paths()))
+        if retired:
+            raise ValueError(f"{' and '.join(retired)} retired: remove it; the trigger record and the jobs' "
+                             f"state files are read by name under {STATE_ROOT} (--state-root for a hand run)")
         unknown = set(loaded) - set(DEFAULTS)
         if unknown:
             raise ValueError(f"unknown key(s) {', '.join(sorted(map(str, unknown)))}")
@@ -545,6 +556,8 @@ def main(argv=None) -> int:
     parser.add_argument("--state-dir", default=None,
                         help="state.json and run.json (default: systemd's $STATE_DIRECTORY, "
                              "else /var/lib/choco/dumpfile)")
+    parser.add_argument("--state-root", default=STATE_ROOT,
+                        help="where choco and the other jobs keep their files (for hand runs and tests)")
     parser.add_argument("-n", "--dry-run", action="store_true",
                         help="print what each dump lacks; write nothing")
     parser.add_argument("--add-gains", action="store_true",
@@ -557,7 +570,7 @@ def main(argv=None) -> int:
     setup_logging(args.verbose, log)
     state_dir = job_state_dir("dumpfile", args.state_dir)
     try:
-        cfg = load_config(args.config)
+        cfg = load_config(args.config, args.state_root)
         if args.dry_run:
             print(json.dumps(run(cfg, state_dir, dry_run=True)[1], indent=2))
             return 0

@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from choco.acqtree import DUMP_FILES_NAME, RAW_DUMP_NAME_RE  # noqa: E402
 from choco.archive import ArchiveMonitor  # noqa: E402
-from choco.jobclient import Degraded, failure, setup_logging  # noqa: E402
+from choco.jobclient import STATE_ROOT, Degraded, failure, setup_logging  # noqa: E402
 from dumpfile import load_config, read_events  # noqa: E402
 
 log = logging.getLogger("dumpclean")
@@ -117,13 +117,15 @@ def run(cfg: dict, dry_run: bool = False) -> list[str]:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", default=None, help="dumpfile.yaml")
+    parser.add_argument("--state-root", default=STATE_ROOT,
+                        help="where the jobs keep their files (for hand runs and tests)")
     parser.add_argument("-n", "--dry-run", action="store_true",
                         help="say what would be deleted; delete nothing")
     parser.add_argument("-v", "--verbose", action="count", default=0)
     args = parser.parse_args(argv)
     setup_logging(args.verbose, log)
     try:
-        run(load_config(args.config), dry_run=args.dry_run)
+        run(load_config(args.config, args.state_root), dry_run=args.dry_run)
     except (Degraded, OSError, ValueError, yaml.YAMLError) as e:
         return failure(e, log)[0]
     return 0

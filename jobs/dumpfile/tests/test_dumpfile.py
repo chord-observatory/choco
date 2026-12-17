@@ -284,10 +284,18 @@ def test_dry_run_writes_nothing(setup, capsys):
 
 def test_config_is_checked(tmp_path):
     path = tmp_path / "c.yaml"
-    for text in ("out_root: here\n", "settle_s: 0\n", "remove: true\n"):
+    for text in ("out_root: here\n", "settle_s: 0\n", "remove: true\n",
+                 "dumpplot_state: /var/lib/choco/dumpplot/state.json\n"):
         path.write_text(text)
         with pytest.raises(ValueError):
             dumpfile.load_config(path)
+
+
+def test_the_other_jobs_files_are_found_under_the_state_root(tmp_path):
+    cfg = dumpfile.load_config(None, tmp_path)
+    assert cfg["trigger_record"] == str(tmp_path / "server" / "baseband_triggers.jsonl")
+    assert cfg["dumpplot_state"] == str(tmp_path / "dumpplot" / "state.json")
+    assert cfg["dumpfile_state"] == str(tmp_path / "dumpfile" / "state.json")
 
 
 def calibration(path):
