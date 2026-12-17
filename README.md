@@ -75,7 +75,7 @@ The install script creates a local `.venv` with an editable install, so code cha
 ./choco.sh test -k test_kotekan   # run specific tests
 ```
 
-Every static asset is vendored under `choco/static/` — Pico CSS, htmx, idiomorph, Sortable and the IBM Plex Sans / Plex Mono fonts (`static/fonts/`, SIL OFL) — so a page never loads anything from an outside host. The site's own stylesheet is `static/choco.css`; its design rationale is in [docs/design/ui.md](docs/design/ui.md).
+Every static asset is vendored under `choco/static/` — Pico CSS, htmx, idiomorph and the IBM Plex Sans / Plex Mono fonts (`static/fonts/`, SIL OFL) — so a page never loads anything from an outside host. The site's own stylesheet is `static/choco.css`; its design rationale is in [docs/design/ui.md](docs/design/ui.md).
 
 ## Configuration
 

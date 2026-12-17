@@ -219,7 +219,7 @@ reachable, backed off toward ``max_retry_interval`` while down), so push added
 no real latency benefit. htmx is also the *write* transport where a full-page
 reload would lose the operator's place (the PDB grid: ``hx-post`` + a morph
 swap of the same partial the poll targets), so those actions never round-trip
-through a redirect either. UI assets (pico.css, htmx, idiomorph, Sortable) are
+through a redirect either. UI assets (pico.css, htmx, idiomorph) are
 vendored in `choco/static/` so the UI works without internet access.
 
 ## Started / idle

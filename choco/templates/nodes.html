@@ -40,7 +40,6 @@
         border: 1px solid var(--surface-border);
         border-radius: 4px;
         margin-bottom: 0.25em;
-        cursor: move;
     }
     .node:last-child { margin-bottom: 0; }
     /* Compact fields: Pico's full field height makes a five-node group a
@@ -62,9 +61,17 @@
         padding: 0 0.3em;
         width: auto;
     }
-    .read-only .group-header, .read-only .node { cursor: default; }
-    .sortable-ghost { opacity: 0.3; }
-    .sortable-drag { opacity: 0.9; }
+    .move-btn {
+        background: transparent;
+        border: none;
+        color: var(--pico-muted-color);
+        cursor: pointer;
+        line-height: 1;
+        margin: 0;
+        padding: 0 0.2em;
+        width: auto;
+    }
+    .move-btn:hover, .move-btn:focus-visible { color: var(--pico-color); }
     .editor-actions {
         display: flex;
         gap: 0.5em;
@@ -88,8 +95,8 @@
     For setup changes, not routine edits.
 </div>
 
-<p class="note">Drag the group header to reorder groups. Drag a node to
-reorder within a group or move it between groups. The config field names
+<p class="note">The arrows move a group, or a node within its group; a node
+at the top or the bottom of its group moves on into the next one. The config field names
 the library file a node renders (see <a href="{{ request.script_root }}/configs">Configs</a>);
 leave it blank for the node's own <code>group/name</code> file.</p>
 
@@ -99,6 +106,8 @@ leave it blank for the node's own <code>group/name</code> file.</p>
         <div class="group-header">
             <input type="text" class="group-name" value="{{ group_name }}" placeholder="group name">
             <button type="button" class="add-node-btn secondary outline btn-sm">Add node</button>
+            <button type="button" class="move-btn" data-dir="up" title="Move up" aria-label="Move up">&uarr;</button>
+            <button type="button" class="move-btn" data-dir="down" title="Move down" aria-label="Move down">&darr;</button>
             <button type="button" class="remove-btn remove-group-btn" title="Remove group">&times;</button>
         </div>
         <ul class="node-list">
@@ -109,6 +118,8 @@ leave it blank for the node's own <code>group/name</code> file.</p>
                 <input type="number" class="node-port" value="{{ node.port }}" placeholder="port" min="1" max="65535">
                 <input type="text" class="node-config" list="config-files" value="{{ node.explicit_config or '' }}" placeholder="config file (blank: group/name)">
                 <label class="node-dev" title="A development node: it runs its own config, and lifting maintenance returns it to development, not to normal"><input type="checkbox" class="node-development"{% if node.development %} checked{% endif %}> dev</label>
+                <button type="button" class="move-btn" data-dir="up" title="Move up" aria-label="Move up">&uarr;</button>
+                <button type="button" class="move-btn" data-dir="down" title="Move down" aria-label="Move down">&darr;</button>
                 <button type="button" class="remove-btn remove-node-btn" title="Remove node">&times;</button>
             </li>
             {% endfor %}
@@ -129,6 +140,8 @@ leave it blank for the node's own <code>group/name</code> file.</p>
         <div class="group-header">
             <input type="text" class="group-name" value="" placeholder="group name">
             <button type="button" class="add-node-btn secondary outline btn-sm">Add node</button>
+            <button type="button" class="move-btn" data-dir="up" title="Move up" aria-label="Move up">&uarr;</button>
+            <button type="button" class="move-btn" data-dir="down" title="Move down" aria-label="Move down">&darr;</button>
             <button type="button" class="remove-btn remove-group-btn" title="Remove group">&times;</button>
         </div>
         <ul class="node-list"></ul>
@@ -142,6 +155,8 @@ leave it blank for the node's own <code>group/name</code> file.</p>
         <input type="number" class="node-port" value="12048" placeholder="port" min="1" max="65535">
         <input type="text" class="node-config" list="config-files" value="" placeholder="config file (blank: group/name)">
         <label class="node-dev" title="A development node: it runs its own config, and lifting maintenance returns it to development, not to normal"><input type="checkbox" class="node-development"> dev</label>
+        <button type="button" class="move-btn" data-dir="up" title="Move up" aria-label="Move up">&uarr;</button>
+        <button type="button" class="move-btn" data-dir="down" title="Move down" aria-label="Move down">&darr;</button>
         <button type="button" class="remove-btn remove-node-btn" title="Remove node">&times;</button>
     </li>
 </template>
@@ -152,7 +167,6 @@ leave it blank for the node's own <code>group/name</code> file.</p>
 
 {% block scripts %}
 {% if not current_user.read_only %}
-<script src="{{ url_for('static', filename='Sortable.min.js') }}"></script>
 <script>
 (function () {
     const container = document.getElementById('groups-container');
@@ -161,25 +175,31 @@ leave it blank for the node's own <code>group/name</code> file.</p>
     const status = document.getElementById('save-status');
     const csrfToken = "{{ csrf_token() }}";
 
-    new Sortable(container, {
-        animation: 150,
-        handle: '.group-header',
-        draggable: '.group',
-        ghostClass: 'sortable-ghost',
-    });
-
-    function initNodeList(ul) {
-        new Sortable(ul, {
-            group: 'nodes',
-            animation: 150,
-            ghostClass: 'sortable-ghost',
-        });
+    // Swap an element with its neighbour; false at the end of its list.
+    function step(el, up) {
+        const other = up ? el.previousElementSibling : el.nextElementSibling;
+        if (!other) return false;
+        el.parentNode.insertBefore(up ? el : other, up ? other : el);
+        return true;
     }
-    container.querySelectorAll('.node-list').forEach(initNodeList);
+    // A node at the edge of its group goes on into the group beyond it.
+    function moveNode(node, up) {
+        if (step(node, up)) return;
+        const group = node.closest('.group');
+        const beyond = up ? group.previousElementSibling : group.nextElementSibling;
+        if (!beyond) return;
+        const list = beyond.querySelector('.node-list');
+        list.insertBefore(node, up ? null : list.firstChild);
+    }
 
     container.addEventListener('click', function (e) {
         const t = e.target;
-        if (t.classList.contains('add-node-btn')) {
+        if (t.classList.contains('move-btn')) {
+            const up = t.dataset.dir === 'up';
+            const node = t.closest('.node');
+            if (node) moveNode(node, up); else step(t.closest('.group'), up);
+            t.focus();
+        } else if (t.classList.contains('add-node-btn')) {
             const ul = t.closest('.group').querySelector('.node-list');
             ul.appendChild(nodeTpl.content.cloneNode(true));
         } else if (t.classList.contains('remove-node-btn')) {
@@ -193,9 +213,7 @@ leave it blank for the node's own <code>group/name</code> file.</p>
     });
 
     document.getElementById('add-group-btn').addEventListener('click', function () {
-        const frag = groupTpl.content.cloneNode(true);
-        container.appendChild(frag);
-        initNodeList(container.lastElementChild.querySelector('.node-list'));
+        container.appendChild(groupTpl.content.cloneNode(true));
     });
 
     function buildPayload() {

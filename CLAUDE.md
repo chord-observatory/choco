@@ -90,7 +90,7 @@ choco/
 ├── trigger.py      # baseband dump triggers relayed by the site proxy: the gate, the strict request check, the record (no Flask)
 ├── auth.py         # login sessions (signed cookie + in-memory users), proxy sign-in and roles, trusted hosts, localhost bypass decorator
 ├── templates/      # Jinja2; _*.html are htmx partials; pipeline/plot are standalone pages
-└── static/         # pico.css, htmx, idiomorph, Sortable (vendored); choco.css, bufferplot.js, pipeline.js, beam.js, waterfall_matrix.js
+└── static/         # pico.css, htmx, idiomorph (vendored); choco.css, bufferplot.js, pipeline.js, beam.js, waterfall_matrix.js
 jobs/               # One dir per job: systemd units, code, tests; run-job.sh runs any of them
 ├── choco.service   # Main service (Type=notify)
 ├── eop/            # EOP table broadcast (on choco start + daily); eop_utils.py is vendored

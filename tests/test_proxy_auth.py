@@ -329,9 +329,9 @@ class TestReadOnly:
     def test_a_reader_gets_the_registry_without_its_editor(self, roles_client):
         reader = roles_client.get("/nodes/edit", **_via("rita", groups="chord-users")).get_data(as_text=True)
         assert 'id="groups-container" class="write-control"' in reader
-        assert "Sortable" not in reader and ">Back</a>" in reader
+        assert "buildPayload" not in reader and ">Back</a>" in reader
         writer = roles_client.get("/nodes/edit", **_via("cara", groups="choco-users")).get_data(as_text=True)
-        assert "Sortable" in writer and ">Cancel</a>" in writer
+        assert "buildPayload" in writer and ">Cancel</a>" in writer
 
     def test_a_reader_views_the_library(self, roles_client):
         reader = roles_client.get("/configs", **_via("rita", groups="chord-users")).get_data(as_text=True)
