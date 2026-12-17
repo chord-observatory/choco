@@ -276,6 +276,20 @@ node's restart held back a night's gains.  Files without the attribute
 are held to the acquisition of the transit.  Gains that are not sent for one of those
 reasons leave the run ``ok`` with the reason; the next night heals it.
 
+**Withdrawn gains (2026-12-17, user: "no calibration is better than a bad
+calibration").**  choco keeps what it last sent, so after a start of the
+F-engine kotekan went on forming beams with the gains of before: three of
+the first five triggered dumps were taken so.  Now the relay remembers what
+it sent (``in_force``: the F-engine's start and the digital gains) and, when
+the newest N2 file has others, sends ``gain: {}``, kotekan's own state
+before its first gains.  Only a known difference counts; a file without the
+attribute withdraws nothing.  Measured on dump 1186178348: with gain 1 and
+``bb_voltage_scale`` 0.33 a beam is 0.07 to 0.17 counts rms against 3 to 16
+with gains, so more than 99.6 % of its samples round to 0.  The beams are
+blank and not merely uncalibrated, which nobody can mistake for data.  The
+change is seen in the first finished N2 file after the start, about 15 to
+30 minutes; a night's gains return 7 to 8 hours after the next transit.
+
 The gains are in kotekan's frame: the pipeline's gains are for visibilities
 with the normalised digital gains divided out, kotekan's visibilities carry
 them, so the file holds ``gain / digital gain`` on the files' 7424 channels
@@ -596,7 +610,10 @@ account is not on the choco VM); dumpplot reports a dump left without.
 ## dumpfile: a raw dump as one file (2026-12-16)
 
 The user asked for one HDF5 file of each dump, with the gains, for Fir.
-Nothing is deleted yet, by the user's choice ("just in case").
+Nothing was deleted at first ("just in case"); since 2026-12-17 (user)
+dumpclean deletes the raw files, and it waits for Fir: until then the HDF5
+file on cs00 would be the only copy.  It runs as the raw files' uid, with
+the rest of the file system read-only to it.
 
 **Whole, by the nodes' word.**  Each node's reply to a trigger has the
 start and the length of every frequency it will send, and choco records

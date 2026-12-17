@@ -1,0 +1,10 @@
+[Unit]
+Description=delete the raw files of the triggered dumps that Fir holds (hourly)
+
+[Timer]
+OnBootSec=20min
+OnUnitInactiveSec=1h
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

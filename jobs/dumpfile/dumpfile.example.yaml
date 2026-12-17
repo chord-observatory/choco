@@ -39,3 +39,10 @@ give_up_s: 21600
 # A dump waits until the night of the nearest transit is calibrated, but not
 # longer than this after that transit (s).
 calibration_wait_s: 57600
+
+# choco-dumpclean (hourly) deletes the raw files of a dump that this job
+# assembled, when Fir holds its file. It asks the transfer host's
+# kotekan-vis-verify socket what Fir holds.
+dumpfile_state: /var/lib/choco/dumpfile/state.json
+archive_host: alpenhorn.site.chord-observatory.ca
+archive_port: 9873

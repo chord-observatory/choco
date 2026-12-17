@@ -39,7 +39,8 @@ transit waits until that night is calibrated, at most
 ``calibration_wait_s`` after the transit.
 
 The file is read back before it gets its name, and every sample is
-compared with the raw files.  Nothing is deleted.
+compared with the raw files.  This job deletes nothing; dumpclean.py
+deletes the raw files once Fir holds the new one.
 
 ``--add-gains`` gives the files that have no calibration gains theirs, if
 a night is valid for them now.
@@ -88,6 +89,10 @@ DEFAULTS = {
     "settle_s": 600,
     "give_up_s": 21600,
     "calibration_wait_s": 57600,
+    # dumpclean.py's
+    "dumpfile_state": "/var/lib/choco/dumpfile/state.json",
+    "archive_host": "alpenhorn.site.chord-observatory.ca",
+    "archive_port": 9873,
 }
 SECONDS = ("settle_s", "give_up_s", "calibration_wait_s")
 FORMAT = "chord-baseband-dump-1"
@@ -120,7 +125,7 @@ def load_config(path) -> dict:
     for key in SECONDS:
         if isinstance(cfg[key], bool) or not isinstance(cfg[key], (int, float)) or cfg[key] <= 0:
             raise ValueError(f"{key} must be a positive number")
-    for key in set(DEFAULTS) - {*SECONDS, "choco_url"}:
+    for key in set(DEFAULTS) - {*SECONDS, "choco_url", "archive_host", "archive_port"}:
         if not isinstance(cfg[key], str) or not cfg[key].startswith("/"):
             raise ValueError(f"{key} must be an absolute path")
     return cfg

@@ -1,0 +1,20 @@
+[Unit]
+Description=choco job: delete the raw files of the triggered dumps that Fir holds as HDF5
+After=network-online.target remote-fs.target
+
+[Service]
+Type=oneshot
+# The raw dumps belong to the kotekan account of the receiver (uid 1002,
+# chord-sysops' kotekan_uid), which does not exist on this host: User=
+# refuses it, hence setpriv (as choco-dumpgains).
+ExecStart=/usr/bin/setpriv --reuid=1002 --regid=1002 --clear-groups --no-new-privs /opt/choco/jobs/run-job.sh dumpfile/dumpclean.py /etc/choco/dumpfile.yaml
+# The raw dumps are all it can write to.
+ProtectSystem=strict
+ReadWritePaths=/mnt/cs00/data/baseband_raw
+ProtectHome=yes
+PrivateTmp=yes
+# No Restart: the next timer tick looks again.  Exit 2 = Fir or the mount
+# unreachable; nothing was deleted then.
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=512M
