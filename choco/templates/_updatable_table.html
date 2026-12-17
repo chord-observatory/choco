@@ -1,5 +1,5 @@
 {% from "_service_macros.html" import flash, tag with context %}
-{# rows: updatable.fleet_rows, one per endpoint; jobs: web._JOBS, for the
+{# rows: updatable.fleet_rows, one per endpoint; jobs: jobdetail.JOBS, for the
    label of the job that pushes a row; notice: (category, text) after a
    Set control's post, flashed out of band above the table. #}
 {% if notice %}<div id="updatable-flash" hx-swap-oob="true">{{ flash(notice[0], notice[1]) }}</div>{% endif %}

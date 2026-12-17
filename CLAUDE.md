@@ -51,7 +51,7 @@ choco/
 ├── cli.py          # `choco`: stdlib client for the localhost JSON API
 ├── web.py          # Flask blueprint: all routes and partials
 ├── library.py      # the config library: entries, the save check (every user re-rendered), writes, the upstream pull
-├── jobdetail.py    # what each job's page summarises from its files (JOB_DETAILS; no Flask)
+├── jobdetail.py    # the jobs choco shows (JOBS) and what each job's page summarises from its files (JOB_DETAILS; no Flask)
 ├── state.py        # Node (config state, queue, kotekan REST client), Registry
 ├── sync.py         # ChangeItem, NodeWorker, Orchestrator
 ├── updatable.py    # the X-engine page's updatable panel: desired vs live per endpoint and node (no Flask)
@@ -405,7 +405,7 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   input was unavailable; retries self-heal; badge yellow), **1** failed
   (config error or bug; badge red).  Inside `main`: `OSError` and
   `Degraded` → 2, `ValueError`/`yaml.YAMLError` → 1 (`jobclient.failure`).
-- A new badge costs one entry in `web._JOBS` plus, optionally, a summariser
+- A new badge costs one entry in `jobdetail.JOBS` plus, optionally, a summariser
   in `jobdetail.JOB_DETAILS` with its `_detail_<name>.html`.  A job shown on another page
   sets the entry's `page` instead (the waterfall and acqnotes on `/files`,
   folded into the DATA tag): no badge or landing row of its own and

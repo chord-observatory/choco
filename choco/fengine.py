@@ -368,6 +368,11 @@ class FengineMonitor(HttpMonitor):
         path = "/gains/session" if step == "open" else f"/gains/session/{step}"
         fetch("POST", f"{self.base_url}{path}", json=body, timeout=timeout or self.GAIN_POST_TIMEOUT_S)
 
+    def mark_gain_run(self) -> None:
+        """Say that a gain run has begun, before its greenlet first runs:
+        the page and the controls' gate read ``gain_run`` at once."""
+        self.gain_run = {"active": True, "ok": None, "message": "starting", "started": time.time()}
+
     def gain_chain(self) -> tuple[bool, str]:
         """Take a gain session to ``applied``: open one if none is live
         (the service stops fpga_master first), then capture, compute and
@@ -375,7 +380,7 @@ class FengineMonitor(HttpMonitor):
         has finished.  A live session is continued from where it stands,
         so a failed step can be tried again.  Blocks for minutes; run it
         in a greenlet.  The outcome is also left in ``gain_run``."""
-        self.gain_run = {"active": True, "ok": None, "message": "starting", "started": time.time()}
+        self.mark_gain_run()
         ok, message = self._gain_chain()
         self.gain_run.update(active=False, ok=ok, message=message)
         try:
@@ -504,3 +509,69 @@ class FengineMonitor(HttpMonitor):
             "psu": self.psu,
             "psu_error": self.psu_error,
         }
+
+
+def gain_run_context(fengine: dict | None) -> dict | None:
+    """What the gain run's section draws: the session's steps, whether
+    choco's chain is running, and which of the buttons apply now."""
+    if fengine is None:
+        return None
+    session = fengine.get("session")
+    run = fengine.get("gain_run") or {}
+    live = gain_session_live(session)
+    chain = bool(run.get("active"))
+    busy = chain or bool(live and session.get("operation"))
+    applied = live and session.get("state") == "applied"
+    problems = (session or {}).get("problems") or []
+    # The plots change with each step: the history's length names a version.
+    version = len((session or {}).get("history") or [])
+    busy = busy or bool(fengine.get("progress"))
+    return {"session": session, "live": live, "busy": busy, "run": run,
+            "steps": gain_steps(session) if session else [],
+            "can_run": not busy and not applied, "can_decide": applied and not busy,
+            "problems": problems, "version": version}
+
+
+def fengine_busy(fengine: dict | None, session: bool = True) -> str | None:
+    """Why the supply's and fpga_master's controls may not be used now,
+    or None: one action at a time, so that what the page follows is the
+    only thing changing the crate, and none while a gain session holds
+    the boards.  The gain run's own buttons pass ``session=False``."""
+    if fengine is None:
+        return None
+    progress = fengine.get("progress")
+    if progress:
+        return f"{progress['label'].lower()} is in progress"
+    if (fengine.get("gain_run") or {}).get("active"):
+        return "a gain run is in progress"
+    if session and gain_session_live(fengine.get("session")):
+        return "a gain session is open"
+    return None
+
+
+def fpga_board_rows(fpga: dict, fengine: dict | None) -> list[dict]:
+    """The board table's rows by crate slot: what fpga_master reports for
+    a slot (its index is the crate slot less one) beside what the F-engine
+    service hears of the board on the network.  Either may be absent: the
+    service hears a booted board whether or not fpga_master runs."""
+    heard = ((fengine or {}).get("boards") or {}).get("by_slot") or {}
+    hw_map = {int(slot) + 1: serials for slot, serials in (fpga.get("hw_map") or {}).items()}
+    facts = {int(slot) + 1: b for slot, b in (fpga.get("boards") or {}).items()}
+    return [{"slot": slot, "serials": hw_map.get(slot) or [], "in_map": slot in hw_map,
+             "b": facts.get(slot) or {}, "heard": heard.get(slot)}
+            for slot in sorted(set(hw_map) | set(heard))]
+
+
+def fpga_start_blocked(fengine: dict | None) -> str | None:
+    """Why fpga_master may not be started now, or None.  Through the
+    F-engine service a start needs the crate supply's output on: without
+    it fpga_master finds no boards, and the service's watchdog would then
+    restart it and power-cycle the crate."""
+    if fengine is None:
+        return None
+    psu = fengine.get("psu")
+    if psu is None:
+        return "the crate supply's state is not known"
+    if not psu["output_on"]:
+        return "the crate supply's output is off"
+    return None

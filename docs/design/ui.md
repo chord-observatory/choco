@@ -49,7 +49,7 @@ one row per updatable endpoint across the fleet (``updatable.fleet_rows``,
 ``/partials/updatable``, polled every 5 s): the desired value (the rendered
 block with the node's override merged over it, the merge ``desired_config``
 does, without its deep copy of the whole config), who sets it (library,
-override and on which nodes, or the job whose ``_JOBS`` entry ``pushes`` it)
+override and on which nodes, or the job whose ``JOBS`` entry ``pushes`` it)
 and a tag per node from the worker's last live read: ok when the node runs
 the desired value, warn when it runs another or has no such endpoint, off
 with no current read (not STARTED, a failed read, or one older than

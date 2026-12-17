@@ -16,7 +16,7 @@ measurements and dates are from when each part was built.
 Shown on the landing page (``/partials/skymap``, every 5 min) and, since
 2026-10, at the foot of the MAP page: the job is folded into the MAP badge
 and page (``page: /service/mapmaker`` and ``card: /partials/skymap`` in
-``web._JOBS``) the way the waterfall is folded into DATA, so
+``jobdetail.JOBS``) the way the waterfall is folded into DATA, so
 ``/service/skymap`` redirects there.
 
 ## Sky-map strip plot

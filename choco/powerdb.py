@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 
 from .http import fetch
 from .monitor import HttpMonitor
-from .pdbmap import board_chip, chip_index, decode_out_bytes, valid_channel_address
+from .pdbmap import board_chip, chip_index, decode_out_bytes, dish_layout, valid_channel_address
 
 logger = logging.getLogger(__name__)
 
@@ -386,3 +386,112 @@ class PdbMonitor(HttpMonitor):
             "last_seen": self.last_seen,
             "error": self.error,
         }
+
+
+def frame_layout(present: set[int]) -> list[dict]:
+    """The physical frame, as rows of board slots for the grid.
+
+    Sixteen boards sit in two rows of eight.  The top row holds boards
+    15 down to 8 and is mounted the other way up, so it reads chip B
+    then A left to right with channel 0 at the top; the bottom row holds
+    boards 0 to 7, chip A then B, channel 7 at the top.  A row is drawn
+    only if one of its boards reported in, and a slot whose board did
+    not is drawn empty so the columns stay where the hardware is.
+    Boards above 15 (no such frame today) go in extra rows of eight in
+    the bottom row's orientation rather than being dropped.
+    """
+    rows = []
+    top = list(range(15, 7, -1))
+    bottom = list(range(0, 8))
+    if any(b in present for b in top):
+        rows.append({"boards": top, "chips": ["B", "A"],
+                     "channels": list(range(8))})
+    if any(b in present for b in bottom):
+        rows.append({"boards": bottom, "chips": ["A", "B"],
+                     "channels": list(range(7, -1, -1))})
+    extra = sorted(b for b in present if b > 15)
+    for i in range(0, len(extra), 8):
+        rows.append({"boards": extra[i:i + 8], "chips": ["A", "B"],
+                     "channels": list(range(7, -1, -1))})
+    return rows
+
+
+def bus_grids(monitor) -> list[dict]:
+    """Per-bus grid data: boards, their chips, the frame layout and counts.
+
+    The monitor stores one flat row per chip in daisy-chain order; the
+    grid wants them by board and chip (``by_board[board][chip]``) laid
+    out as the frame is mounted (``layout``, see :func:`frame_layout`), and
+    the bus header wants the counts.  Shaped here rather than in Jinja
+    so the template stays a table and not arithmetic.
+    """
+    buses = []
+    for bus, rows in sorted(monitor.channels.items()):
+        boards: list[dict] = []
+        by_board: dict[int, dict[str, dict]] = {}
+        for row in rows:
+            if not boards or boards[-1]["board"] != row["board"]:
+                boards.append({"board": row["board"], "chips": []})
+            boards[-1]["chips"].append(row)
+            by_board.setdefault(row["board"], {})[row["chip"]] = row
+        buses.append({
+            "bus": bus,
+            "boards": boards,
+            "by_board": by_board,
+            "layout": frame_layout(set(by_board)),
+            # /status knows the configured board count; fall back to
+            # what actually came back on the wire.
+            "n_boards": monitor.boards.get(bus, len(boards)),
+            "n_channels": sum(len(r["channels"]) for r in rows),
+            "n_on": sum(1 for r in rows for c in r["channels"] if c),
+        })
+    return buses
+
+
+def dish_grid(pdb_map, buses: list[dict]) -> dict:
+    """The field layout (pdbmap.dish_layout) joined with the live states.
+
+    Each pol becomes ``{"pol", "label", "bus", "board", "chip",
+    "channel", "on"}`` with ``on`` None when the controller did not
+    report that board; each row gets per-pol counts for its power
+    buttons.
+    """
+    by_bus = {b["bus"]: b["by_board"] for b in buses}
+    layout = dish_layout(pdb_map)
+    rows = []
+    n_total = n_on = 0
+    for r in layout["rows"]:
+        counts = {}
+        cells = []
+        for cell in r["cells"]:
+            if cell is None:
+                cells.append(None)
+                continue
+            pols = []
+            for pol, entry in cell["pols"].items():
+                if entry is None:
+                    pols.append({"pol": pol, "label": None, "on": None})
+                    continue
+                on = channel_state(by_bus, entry)
+                pols.append({"pol": pol, "label": entry.dish_input,
+                             "bus": entry.bus, "board": entry.board,
+                             "chip": entry.chip, "channel": entry.channel,
+                             "on": on})
+                c = counts.setdefault(pol, {"n": 0, "n_on": 0})
+                c["n"] += 1
+                n_total += 1
+                if on:
+                    c["n_on"] += 1
+                    n_on += 1
+            cells.append({"name": cell["name"], "pols": pols})
+        rows.append({"name": r["name"], "cells": cells, "counts": counts})
+    return {"cols": layout["cols"], "rows": rows,
+            "n_channels": n_total, "n_on": n_on}
+
+
+def channel_state(by_bus: dict, entry) -> bool | None:
+    """Whether a map entry's channel is on, from the ``by_board`` tables of
+    :func:`bus_grids`; None when the controller did not report its board."""
+    chips = by_bus.get(entry.bus, {}).get(entry.board)
+    row = chips.get(entry.chip) if chips else None
+    return row["channels"][entry.channel] if row else None

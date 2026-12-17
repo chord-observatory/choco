@@ -432,27 +432,27 @@ class TestPdbControl:
 
 
 class TestPdbGridLayout:
-    """The grid is drawn as the frame is mounted (web._pdb_layout): boards
+    """The grid is drawn as the frame is mounted (powerdb.frame_layout): boards
     15..8 across the top reading chip B then A with channel 0 at the top,
     boards 0..7 below reading A then B with channel 7 at the top."""
 
     def test_layout_rows(self):
-        from choco.web import _pdb_layout
-        rows = _pdb_layout(set(range(16)))
+        from choco.powerdb import frame_layout
+        rows = frame_layout(set(range(16)))
         assert [r["boards"] for r in rows] == [list(range(15, 7, -1)), list(range(8))]
         assert [r["chips"] for r in rows] == [["B", "A"], ["A", "B"]]
         assert [r["channels"] for r in rows] == [list(range(8)), list(range(7, -1, -1))]
 
     def test_top_row_only_when_an_upper_board_reports(self):
-        from choco.web import _pdb_layout
-        rows = _pdb_layout({0, 1})
+        from choco.powerdb import frame_layout
+        rows = frame_layout({0, 1})
         assert len(rows) == 1 and rows[0]["boards"] == list(range(8))
-        rows = _pdb_layout({0, 8})
+        rows = frame_layout({0, 8})
         assert [r["boards"][0] for r in rows] == [15, 0]
 
     def test_boards_beyond_the_frame_get_their_own_rows(self):
-        from choco.web import _pdb_layout
-        rows = _pdb_layout({3, 16, 17})
+        from choco.powerdb import frame_layout
+        rows = frame_layout({3, 16, 17})
         assert [r["boards"] for r in rows] == [list(range(8)), [16, 17]]
 
     def test_rendered_order_matches_the_frame(self, client, app):

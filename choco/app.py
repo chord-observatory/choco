@@ -28,9 +28,10 @@ from .hosttool import run_tool
 from .jobstatus import read_state_json
 from .state import Registry
 from .sync import NODE_STATE_NAME, Orchestrator
-from .trigger import TriggerLog, parse_config as parse_trigger_config
+from .trigger import parse_config as parse_trigger_config
 from .upstream import DEFAULTS as _UPSTREAM_DEFAULTS, Upstream
-from .web import _JOBS, bp
+from .jobdetail import JOBS
+from .web import bp
 
 logger = logging.getLogger(__name__)
 
@@ -425,7 +426,7 @@ def create_app(
         (config["server"].get("proxy_auth") or {}).get("secret"))
     app.config["trigger_log"] = None
     # Each job's block, as the registry and its page read it.
-    for name in _JOBS:
+    for name in JOBS:
         app.config[f"{name}_cfg"] = config.get(name) or {}
     # Read-only view of the tree jobs/waterfall writes, found where the job
     # says it writes it (its state.json).  No greenlet: the images are read

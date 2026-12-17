@@ -1,4 +1,5 @@
-"""What each job's page summarises from the files the job keeps.
+"""The jobs choco shows (``JOBS``) and what each job's page summarises
+from the files the job keeps (``JOB_DETAILS``).
 
 One function per job, ``f(state, run, svc)``: the job's state and run
 files already read (None when missing) and its registry entry (for the
@@ -12,8 +13,10 @@ import logging
 import time
 from pathlib import Path
 
-from .jobclient import CALIBRATION_ARCHIVE_GLOB
-from .jobstatus import read_state_json
+from markupsafe import Markup
+
+from .jobclient import CALIBRATION_ARCHIVE_GLOB, MANUAL_OVERRIDES_NAME, RUN_NAME, STATE_NAME
+from .jobstatus import EOP_STALE_AFTER_S, read_state_json
 from .manualflags import read_manual_flags
 
 logger = logging.getLogger(__name__)
@@ -619,4 +622,143 @@ JOB_DETAILS = {
     "pointing": pointing_detail,
     "acqnotes": acqnotes_detail,
     "waterfall": waterfall_detail,
+}
+
+
+#: The jobs the menu and the front page's cards show; ``label`` is the
+#: badge text.  ``unit`` is the service unit
+#: unless ``<name>_cfg.service_unit`` says otherwise; the timer is the
+#: same name with ``.timer``.  ``state``, ``run`` and ``manual`` name the
+#: files read back from ``<state_dir>/<name>/``, the layout systemd's
+#: ``StateDirectory=choco/<name>`` gives the jobs: conventions, not
+#: settings.  ``mtime_label`` says what the state file's mtime means on
+#: the page; only a job that rewrites its state file on every successful
+#: run gets a ``stale_after_s``.  ``page`` is where a folded job is
+#: shown (see ``web._service_registry``); ``description`` heads the job's
+#: page.  ``pushes`` is the kotekan updatable
+#: endpoints the job sets (a tuple), as its own config
+#: names it (``endpoint`` in eop.yaml, ``choco.endpoint`` in bffs.yaml and
+#: calibration.yaml, the two ``*_endpoint`` keys of tracking.yaml); the
+#: X-engine page credits the job with that row.
+JOBS: dict[str, dict] = {
+    # EOP rewrites its state file on every successful (daily) run, so
+    # the mtime doubles as "last successful run" and goes stale.
+    "eop": {
+        "label": "Earth orientation", "unit": "choco-eop-broadcast.service",
+        "state": STATE_NAME, "stale_after_s": EOP_STALE_AFTER_S, "mtime_label": "last run",
+        "pushes": ("earth_rotation_data",),
+        "description": "Earth-orientation-parameter broadcast — merges IERS data and "
+                       "pushes the EOP table to kotekan daily.",
+    },
+    # bffs rewrites its state file only when the bad-feed list changes,
+    # so no staleness threshold: the mtime is "last change".  It also
+    # rewrites a run file on *every* run -- what each source measured,
+    # what it abstained from and why the exit status was what it was --
+    # and its ``manual`` source reads the override file the element grid
+    # toggles flags in (``bffs.control: false`` makes the grid
+    # read-only, the switch the PDB page has).
+    "bffs": {
+        "label": "Bad feeds", "unit": "choco-bffs-flag.service",
+        "state": STATE_NAME, "run": RUN_NAME, "manual": MANUAL_OVERRIDES_NAME,
+        "mtime_label": "last change", "pushes": ("updatable_config/bad_inputs",),
+        "description": "Feed flagging — combines per-feed health sources and pushes the "
+                       "bad-input list to kotekan on change.",
+    },
+    # calibration rewrites its state file once per night of gains; a
+    # night without them (a restart in the window, no data) is silent by
+    # design, so an old mtime is informational, not a health downgrade.
+    "calibration": {
+        "label": "Gain calibration", "unit": "choco-calibration.service",
+        "state": STATE_NAME, "run": RUN_NAME, "mtime_label": "last calibration",
+        "pushes": ("updatable_config/gains",),
+        "description": "Nightly gain calibration — relays to kotekan the gains the "
+                       "pipeline on the calibration host solves from each calibrator transit.",
+    },
+    # waterfall rewrites its state file on every run, but a run with
+    # nothing to render is the normal case between acquisitions, so the
+    # mtime is "last run" and never a health downgrade.  The renderer
+    # reads the mounts the DATA badge probes, so the two share one badge
+    # and one page: /files shows the mounts' scan with the renderer's
+    # status below it.
+    "waterfall": {
+        "label": "Waterfalls", "unit": "choco-waterfall.service",
+        "state": STATE_NAME, "mtime_label": "last run", "page": "/files",
+    },
+    # pointing rewrites its state file (the latest table) only when the
+    # table changes, so the mtime is "last change"; what it publishes is
+    # vars.yaml in the config library.  run.json says what the last fetch
+    # found and whether it changed anything.
+    "pointing": {
+        "label": "Dish pointing", "unit": "choco-pointing.service",
+        "state": STATE_NAME, "run": RUN_NAME, "mtime_label": "last change",
+        "description": "Dish pointing — reads the site's antenna angle table and "
+                       "writes the array's co-elevation to the config library's "
+                       "vars.yaml, pausing the nodes it re-renders.",
+    },
+    # mapmaker rewrites its state file on every run; a run with nothing
+    # new to fold in is the normal case between files, so the mtime is
+    # "last run" and never a health downgrade.
+    "mapmaker": {
+        "label": "Sky maps", "unit": "choco-mapmaker.service",
+        "state": STATE_NAME, "mtime_label": "last run",
+        "description": Markup(
+            "Drift-scan sky maps — folds each new N&sup2; file into a map of every pass, "
+            "shown deconvolved in context on the 408 MHz sky, and a map of the last "
+            "sidereal day, frequency as hue from red to violet, calibrated on the "
+            'brightest source transiting the beam. <a href="{root}/files">The data it reads</a>.'),
+    },
+    # acqnotes rewrites its index only when it measures an acquisition,
+    # so the mtime is "last measurement"; between acquisitions an hourly
+    # run that finds nothing new is normal.  It writes the notes /files
+    # shows, so it is folded into DATA like the waterfall.
+    "acqnotes": {
+        "label": "Acquisition notes", "unit": "choco-acqnotes.service",
+        "state": "index.json", "run": RUN_NAME, "mtime_label": "last measurement",
+        "page": "/files",
+    },
+    # tracking rewrites its state file when a beam goes on or off, so the
+    # mtime is "last change"; run.json says every minute which target
+    # each beam follows.  Its page is /beams, where its targets are kept.
+    "tracking": {
+        "label": "Tracking beams", "unit": "choco-tracking.service",
+        "state": STATE_NAME, "run": RUN_NAME, "mtime_label": "last change",
+        "page": "/beams",
+        "pushes": ("updatable_config/bb_tracking_beams", "updatable_config/bb_beam_outputs",
+                   "updatable_config/bb_fixed_outputs"),
+    },
+    # eventmap redraws its map twice a day and rewrites its state file
+    # with it, so the mtime is "last map"; a state older than a day
+    # means the timer has stopped.  Its page is /incoherent, under the
+    # search it draws.
+    "eventmap": {
+        "label": "Event map", "unit": "choco-eventmap.service",
+        "state": STATE_NAME, "run": RUN_NAME, "stale_after_s": 86400,
+        "mtime_label": "last map", "page": "/incoherent",
+    },
+    # dumpplot rewrites its state file on every run (every 5 min), so the
+    # mtime is "last run"; a dump is plotted once, and a run with no dump
+    # ready is the normal case.  Its page is /triggers, beside the triggers.
+    "dumpplot": {
+        "label": "Dump plots", "unit": "choco-dumpplot.service",
+        "state": STATE_NAME, "run": RUN_NAME, "stale_after_s": 3600,
+        "mtime_label": "last run", "page": "/triggers",
+    },
+    # dumpfile rewrites its state file on every run (every 5 min), like
+    # dumpplot, and a run with no dump to assemble is the normal case.
+    "dumpfile": {
+        "label": "Dump files", "unit": "choco-dumpfile.service",
+        "state": STATE_NAME, "run": RUN_NAME, "stale_after_s": 3600,
+        "mtime_label": "last run", "page": "/triggers",
+    },
+    # orbits rewrites its state file on every run that asks a source,
+    # failed or not, and its timer asks one every day: an older state
+    # means the timer has stopped.  run.json names a source that failed.
+    "orbits": {
+        "label": "Satellite orbits", "unit": "choco-orbits.service",
+        "state": STATE_NAME, "run": RUN_NAME, "stale_after_s": 25 * 3600,
+        "mtime_label": "last fetch",
+        "description": "Satellite orbits — fetches the current orbit elements of every "
+                       "catalogued object once a day and keeps each fetch in "
+                       "the orbit archive.",
+    },
 }

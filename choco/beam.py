@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import threading
 import time
@@ -47,14 +48,16 @@ CANDIDATE_TAIL_BYTES = 1 << 20
 NO_DATA = 0x80
 
 
-def search_stage(config) -> dict | None:
-    """The first ``IncoherentBeamSearch`` block of *config*, or None."""
+def search_stage(config, snr_buf: str | None = None) -> dict | None:
+    """The first ``IncoherentBeamSearch`` block of *config*, or the one
+    whose ``snr_buf`` is *snr_buf*; None without one."""
     if not isinstance(config, dict):
         return None
-    if config.get("kotekan_stage") == "IncoherentBeamSearch":
+    if (config.get("kotekan_stage") == "IncoherentBeamSearch"
+            and snr_buf in (None, config.get("snr_buf"))):
         return config
     for value in config.values():
-        found = search_stage(value)
+        found = search_stage(value, snr_buf)
         if found is not None:
             return found
     return None
@@ -93,6 +96,80 @@ def freq_axis(stage: dict) -> dict | None:
         return None
     return {"low_mhz": (base - 0.5) * COARSE_CHANNEL_MHZ,
             "column_mhz": freq_bin * COARSE_CHANNEL_MHZ}
+
+
+def _positive_number(stage: dict, key: str, default: float) -> float | None:
+    """A positive number from the stage block, *default* when the key is
+    absent, None when it holds anything else."""
+    value = stage.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+        return None
+    return float(value)
+
+
+def trial_dms(stage: dict, limit: int = 100000) -> list[float] | None:
+    """The trial DMs an ``IncoherentBeamSearch`` block asks for.
+
+    Mirrors the stage's grid (kotekan ``lib/stages/IncoherentBeamSearch.cpp``):
+    from ``dm_min`` the step is ``dm_step_min`` up to ``dm_knee`` and grows
+    from there as a power law that reaches ``dm_step_max`` at ``dm_max``.
+    The defaults are the stage's.  None for a block the stage would
+    refuse, or one that asks for more than *limit* trials.
+    """
+    dm_min = _positive_number(stage, "dm_min", 100.0)
+    dm_max = _positive_number(stage, "dm_max", 1500.0)
+    step_min = _positive_number(stage, "dm_step_min", 0.12)
+    step_max = _positive_number(stage, "dm_step_max", 0.56)
+    if None in (dm_min, dm_max, step_min, step_max):
+        return None
+    dm_knee = _positive_number(stage, "dm_knee", dm_min)
+    if dm_knee is None or not dm_min <= dm_knee < dm_max or step_max < step_min:
+        return None
+    growth = math.log(step_max / step_min) / math.log(dm_max / dm_knee)
+    dms, dm = [], dm_min
+    while dm <= dm_max:
+        if len(dms) == limit:
+            return None
+        dms.append(dm)
+        dm += step_min * max(dm / dm_knee, 1.0) ** growth
+    return dms
+
+
+def fill_search_image_hints(config, frame: dict, buffer_name: str) -> None:
+    """Tell the plotter what an ``IncoherentBeamSearch`` S/N image means.
+
+    The image is S/N per (pass, trial DM); the descriptor says neither
+    where the search flags a candidate nor which DM a trial is.  Both
+    follow from the stage's block in *config* (a node's desired config), so they
+    are added here: ``flag_threshold`` (the plotter colours from it up;
+    the S/N from which a candidate counts, not the lower one from which
+    the stage lists it),
+    ``flag_near`` one sigma below it (the plotter's pale band: noise
+    reaches it about twice a minute, so it shows what a faint event
+    looks like) and ``axis_values`` for the ``DM`` axis.  The DM list is used only
+    when it is exactly as long as the axis: a drift between this mirror
+    and the stage then shows as an axis numbered by trial, not as wrong
+    DMs.
+    """
+    desc = frame.get("frame_desc")
+    if not isinstance(desc, dict):
+        return
+    stage = search_stage(config, buffer_name)
+    if stage is None:
+        return
+    # The stage lists candidates from ``threshold`` and gives one below
+    # ``trigger_min_snr`` the flag "low_snr": what counts is above both.
+    listed = _positive_number(stage, "threshold", 8.0)
+    counted = _positive_number(stage, "trigger_min_snr", 7.5)
+    if listed is not None and counted is not None:
+        desc["flag_threshold"] = max(listed, counted)
+        desc["flag_near"] = desc["flag_threshold"] - 1.0
+    dms = trial_dms(stage)
+    extents, dimnames = desc.get("extents"), desc.get("dimnames")
+    if (dms is not None and isinstance(extents, list) and isinstance(dimnames, list)
+            and len(extents) == len(dimnames) and "DM" in dimnames
+            and extents[dimnames.index("DM")] == len(dms)):
+        desc["axis_values"] = {"DM": [round(dm, 3) for dm in dms]}
 
 
 def decode_waterfall(frame: dict) -> dict | None:

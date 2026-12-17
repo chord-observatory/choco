@@ -12,7 +12,6 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 import gevent
-from markupsafe import Markup
 
 from flask import (
     Blueprint, Response, render_template, request, redirect, url_for, flash,
@@ -21,7 +20,7 @@ from flask import (
 
 from . import auth, library
 from .auth import current_user, localhost_or_login_required, login_required, logout_user
-from .jobclient import MANUAL_OVERRIDES_NAME, RUN_NAME, STATE_NAME, STATE_ROOT
+from .jobclient import STATE_NAME, STATE_ROOT
 from .acqtree import MERGED_NAME_RE
 from .archive import ACQ_NAME_RE as ARCHIVE_ACQ_RE, dumps_item, gains_item, join_root
 from .datafiles import (TIMELINE_NAME, baseband_facts, human_bytes, notes_html,
@@ -30,6 +29,7 @@ from . import dishlabels
 from .instrument import (CRATE_OUTLET, PAGE_POLL_S, SWITCH_OUTLET, worst_tone, ago, board_layout, flow_diagram,
                          health_tone, host_health, job_tone, job_word, node_tone, outlet_watts,
                          overview as instrument_overview, transfer_state)
+from .powerdb import bus_grids, channel_state, dish_grid
 from .pdbmap import (PdbMap, cross_check, dish_layout, kotekan_dish_labels, row_entries,
                      valid_channel_address)
 from .waterfalls import (coarse_image as wf_coarse_image, coarse_view_context as wf_coarse_view_context,
@@ -38,13 +38,12 @@ from .waterfalls import (coarse_image as wf_coarse_image, coarse_view_context as
                          open_stream, overview_of, parse_elements, rendered_index,
                          strips as wf_strips, triangle as wf_triangle,
                          view_context as wf_view_context)
-from .jobdetail import (JOB_DETAILS, MAPMAKER_IMAGES, float_or_none, fmt_utc,
+from .jobdetail import (JOB_DETAILS, JOBS, MAPMAKER_IMAGES, float_or_none, fmt_utc,
                         job_manual_path, same_path)
-from .jobstatus import (EOP_STALE_AFTER_S, job_logs, job_status, read_state_json,
-                        timer_status)
+from .jobstatus import job_logs, job_status, read_state_json, timer_status
 from .manualflags import toggle_manual_flag
 from .metrics import render as render_metrics
-from .fengine import gain_session_live, gain_steps
+from .fengine import fengine_busy, fpga_board_rows, fpga_start_blocked, gain_run_context
 from .gnss import timeline as transit_timeline
 from .pipeline_svg import PIPELINE_LAYOUTS, render_dot_svg, sanitize_pipeline_svg
 from .state import Mode, NodeStatus, find_updatable_blocks, fits_block, validate_nodes_payload
@@ -928,8 +927,8 @@ def api_node_buffer_data(node_key):
     if frame.get("error"):
         return {"error": frame["error"]}, 404
     if length == 0:
-        _fill_implicit_input_list(node, frame)
-        _fill_search_image_hints(node, frame, buffer_name)
+        dishlabels.fill_implicit_input_list(node.desired_config, frame)
+        beam.fill_search_image_hints(node.desired_config, frame, buffer_name)
         return frame
 
     encoded = frame.get("data")
@@ -949,125 +948,6 @@ def api_node_buffer_data(node_key):
     resp.headers["X-Frame-Size"] = str(frame_size) if isinstance(frame_size, int) else ""
     resp.headers["Cache-Control"] = "no-store"
     return resp
-
-
-def _fill_implicit_input_list(node, frame: dict) -> None:
-    """Spell out the element identities a compact ``DishInputs`` descriptor implies.
-
-    kotekan (develop since PR #1658, 2026-09-11) compacts a ``DishInputs``
-    frame to the telescope's connected elements and sends only their
-    count: which fiducial inputs they are is implied by the
-    ``dish_inputs`` table it runs with — the one choco pushed.  Derive
-    the list the same way (``dishlabels.connected_elements``) from the
-    node's desired config and hand it to the plotter as ``input_list``,
-    the wire form the kv-branch builds send explicitly (a descriptor that
-    already carries one is left alone).  The result is used only when it
-    is exactly ``num_elements`` long: a rule drift between kotekan and
-    choco then shows as a frame without identities (the plotter renders
-    it generically) rather than as mislabelled inputs.
-    """
-    desc = frame.get("frame_desc")
-    if (not isinstance(desc, dict) or desc.get("frame_desc_type") != "N2"
-            or desc.get("n2_layout") != "DishInputs" or "input_list" in desc):
-        return
-    num_elements = desc.get("num_elements")
-    if isinstance(num_elements, bool) or not isinstance(num_elements, int):
-        return
-    try:
-        inputs = dishlabels.connected_elements(node.desired_config)
-    except ValueError:                    # a table kotekan would refuse too
-        return
-    if inputs is not None and len(inputs) == num_elements:
-        desc["input_list"] = inputs
-
-
-def _search_stage(config, buffer_name: str) -> dict | None:
-    """The ``IncoherentBeamSearch`` block of *config* whose ``snr_buf`` is
-    *buffer_name*, or None."""
-    if not isinstance(config, dict):
-        return None
-    if (config.get("kotekan_stage") == "IncoherentBeamSearch"
-            and config.get("snr_buf") == buffer_name):
-        return config
-    for value in config.values():
-        found = _search_stage(value, buffer_name)
-        if found is not None:
-            return found
-    return None
-
-
-def _search_number(stage: dict, key: str, default: float) -> float | None:
-    """A positive number from the stage block, *default* when the key is
-    absent, None when it holds anything else."""
-    value = stage.get(key, default)
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
-        return None
-    return float(value)
-
-
-def trial_dms(stage: dict, limit: int = 100000) -> list[float] | None:
-    """The trial DMs an ``IncoherentBeamSearch`` block asks for.
-
-    Mirrors the stage's grid (kotekan ``lib/stages/IncoherentBeamSearch.cpp``):
-    from ``dm_min`` the step is ``dm_step_min`` up to ``dm_knee`` and grows
-    from there as a power law that reaches ``dm_step_max`` at ``dm_max``.
-    The defaults are the stage's.  None for a block the stage would
-    refuse, or one that asks for more than *limit* trials.
-    """
-    dm_min = _search_number(stage, "dm_min", 100.0)
-    dm_max = _search_number(stage, "dm_max", 1500.0)
-    step_min = _search_number(stage, "dm_step_min", 0.12)
-    step_max = _search_number(stage, "dm_step_max", 0.56)
-    if None in (dm_min, dm_max, step_min, step_max):
-        return None
-    dm_knee = _search_number(stage, "dm_knee", dm_min)
-    if dm_knee is None or not dm_min <= dm_knee < dm_max or step_max < step_min:
-        return None
-    growth = math.log(step_max / step_min) / math.log(dm_max / dm_knee)
-    dms, dm = [], dm_min
-    while dm <= dm_max:
-        if len(dms) == limit:
-            return None
-        dms.append(dm)
-        dm += step_min * max(dm / dm_knee, 1.0) ** growth
-    return dms
-
-
-def _fill_search_image_hints(node, frame: dict, buffer_name: str) -> None:
-    """Tell the plotter what an ``IncoherentBeamSearch`` S/N image means.
-
-    The image is S/N per (pass, trial DM); the descriptor says neither
-    where the search flags a candidate nor which DM a trial is.  Both
-    follow from the stage's block in the node's desired config, so they
-    are added here: ``flag_threshold`` (the plotter colours from it up;
-    the S/N from which a candidate counts, not the lower one from which
-    the stage lists it),
-    ``flag_near`` one sigma below it (the plotter's pale band: noise
-    reaches it about twice a minute, so it shows what a faint event
-    looks like) and ``axis_values`` for the ``DM`` axis.  The DM list is used only
-    when it is exactly as long as the axis: a drift between this mirror
-    and the stage then shows as an axis numbered by trial, not as wrong
-    DMs.
-    """
-    desc = frame.get("frame_desc")
-    if not isinstance(desc, dict):
-        return
-    stage = _search_stage(node.desired_config, buffer_name)
-    if stage is None:
-        return
-    # The stage lists candidates from ``threshold`` and gives one below
-    # ``trigger_min_snr`` the flag "low_snr": what counts is above both.
-    listed = _search_number(stage, "threshold", 8.0)
-    counted = _search_number(stage, "trigger_min_snr", 7.5)
-    if listed is not None and counted is not None:
-        desc["flag_threshold"] = max(listed, counted)
-        desc["flag_near"] = desc["flag_threshold"] - 1.0
-    dms = trial_dms(stage)
-    extents, dimnames = desc.get("extents"), desc.get("dimnames")
-    if (dms is not None and isinstance(extents, list) and isinstance(dimnames, list)
-            and len(extents) == len(dimnames) and "DM" in dimnames
-            and extents[dimnames.index("DM")] == len(dms)):
-        desc["axis_values"] = {"DM": [round(dm, 3) for dm in dms]}
 
 
 _GAIN_DATASET_RE = re.compile(r"[A-Za-z0-9_./\-]+")
@@ -1370,10 +1250,8 @@ def partial_dashboard_table():
 def _updatable_context() -> dict:
     """The X-engine page's updatable panel: a row per endpoint
     (``updatable.fleet_rows``) and the jobs that push some of them."""
-    owners = {endpoint: name for name, job in _JOBS.items()
-              for endpoint in ([job["pushes"]] if isinstance(job.get("pushes"), str)
-                               else job.get("pushes", ()))}
-    return {"rows": fleet_rows(list(_registry().nodes.values()), owners), "jobs": _JOBS}
+    owners = {endpoint: name for name, job in JOBS.items() for endpoint in job.get("pushes", ())}
+    return {"rows": fleet_rows(list(_registry().nodes.values()), owners), "jobs": JOBS}
 
 
 @bp.route("/partials/updatable")
@@ -1699,148 +1577,9 @@ def waterfall_view(root, acq, name):
     return render_template("waterfall_view.html", **context)
 
 
-#: The jobs the menu and the front page's cards show; ``label`` is the
-#: badge text.  ``unit`` is the service unit
-#: unless ``<name>_cfg.service_unit`` says otherwise; the timer is the
-#: same name with ``.timer``.  ``state``, ``run`` and ``manual`` name the
-#: files read back from ``<state_dir>/<name>/``, the layout systemd's
-#: ``StateDirectory=choco/<name>`` gives the jobs: conventions, not
-#: settings.  ``mtime_label`` says what the state file's mtime means on
-#: the page; only a job that rewrites its state file on every successful
-#: run gets a ``stale_after_s``.  ``page`` is where a folded job is
-#: shown (see ``_service_registry``); ``description`` heads the job's
-#: page.  ``pushes`` is the kotekan updatable
-#: endpoint the job sets (a tuple when it sets several), as its own config
-#: names it (``endpoint`` in eop.yaml, ``choco.endpoint`` in bffs.yaml and
-#: calibration.yaml, the two ``*_endpoint`` keys of tracking.yaml); the
-#: X-engine page credits the job with that row.
-_JOBS: dict[str, dict] = {
-    # EOP rewrites its state file on every successful (daily) run, so
-    # the mtime doubles as "last successful run" and goes stale.
-    "eop": {
-        "label": "Earth orientation", "unit": "choco-eop-broadcast.service",
-        "state": STATE_NAME, "stale_after_s": EOP_STALE_AFTER_S, "mtime_label": "last run",
-        "pushes": "earth_rotation_data",
-        "description": "Earth-orientation-parameter broadcast — merges IERS data and "
-                       "pushes the EOP table to kotekan daily.",
-    },
-    # bffs rewrites its state file only when the bad-feed list changes,
-    # so no staleness threshold: the mtime is "last change".  It also
-    # rewrites a run file on *every* run -- what each source measured,
-    # what it abstained from and why the exit status was what it was --
-    # and its ``manual`` source reads the override file the element grid
-    # toggles flags in (``bffs.control: false`` makes the grid
-    # read-only, the switch the PDB page has).
-    "bffs": {
-        "label": "Bad feeds", "unit": "choco-bffs-flag.service",
-        "state": STATE_NAME, "run": RUN_NAME, "manual": MANUAL_OVERRIDES_NAME,
-        "mtime_label": "last change", "pushes": "updatable_config/bad_inputs",
-        "description": "Feed flagging — combines per-feed health sources and pushes the "
-                       "bad-input list to kotekan on change.",
-    },
-    # calibration rewrites its state file once per night of gains; a
-    # night without them (a restart in the window, no data) is silent by
-    # design, so an old mtime is informational, not a health downgrade.
-    "calibration": {
-        "label": "Gain calibration", "unit": "choco-calibration.service",
-        "state": STATE_NAME, "run": RUN_NAME, "mtime_label": "last calibration",
-        "pushes": "updatable_config/gains",
-        "description": "Nightly gain calibration — relays to kotekan the gains the "
-                       "pipeline on the calibration host solves from each calibrator transit.",
-    },
-    # waterfall rewrites its state file on every run, but a run with
-    # nothing to render is the normal case between acquisitions, so the
-    # mtime is "last run" and never a health downgrade.  The renderer
-    # reads the mounts the DATA badge probes, so the two share one badge
-    # and one page: /files shows the mounts' scan with the renderer's
-    # status below it.
-    "waterfall": {
-        "label": "Waterfalls", "unit": "choco-waterfall.service",
-        "state": STATE_NAME, "mtime_label": "last run", "page": "/files",
-    },
-    # pointing rewrites its state file (the latest table) only when the
-    # table changes, so the mtime is "last change"; what it publishes is
-    # vars.yaml in the config library.  run.json says what the last fetch
-    # found and whether it changed anything.
-    "pointing": {
-        "label": "Dish pointing", "unit": "choco-pointing.service",
-        "state": STATE_NAME, "run": RUN_NAME, "mtime_label": "last change",
-        "description": "Dish pointing — reads the site's antenna angle table and "
-                       "writes the array's co-elevation to the config library's "
-                       "vars.yaml, pausing the nodes it re-renders.",
-    },
-    # mapmaker rewrites its state file on every run; a run with nothing
-    # new to fold in is the normal case between files, so the mtime is
-    # "last run" and never a health downgrade.
-    "mapmaker": {
-        "label": "Sky maps", "unit": "choco-mapmaker.service",
-        "state": STATE_NAME, "mtime_label": "last run",
-        "description": Markup(
-            "Drift-scan sky maps — folds each new N&sup2; file into a map of every pass, "
-            "shown deconvolved in context on the 408 MHz sky, and a map of the last "
-            "sidereal day, frequency as hue from red to violet, calibrated on the "
-            'brightest source transiting the beam. <a href="{root}/files">The data it reads</a>.'),
-    },
-    # acqnotes rewrites its index only when it measures an acquisition,
-    # so the mtime is "last measurement"; between acquisitions an hourly
-    # run that finds nothing new is normal.  It writes the notes /files
-    # shows, so it is folded into DATA like the waterfall.
-    "acqnotes": {
-        "label": "Acquisition notes", "unit": "choco-acqnotes.service",
-        "state": "index.json", "run": RUN_NAME, "mtime_label": "last measurement",
-        "page": "/files",
-    },
-    # tracking rewrites its state file when a beam goes on or off, so the
-    # mtime is "last change"; run.json says every minute which target
-    # each beam follows.  Its page is /beams, where its targets are kept.
-    "tracking": {
-        "label": "Tracking beams", "unit": "choco-tracking.service",
-        "state": STATE_NAME, "run": RUN_NAME, "mtime_label": "last change",
-        "page": "/beams",
-        "pushes": ("updatable_config/bb_tracking_beams", "updatable_config/bb_beam_outputs",
-                   "updatable_config/bb_fixed_outputs"),
-    },
-    # eventmap redraws its map twice a day and rewrites its state file
-    # with it, so the mtime is "last map"; a state older than a day
-    # means the timer has stopped.  Its page is /incoherent, under the
-    # search it draws.
-    "eventmap": {
-        "label": "Event map", "unit": "choco-eventmap.service",
-        "state": STATE_NAME, "run": RUN_NAME, "stale_after_s": 86400,
-        "mtime_label": "last map", "page": "/incoherent",
-    },
-    # dumpplot rewrites its state file on every run (every 5 min), so the
-    # mtime is "last run"; a dump is plotted once, and a run with no dump
-    # ready is the normal case.  Its page is /triggers, beside the triggers.
-    "dumpplot": {
-        "label": "Dump plots", "unit": "choco-dumpplot.service",
-        "state": STATE_NAME, "run": RUN_NAME, "stale_after_s": 3600,
-        "mtime_label": "last run", "page": "/triggers",
-    },
-    # dumpfile rewrites its state file on every run (every 5 min), like
-    # dumpplot, and a run with no dump to assemble is the normal case.
-    "dumpfile": {
-        "label": "Dump files", "unit": "choco-dumpfile.service",
-        "state": STATE_NAME, "run": RUN_NAME, "stale_after_s": 3600,
-        "mtime_label": "last run", "page": "/triggers",
-    },
-    # orbits rewrites its state file on every run that asks a source,
-    # failed or not, and its timer asks one every day: an older state
-    # means the timer has stopped.  run.json names a source that failed.
-    "orbits": {
-        "label": "Satellite orbits", "unit": "choco-orbits.service",
-        "state": STATE_NAME, "run": RUN_NAME, "stale_after_s": 25 * 3600,
-        "mtime_label": "last fetch",
-        "description": "Satellite orbits — fetches the current orbit elements of every "
-                       "catalogued object once a day and keeps each fetch in "
-                       "the orbit archive.",
-    },
-}
-
-
 def _service_registry() -> dict[str, dict]:
     """Everything the menu and the /service/<name> pages know:
-    choco itself, then ``_JOBS`` with their files placed under the state
+    choco itself, then ``JOBS`` with their files placed under the state
     directory and their units as configured.  Keyed by page slug;
     ``unit`` doubles as the allowlist for the journal viewer: only these
     units can be read through the web UI.
@@ -1857,7 +1596,7 @@ def _service_registry() -> dict[str, dict]:
                           "timer": None, "state_file": None, "stale_after_s": None,
                           "mtime_label": None, "run_file": None, "manual_file": None,
                           "page": None, "description": "The config orchestrator itself."}}
-    for name, job in _JOBS.items():
+    for name, job in JOBS.items():
         cfg = current_app.config.get(f"{name}_cfg") or {}
         unit = cfg.get("service_unit") or job["unit"]
         files = {key: root / name / job[key] for key in ("state", "run", "manual") if key in job}
@@ -2271,195 +2010,22 @@ def _fpga_context(monitor) -> dict:
     fpga_cfg = current_app.config.get("fpga_cfg") or {}
     fengine_cfg = current_app.config.get("fengine_cfg") or {}
     return {"fpga": fpga, "frame0_fmt": fmt_utc((fpga["frame0_ns"] or 0) / 1e9),
-            "fengine": fengine, "start_blocked": _fpga_start_blocked(fengine),
-            "busy_why": _fengine_busy(fengine),
-            "board_rows": _fpga_board_rows(fpga, fengine),
-            "gain": _gain_run_context(fengine),
+            "fengine": fengine, "start_blocked": fpga_start_blocked(fengine),
+            "busy_why": fengine_busy(fengine),
+            "board_rows": fpga_board_rows(fpga, fengine),
+            "gain": gain_run_context(fengine),
             "control": bool(fpga_cfg.get("control", True)),
             "psu_control": bool(fengine_cfg.get("control", True)),
             "actions": monitor.actions, "now_ts": time.time()}
 
 
-def _gain_run_context(fengine: dict | None) -> dict | None:
-    """What the gain run's section draws: the session's steps, whether
-    choco's chain is running, and which of the buttons apply now."""
-    if fengine is None:
-        return None
-    session = fengine.get("session")
-    run = fengine.get("gain_run") or {}
-    live = gain_session_live(session)
-    chain = bool(run.get("active"))
-    busy = chain or bool(live and session.get("operation"))
-    applied = live and session.get("state") == "applied"
-    problems = (session or {}).get("problems") or []
-    # The plots change with each step: the history's length names a version.
-    version = len((session or {}).get("history") or [])
-    busy = busy or bool(fengine.get("progress"))
-    return {"session": session, "live": live, "busy": busy, "run": run,
-            "steps": gain_steps(session) if session else [],
-            "can_run": not busy and not applied, "can_decide": applied and not busy,
-            "problems": problems, "version": version}
-
-
-def _fengine_busy(fengine: dict | None, session: bool = True) -> str | None:
-    """Why the supply's and fpga_master's controls may not be used now,
-    or None: one action at a time, so that what the page follows is the
-    only thing changing the crate, and none while a gain session holds
-    the boards.  The gain run's own buttons pass ``session=False``."""
-    if fengine is None:
-        return None
-    progress = fengine.get("progress")
-    if progress:
-        return f"{progress['label'].lower()} is in progress"
-    if (fengine.get("gain_run") or {}).get("active"):
-        return "a gain run is in progress"
-    if session and gain_session_live(fengine.get("session")):
-        return "a gain session is open"
-    return None
-
-
-def _fpga_board_rows(fpga: dict, fengine: dict | None) -> list[dict]:
-    """The board table's rows by crate slot: what fpga_master reports for
-    a slot (its index is the crate slot less one) beside what the F-engine
-    service hears of the board on the network.  Either may be absent: the
-    service hears a booted board whether or not fpga_master runs."""
-    heard = ((fengine or {}).get("boards") or {}).get("by_slot") or {}
-    hw_map = {int(slot) + 1: serials for slot, serials in (fpga.get("hw_map") or {}).items()}
-    facts = {int(slot) + 1: b for slot, b in (fpga.get("boards") or {}).items()}
-    return [{"slot": slot, "serials": hw_map.get(slot) or [], "in_map": slot in hw_map,
-             "b": facts.get(slot) or {}, "heard": heard.get(slot)}
-            for slot in sorted(set(hw_map) | set(heard))]
-
-
-def _fpga_start_blocked(fengine: dict | None) -> str | None:
-    """Why fpga_master may not be started now, or None.  Through the
-    F-engine service a start needs the crate supply's output on: without
-    it fpga_master finds no boards, and the service's watchdog would then
-    restart it and power-cycle the crate."""
-    if fengine is None:
-        return None
-    psu = fengine.get("psu")
-    if psu is None:
-        return "the crate supply's state is not known"
-    if not psu["output_on"]:
-        return "the crate supply's output is off"
-    return None
-
-
-def _pdb_layout(present: set[int]) -> list[dict]:
-    """The physical frame, as rows of board slots for the grid.
-
-    Sixteen boards sit in two rows of eight.  The top row holds boards
-    15 down to 8 and is mounted the other way up, so it reads chip B
-    then A left to right with channel 0 at the top; the bottom row holds
-    boards 0 to 7, chip A then B, channel 7 at the top.  A row is drawn
-    only if one of its boards reported in, and a slot whose board did
-    not is drawn empty so the columns stay where the hardware is.
-    Boards above 15 (no such frame today) go in extra rows of eight in
-    the bottom row's orientation rather than being dropped.
-    """
-    rows = []
-    top = list(range(15, 7, -1))
-    bottom = list(range(0, 8))
-    if any(b in present for b in top):
-        rows.append({"boards": top, "chips": ["B", "A"],
-                     "channels": list(range(8))})
-    if any(b in present for b in bottom):
-        rows.append({"boards": bottom, "chips": ["A", "B"],
-                     "channels": list(range(7, -1, -1))})
-    extra = sorted(b for b in present if b > 15)
-    for i in range(0, len(extra), 8):
-        rows.append({"boards": extra[i:i + 8], "chips": ["A", "B"],
-                     "channels": list(range(7, -1, -1))})
-    return rows
-
-
-def _pdb_buses(monitor) -> list[dict]:
-    """Per-bus grid data: boards, their chips, the frame layout and counts.
-
-    The monitor stores one flat row per chip in daisy-chain order; the
-    grid wants them by board and chip (``by_board[board][chip]``) laid
-    out as the frame is mounted (``layout``, see ``_pdb_layout``), and
-    the bus header wants the counts.  Shaped here rather than in Jinja
-    so the template stays a table and not arithmetic.
-    """
-    buses = []
-    for bus, rows in sorted(monitor.channels.items()):
-        boards: list[dict] = []
-        by_board: dict[int, dict[str, dict]] = {}
-        for row in rows:
-            if not boards or boards[-1]["board"] != row["board"]:
-                boards.append({"board": row["board"], "chips": []})
-            boards[-1]["chips"].append(row)
-            by_board.setdefault(row["board"], {})[row["chip"]] = row
-        buses.append({
-            "bus": bus,
-            "boards": boards,
-            "by_board": by_board,
-            "layout": _pdb_layout(set(by_board)),
-            # /status knows the configured board count; fall back to
-            # what actually came back on the wire.
-            "n_boards": monitor.boards.get(bus, len(boards)),
-            "n_channels": sum(len(r["channels"]) for r in rows),
-            "n_on": sum(1 for r in rows for c in r["channels"] if c),
-        })
-    return buses
-
-
 #: The PDB page's two grids: the channels as they come through the
 #: bulkhead into the computing chamber (boards, chips, channels; see
-#: _pdb_layout) and as the dishes stand in the field (rows A..H of eight
+#: powerdb.frame_layout) and as the dishes stand in the field (rows A..H of eight
 #: dishes, X and Y per dish, the RFI antennas a row of their own; see
 #: pdbmap.dish_layout).  Chosen with ?layout=, carried on the poll and
 #: on every control post by hx-vals on #pdb-status.
 PDB_LAYOUTS = ("bulkhead", "dish")
-
-
-def _pdb_dish_grid(pdb_map, buses: list[dict]) -> dict:
-    """The field layout (pdbmap.dish_layout) joined with the live states.
-
-    Each pol becomes ``{"pol", "label", "bus", "board", "chip",
-    "channel", "on"}`` with ``on`` None when the controller did not
-    report that board; each row gets per-pol counts for its power
-    buttons.
-    """
-    by_bus = {b["bus"]: b["by_board"] for b in buses}
-
-    def state(entry):
-        chips = by_bus.get(entry.bus, {}).get(entry.board)
-        row = chips.get(entry.chip) if chips else None
-        return row["channels"][entry.channel] if row else None
-
-    layout = dish_layout(pdb_map)
-    rows = []
-    n_total = n_on = 0
-    for r in layout["rows"]:
-        counts = {}
-        cells = []
-        for cell in r["cells"]:
-            if cell is None:
-                cells.append(None)
-                continue
-            pols = []
-            for pol, entry in cell["pols"].items():
-                if entry is None:
-                    pols.append({"pol": pol, "label": None, "on": None})
-                    continue
-                on = state(entry)
-                pols.append({"pol": pol, "label": entry.dish_input,
-                             "bus": entry.bus, "board": entry.board,
-                             "chip": entry.chip, "channel": entry.channel,
-                             "on": on})
-                c = counts.setdefault(pol, {"n": 0, "n_on": 0})
-                c["n"] += 1
-                n_total += 1
-                if on:
-                    c["n_on"] += 1
-                    n_on += 1
-            cells.append({"name": cell["name"], "pols": pols})
-        rows.append({"name": r["name"], "cells": cells, "counts": counts})
-    return {"cols": layout["cols"], "rows": rows,
-            "n_channels": n_total, "n_on": n_on}
 
 
 def _pdb_context() -> dict:
@@ -2473,7 +2039,7 @@ def _pdb_context() -> dict:
     # .get() re-reads the CSV if its mtime changed, so edits show up on
     # the next render without a restart.
     pdb_map = current_app.config["pdb_map"].get()
-    buses = _pdb_buses(monitor)
+    buses = bus_grids(monitor)
     # the name only picks a template branch: anything unknown is the first
     layout = request.values.get("layout", "")
     layout = layout if layout in PDB_LAYOUTS else PDB_LAYOUTS[0]
@@ -2482,7 +2048,7 @@ def _pdb_context() -> dict:
         "buses": buses,
         "pdb_map": pdb_map,
         "layout": layout,
-        "dish_grid": _pdb_dish_grid(pdb_map, buses) if layout == "dish" else None,
+        "dish_grid": dish_grid(pdb_map, buses) if layout == "dish" else None,
         "control": bool(pdb_cfg.get("control", True)),
         "now_ts": time.time(),
     }
@@ -2654,12 +2220,10 @@ def _feed_power() -> dict:
     monitor = current_app.config.get("pdb_monitor")
     if monitor is None or not monitor.configured:
         return {}
-    by_bus = {b["bus"]: b["by_board"] for b in _pdb_buses(monitor)}
+    by_bus = {b["bus"]: b["by_board"] for b in bus_grids(monitor)}
     out = {}
     for e in current_app.config["pdb_map"].get().entries.values():
-        chips = by_bus.get(e.bus, {}).get(e.board)
-        row = chips.get(e.chip) if chips else None
-        out[e.dish_input] = row["channels"][e.channel] if row else None
+        out[e.dish_input] = channel_state(by_bus, e)
     return out
 
 
@@ -3115,7 +2679,7 @@ def fpga_control(action):
     if via:
         fengine.poll_once()
         state = fengine.to_dict()
-        blocked = _fengine_busy(state) or (_fpga_start_blocked(state) if action == "start" else None)
+        blocked = fengine_busy(state) or (fpga_start_blocked(state) if action == "start" else None)
     if blocked:
         record(False, f"refused: {blocked}")
         flash(f"FPGA {action} refused: {blocked}.", "error")
@@ -3172,7 +2736,7 @@ def fpga_psu_control(action):
         (logger.error if ok is False else logger.info)(f"crate supply {action}: {message}")
         monitor.record_action(name, user, ok, message)
 
-    busy = _fengine_busy(fengine.to_dict())
+    busy = fengine_busy(fengine.to_dict())
     if busy:
         record(False, f"refused: {busy}")
         flash(f"Crate supply {action} refused: {busy}.", "error")
@@ -3222,8 +2786,8 @@ def fpga_gain_control(action):
     if action == "run":
         fengine.poll_once()
         state = fengine.to_dict()
-        blocked = _fengine_busy(state, session=False) or _fpga_start_blocked(state)
-        if not blocked and not _gain_run_context(state)["can_run"]:
+        blocked = fengine_busy(state, session=False) or fpga_start_blocked(state)
+        if not blocked and not gain_run_context(state)["can_run"]:
             blocked = "a gain session is busy or waits for its review"
         if blocked:
             monitor.record_action(name, user, False, f"refused: {blocked}")
@@ -3231,7 +2795,7 @@ def fpga_gain_control(action):
             return redirect(url_for("web.fpga_page"))
         monitor.record_action(name, user, None, "requested — in progress")
         # Marked before the greenlet runs, so a second click is refused.
-        fengine.gain_run = {"active": True, "ok": None, "message": "starting", "started": time.time()}
+        fengine.mark_gain_run()
 
         def _run_and_record():
             ok, message = fengine.gain_chain()
@@ -3632,7 +3196,7 @@ def metrics():
         services=_services_health(),
         nodes=registry.nodes.values(),
         workers=filter(None, (orchestrator.worker_status(key) for key in registry.nodes)),
-        job_dirs={name: root / name for name in _JOBS},
+        job_dirs={name: root / name for name in JOBS},
         triggers=(dict(_trigger_log().counts)
                   if current_app.config.get("trigger_cfg") else None),
         state_unsaved=orchestrator.state_unsaved,

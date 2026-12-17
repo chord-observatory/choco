@@ -277,3 +277,33 @@ def connected_elements(config) -> list[int] | None:
     ndish = len(kinds)
     connected = [dish for dish in range(ndish) if kinds[dish] != DISH_MISSING]
     return [dish + pol * ndish for pol in range(npol) for dish in connected]
+
+
+def fill_implicit_input_list(config, frame: dict) -> None:
+    """Spell out the element identities a compact ``DishInputs`` descriptor implies.
+
+    kotekan (develop since PR #1658, 2026-09-11) compacts a ``DishInputs``
+    frame to the telescope's connected elements and sends only their
+    count: which fiducial inputs they are is implied by the
+    ``dish_inputs`` table it runs with — the one choco pushed.  Derive
+    the list the same way (:func:`connected_elements`) from *config*, the
+    node's desired config, and hand it to the plotter as ``input_list``,
+    the wire form the kv-branch builds send explicitly (a descriptor that
+    already carries one is left alone).  The result is used only when it
+    is exactly ``num_elements`` long: a rule drift between kotekan and
+    choco then shows as a frame without identities (the plotter renders
+    it generically) rather than as mislabelled inputs.
+    """
+    desc = frame.get("frame_desc")
+    if (not isinstance(desc, dict) or desc.get("frame_desc_type") != "N2"
+            or desc.get("n2_layout") != "DishInputs" or "input_list" in desc):
+        return
+    num_elements = desc.get("num_elements")
+    if isinstance(num_elements, bool) or not isinstance(num_elements, int):
+        return
+    try:
+        inputs = connected_elements(config)
+    except ValueError:                    # a table kotekan would refuse too
+        return
+    if inputs is not None and len(inputs) == num_elements:
+        desc["input_list"] = inputs

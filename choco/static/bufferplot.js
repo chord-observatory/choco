@@ -2477,8 +2477,8 @@
                 plot.dec = decoderFor(desc.value_type);
                 plot.extents = Array.isArray(desc.extents) ? desc.extents : null;
                 plot.descDimNames = Array.isArray(desc.dimnames) ? desc.dimnames : null;
-                // What choco adds for a search's S/N image (web.py,
-                // _fill_search_image_hints): where its producer flags a
+                // What choco adds for a search's S/N image (beam.py,
+                // fill_search_image_hints): where its producer flags a
                 // cell, and the value each index of an axis stands for.
                 plot.flagAt = typeof desc.flag_threshold === "number"
                     ? desc.flag_threshold : null;

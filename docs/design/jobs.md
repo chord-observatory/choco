@@ -37,7 +37,7 @@ is writing) that would stall the gevent hub, and keeping them out of the choco
 process means job deploys/crashes don't restart choco (until 2026-12 a choco
 restart re-engaged cluster-wide maintenance mode).  In-process greenlets are reserved for
 cheap UI-facing monitoring (``FpgaMonitor``, ``PdbMonitor``).  A header badge
-+ detail page costs one entry in ``web._JOBS`` (the strip and the landing
++ detail page costs one entry in ``jobdetail.JOBS`` (the strip and the landing
 table loop over the registry it builds) and, optionally, a summariser in
 ``jobdetail.JOB_DETAILS`` with its ``_detail_<name>.html`` partial, which
 ``_service_status.html`` includes by name.
