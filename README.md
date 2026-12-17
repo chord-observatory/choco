@@ -613,7 +613,7 @@ The job plots one dump in each run. A dump is 16–24 GB, so a run that plots on
 
 The job's files are in `/var/lib/choco/dumpplot`: `<event_id>.png`, `state.json` (for each event: the outcome, the files, the band sum's highest point and when) and `run.json`. When a new version of choco changes the plot, the job draws the dumps that are still on disk again, after the new ones.
 
-**The digital gains of a dump.** A second unit (`choco-dumpgains.timer`, every 5 minutes) copies the F-engine's digital gain file into the directory of each dump as `digital_gains.h5`. It is the newest gain set under `gain_root` that is older than the dump, which is the set that the F-engine had loaded. `update_id` in the file names the set. The unit does this for every dump that has no copy, old dumps and beam dumps too, and never replaces a copy. If a dump has no gains one hour after its trigger, the dumpplot job is `degraded` and names the dump. To see which set each dump would get: `jobs/run-job.sh dumpplot/dumpgains.py /etc/choco/dumpplot.yaml -n -v`.
+**The digital gains of a beam dump.** A second unit (`choco-dumpgains.timer`, every 5 minutes) copies the F-engine's digital gain file into the directory of each beam dump as `digital_gains.h5`. It is the newest gain set under `gain_root` that is older than the dump, which is the set that the F-engine had loaded. `update_id` in the file names the set. The unit never replaces a copy. If a beam dump has no gains one hour after its trigger, the dumpplot job is `degraded` and names the dump. To see which set each dump would get: `jobs/run-job.sh dumpplot/dumpgains.py /etc/choco/dumpplot.yaml -n -v`. A raw dump gets its gains in its HDF5 file (see Dump files).
 
 ## Dump files
 
@@ -623,7 +623,8 @@ The job assembles a dump as soon as all of these are true:
 
 - Each node that choco asked named its files, and each file has the size that the node promised.
 - No file changed for `settle_s` (10 minutes), and no file has a lock file.
-- `digital_gains.h5` is in the directory, and the dump plot is made.
+- The dump plot is made.
+- The night of the transit nearest to the dump is calibrated, or the calibration skipped it. The job waits at most `calibration_wait_s` (16 hours) after that transit. A dump taken at the transit waits about 8 hours.
 
 A dump that is not complete after `give_up_s` (6 hours) is assembled with what arrived. The samples that did not arrive are 0, `samples_present` counts those that did, and the attribute `missing` and the Triggered dumps page say what is missing. The frequencies of a node that did not answer the trigger are not in the file. While it reads, the job compares the header of every frame with the promise. Then it reads the new file back and compares every sample and the gains with the raw files. Only then does the file get its name. A difference is `failed`, and no file stays. To try a dump again, delete its entry from `/var/lib/choco/dumpfile/state.json`. To see what each dump lacks: `jobs/run-job.sh dumpfile/dumpfile.py /etc/choco/dumpfile.yaml -n`.
 
@@ -637,8 +638,13 @@ A dump that is not complete after `give_up_s` (6 hours) is assembled with what a
 | `samples_present[freq]` | how many of these samples arrived; the others are 0 |
 | unix time, ns | `fpga0_unix_ns + sample_ns * (start_fpga[freq] + time)` (attributes of the file) |
 | `index_map/` | `freq` and `freq_id`; for the inputs `label` (`A01X`), `pol`, the place in the grid and the feed position, from the N² file of the time (`inputs_from`) |
-| `digital_gains/` | the F-engine's gain file, with its own input order |
+| `digital_gains/` | the F-engine's gains that are in the samples, with their own input order. `digital_gains_from` names the source |
+| `calibration_gains/` | `gain` and `weight` `[freq, input]`: calibrated voltage = `gain` × sample. A gain of 0 is no solution. The attributes `night`, `transit_time` and `hours_from_dump` say which night |
 | `telescope` | the geometry and the pointing, as attributes |
+
+**The calibration gains of a dump** are those of the nearest transit that is valid for it. A start of the F-engine moves the delays, so a night is valid only if its F-engine start, its digital gains and its input labels are those of the dump. If no night is valid (for example, after a start of the F-engine and before the next good transit), `calibration_gains` has no datasets, `night` is empty, and `nights_not_valid` gives the reasons. kotekan keeps the gains that it last got, also after a start of the F-engine. `used_by_kotekan` names the night whose gains the live beams used at the time of the dump; this can be a different night.
+
+To give gains to the files that have none (files made before 2026-12-17, or a night that was solved late), run the job as `choco` with `--add-gains`: `jobs/run-job.sh dumpfile/dumpfile.py /etc/choco/dumpfile.yaml --add-gains`. It copies each file, adds the gains, compares all the samples with the original, and then replaces the file.
 
 ## Satellite orbits
 

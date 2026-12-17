@@ -20,6 +20,11 @@ dumpplot_state: /var/lib/choco/dumpplot/state.json
 dump_root: /mnt/cs00/data/baseband_raw
 n2_root: /mnt/cs00/data/kotekan_vis_files/subset
 
+# Where the gains come from: the sets the F-engine stored (used when no N2
+# file of the same F-engine start has them) and the calibrated nights.
+gain_root: /mnt/cs00/data/chord_pathfinder_f_engine_data/data/digital_gains
+calibration_dir: /mnt/cs00/data/kotekan_vis_files/calibration
+
 # Where the files go, as baseband_<event_id>.h5: what is sent to Fir.
 out_root: /mnt/cs00/data/baseband_dumps
 
@@ -30,3 +35,7 @@ settle_s: 600
 # A dump that is not whole this long (s) after its trigger gets its file with
 # what came, and 0 for the rest.
 give_up_s: 21600
+
+# A dump waits until the night of the nearest transit is calibrated, but not
+# longer than this after that transit (s).
+calibration_wait_s: 57600

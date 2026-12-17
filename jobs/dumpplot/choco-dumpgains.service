@@ -1,5 +1,5 @@
 [Unit]
-Description=choco job: the F-engine's digital gains beside each triggered baseband dump
+Description=choco job: the F-engine's digital gains beside each triggered beam dump
 After=remote-fs.target
 
 [Service]

@@ -21,7 +21,7 @@ def setup(tmp_path):
         if content:
             (d / dumpgains.GAIN_NAME).write_text(content)
 
-    def dump(root="dump_root", event_id=7, start=T0):
+    def dump(event_id=7, start=T0, root="beam_root"):
         d = tmp_path / root / f"baseband_raw_{event_id}"
         d.mkdir()
         h = np.zeros(1, HDR)
@@ -32,15 +32,16 @@ def setup(tmp_path):
     return cfg, dump
 
 
-def test_the_newest_set_before_the_dump(setup):
+def test_the_newest_set_before_the_dump(setup, tmp_path):
     cfg, dump = setup
-    new, old, beam = dump(), dump(event_id=8, start=T0 - 86400), dump("beam_root", 9)
+    (tmp_path / "dump_root").mkdir()
+    new, old, raw = dump(), dump(event_id=8, start=T0 - 86400), dump(9, root="dump_root")
     assert dumpgains.run(cfg, dry_run=True) == 0
     assert not (new / "digital_gains.h5").exists()
     assert dumpgains.run(cfg) == 0
     assert (new / "digital_gains.h5").read_text() == "new"
     assert (old / "digital_gains.h5").read_text() == "old"
-    assert (beam / "digital_gains.h5").read_text() == "new"
+    assert not (raw / "digital_gains.h5").exists()         # dumpfile puts them in its file
     assert sorted(p.name for p in new.iterdir()) == ["baseband_7_2000.data", "digital_gains.h5"]
 
 

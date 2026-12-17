@@ -142,7 +142,6 @@ class TestRun:
                 frames(d / f"baseband_{event_id}_{fid}.data", fid, [1000 + fid],
                        np.full((4096, 128), 0x99, np.uint8))
             (d / "not_a_dump.txt").write_text("x")
-            (d / dumpplot.DUMP_GAINS_NAME).write_text("x")
             return d
         return cfg, state_dir, replies, dump
 
@@ -233,13 +232,14 @@ class TestRun:
         assert dumpplot.run(cfg, state_dir, now=now)[1] == {"plotted": None, "waiting": []}
         assert self.events(state_dir)["8"] == old
 
-    def test_a_dump_without_gains_is_reported(self, setup):
-        cfg, state_dir, _, dump = setup
-        (dump() / dumpplot.DUMP_GAINS_NAME).unlink()
-        rc, facts = dumpplot.run(cfg, state_dir, now=T0 + 60)
-        assert rc == 0 and "degraded" not in facts            # not copied yet
+    def test_a_beam_dump_without_gains_is_reported(self, setup, tmp_path):
+        cfg, state_dir, replies, _ = setup
+        cfg["beam_root"] = str(tmp_path / "beams")
+        replies["forwards"] = [{**forward(files=928), "beamformed": True}]
+        (tmp_path / "beams" / "baseband_raw_7").mkdir(parents=True)
+        assert "degraded" not in dumpplot.run(cfg, state_dir, now=T0 + 60)[1]   # not copied yet
         rc, facts = dumpplot.run(cfg, state_dir, now=T0 + 10 ** 6)
-        assert rc == 2 and facts["plotted"] == 7
+        assert rc == 2
         assert facts["degraded"] == ["event 7: no digital_gains.h5 (choco-dumpgains.service)"]
 
     def test_choco_down_is_degraded(self, setup, monkeypatch):

@@ -359,7 +359,8 @@ def run(cfg: dict, state_dir, dry_run: bool = False, now: float | None = None) -
         held = events.get(str(event_id), {})
         since = fwd.get("unix") or fwd.get("start_unix") or now
         d = Path(dump_root(cfg, fwd)) / f"baseband_raw_{event_id}"
-        if now - since > cfg["give_up_s"] and d.is_dir() and not (d / DUMP_GAINS_NAME).exists():
+        if (fwd.get("beamformed") and now - since > cfg["give_up_s"] and d.is_dir()
+                and not (d / DUMP_GAINS_NAME).exists()):
             no_gains.append(event_id)
         redraw = (held.get("status") == "plotted" and not fwd.get("beamformed")
                   and held.get("version", 1) < PLOT_VERSION)

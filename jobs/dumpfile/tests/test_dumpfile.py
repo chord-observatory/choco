@@ -2,6 +2,7 @@
 
 import json
 import os
+from datetime import datetime, timezone
 
 import h5py
 import numpy as np
@@ -11,9 +12,13 @@ import dumpfile
 from dumpfile import FRAME_BYTES, HDR, INPUTS, SAMPLE_NS, SAMPLES
 
 T0 = 1796662132
-FPGA0 = (T0 - 100) * 10 ** 9 + 3890
+AGE = 2 * 86400            # the F-engine has run this long
+FPGA0 = (T0 - AGE) * 10 ** 9 + 3890
 EVENT = 10106
 LATE = T0 + 10 ** 6
+DAY = dumpfile.gains.SIDEREAL_DAY_S
+KEY = "x_digitalgain|digitalgain_1|5.0"
+LABELS = [f"{r}{c:02d}{p}".encode() for p in "XY" for r in "ABCDEFGH" for c in range(1, 9)]
 
 
 @pytest.fixture
@@ -23,13 +28,14 @@ def setup(tmp_path, monkeypatch):
     cfg = dumpfile.load_config(None) | {
         "trigger_record": str(tmp_path / "triggers.jsonl"), "dump_root": str(tmp_path / "raw"),
         "dumpplot_state": str(tmp_path / "plots.json"), "n2_root": str(tmp_path / "subset"),
+        "gain_root": str(tmp_path / "digital"), "calibration_dir": str(tmp_path / "nights"),
         "out_root": str(tmp_path / "out")}
     dm, rng = 242.4, np.random.default_rng(1)
     want, data = {}, {}
     for freq_id, length in ((1535, 9000), (1536, 8192), (1537, 8200)):
         mhz = freq_id * dumpfile.COARSE_CHANNEL_MHZ
         delay = 4148.808 * dm * (mhz ** -2 - 400.0 ** -2) / (SAMPLE_NS * 1e-9)
-        want[freq_id] = (100 * 10 ** 9 // SAMPLE_NS + round(delay) - (length - 8000) // 2, length)
+        want[freq_id] = (AGE * 10 ** 9 // SAMPLE_NS + round(delay) - (length - 8000) // 2, length)
         data[freq_id] = rng.integers(1, 256, (length, INPUTS), np.uint8)
     dump = tmp_path / "raw" / f"baseband_raw_{EVENT}"
     dump.mkdir(parents=True)
@@ -51,7 +57,9 @@ def setup(tmp_path, monkeypatch):
                 f.write(h.tobytes() + frame.tobytes())
     for freq_id in want:
         raw(freq_id)
-    with h5py.File(dump / "digital_gains.h5", "w") as f:
+    stored = tmp_path / "digital" / "20261030T153323Z_chord_pathfinder_digitalgain"
+    stored.mkdir(parents=True)
+    with h5py.File(stored / "00000000.h5", "w") as f:
         f.attrs["notes"] = "x"
         f["gain_coeff"] = np.ones((1, 4, INPUTS), np.complex64)
         f.create_dataset("update_id", data=[b"digitalgain_1"], dtype=h5py.string_dtype())
@@ -61,8 +69,7 @@ def setup(tmp_path, monkeypatch):
     for d in (acq, tmp_path / "subset" / "acq_20261208_020415_362386921"):
         d.mkdir(parents=True)
     with h5py.File(acq / "vis_1.h5", "w") as f:
-        labels = [f"{r}{c:02d}{p}".encode() for p in "XY" for r in "ABCDEFGH" for c in range(1, 9)]
-        f.create_dataset("index_map/label", data=labels, dtype=h5py.string_dtype())
+        f.create_dataset("index_map/label", data=LABELS, dtype=h5py.string_dtype())
         for name in dumpfile.INPUT_MAPS[1:]:
             f[f"index_map/{name}"] = np.arange(INPUTS)
         for name in dumpfile.GEOMETRY:
@@ -95,6 +102,44 @@ def setup(tmp_path, monkeypatch):
     s.rec, s.record, s.tmp, s.forwards = rec, record, tmp_path, forwards
     s.out = tmp_path / "out" / f"baseband_{EVENT}.h5"
     s.entry = lambda: json.loads((state_dir / "state.json").read_text())["events"][str(EVENT)]
+    (tmp_path / "nights").mkdir()
+
+    def night(days, fpga0=FPGA0, key=KEY, status="ok", labels=LABELS):
+        """A calibrated night, its transit *days* from the dump, and the
+        N2 file of the transit."""
+        transit = T0 + days * DAY
+        at = datetime.fromtimestamp(transit - 60, timezone.utc)
+        acq = f"acq_{at:%Y%m%d_%H%M%S}_000000001"
+        name = f"{acq}_night"
+        d = tmp_path / "nights" / name
+        d.mkdir()
+        (d / "night.json").write_text(json.dumps(
+            {"name": name, "status": status, "transit_time": transit,
+             "reason": None if status == "ok" else "too short"}))
+        if status == "ok":
+            freq = np.zeros(3, [("centre", "<f8"), ("width", "<f8")])
+            freq["width"] = dumpfile.COARSE_CHANNEL_MHZ
+            freq["centre"] = np.array([1536, 1537, 1538]) * freq["width"]
+            gain = (np.arange(3 * INPUTS).reshape(3, INPUTS) + 10j + days).astype(np.complex64)
+            dumpfile.gains.gainfile.write(
+                d / f"gain_kotekan_{name}.h5", gain=gain, weight=np.ones((3, INPUTS), "f4"),
+                freq=freq, labels=labels, attrs={
+                    "name": name, "acquisition": acq, "transit_time": transit, "source": "TAU_A",
+                    "digital_gain_key": key, "good_frac": 0.5})
+            n2 = tmp_path / "subset" / acq
+            n2.mkdir(exist_ok=True)
+            with h5py.File(n2 / f"vis_0000000001_{at:%Y%m%dT_%H%M%S}_000000000.h5", "w") as f:
+                f.attrs["frame0_unix_ns"] = fpga0
+                f.create_dataset("index_map/label", data=LABELS, dtype=h5py.string_dtype())
+                for k in dumpfile.INPUT_MAPS[1:]:
+                    f[f"index_map/{k}"] = np.arange(INPUTS)
+                for k in dumpfile.GEOMETRY:
+                    f.attrs[k] = 1.5
+            return name, gain
+        return name, None
+    s.night = night
+    for path in dump.iterdir():
+        os.utime(path, (T0 + 60, T0 + 60))
     s.settled = max(p.stat().st_mtime for p in dump.iterdir()) + cfg["settle_s"] + 1
     return s
 
@@ -123,6 +168,8 @@ def test_every_sample_is_in_the_file_at_its_time(setup):
         assert f["index_map/freq"]["centre"][1] == 300.0
         assert f["index_map/label"][48] == b"G01X" and f["index_map/label"][127] == b"H08Y"
         assert f["digital_gains/update_id"][0] == b"digitalgain_1"
+        assert "20261030T153323Z" in f.attrs["digital_gains_from"]
+        assert f["calibration_gains"].attrs["nights_not_valid"] == "no night is calibrated"
         assert f["telescope"].attrs["dish_coelev_deg"] == 1.5
         assert "acq_20261207_" in f.attrs["inputs_from"]
     assert {p.name: p.read_bytes() for p in s.dump.iterdir()} == before     # nothing deleted
@@ -142,7 +189,6 @@ def test_every_sample_is_in_the_file_at_its_time(setup):
     (lambda s: (s.dump / f"baseband_{EVENT}_1535.data").unlink(), "1 of 3 files absent",
      {1535: []}),
     (lambda s: (s.dump / ".baseband_1.lock").touch(), "lock file", {}),
-    (lambda s: (s.dump / "digital_gains.h5").unlink(), "no digital_gains.h5", {}),
     (lambda s: (s.rec["nodes"].update({"cx/cx3": None}), s.record()), "nothing from cx/cx3", {}),
 ])
 def test_what_did_not_come_is_zero(setup, spoil, said, came):
@@ -209,15 +255,18 @@ def test_a_frame_that_is_not_the_promised_one_fails(setup):
     lambda f: f["start_fpga"].__setitem__(2, 1),
     lambda f: f["samples_present"].__setitem__(1, 1),
     lambda f: f["digital_gains/gain_coeff"].__setitem__((0, 0, 0), 2),
+    lambda f: f["calibration_gains/gain"].__setitem__((1, 5), 2),
 ])
 def test_the_verification_finds_a_difference(setup, monkeypatch, spoil):
     s = setup
+    s.night(-0.1)
     write = dumpfile.write
 
     def wrong(path, *args):
-        write(path, *args)
+        night = write(path, *args)
         with h5py.File(path, "r+") as f:
             spoil(f)
+        return night
     monkeypatch.setattr(dumpfile, "write", wrong)
     rc, facts = dumpfile.run(s.cfg, s.state_dir, now=LATE * 2)
     assert rc == 2 and "verification" in facts["degraded"][0]
@@ -237,3 +286,96 @@ def test_config_is_checked(tmp_path):
         path.write_text(text)
         with pytest.raises(ValueError):
             dumpfile.load_config(path)
+
+
+def calibration(path):
+    with h5py.File(path) as f:
+        g = f["calibration_gains"]
+        return dict(g.attrs), g["gain"][()] if "gain" in g else None
+
+
+def test_it_waits_for_the_nearest_transit(setup):
+    """Yesterday's gains hold, but the transit an hour after the dump is
+    nearer: the file waits for that night, and takes its gains."""
+    s = setup
+    s.night(-0.96)
+    assert dumpfile.run(s.cfg, s.state_dir, now=T0 + 30000)[1]["waiting"] == [EVENT]
+    assert "calibration of the transit at 2026-12-07 17:" in s.entry()["lacks"][0]
+    name, gain = s.night(0.04)
+    assert dumpfile.run(s.cfg, s.state_dir, now=T0 + 30300)[1]["assembled"] == EVENT
+    attrs, held = calibration(s.out)
+    assert attrs["night"] == name == s.entry()["calibration"] and attrs["source"] == "TAU_A"
+    assert abs(attrs["hours_from_dump"] - 0.96) < 0.01
+    assert not held[0].any()                        # 1535: the night does not have it
+    assert np.array_equal(held[1:], gain[:2])       # 1536, 1537
+
+
+def test_it_does_not_wait_for_ever_or_for_a_far_transit(setup):
+    s = setup
+    name, _ = s.night(-0.96)
+    nights = dumpfile.gains.read_nights(s.cfg["calibration_dir"])
+    wait = dumpfile.gains.waiting_for
+    assert wait(nights, T0, T0 + 3600 + 57000, 57600) and not wait(nights, T0, T0 + 62000, 57600)
+    assert not wait(nights, T0 - 0.6 * DAY, T0, 57600)      # nearer to the night there is
+    s.night(0.04, status="skipped")
+    assert dumpfile.run(s.cfg, s.state_dir, now=T0 + 30000)[1]["assembled"] == EVENT
+    attrs, _ = calibration(s.out)
+    assert attrs["night"] == name and "too short" in attrs["nights_not_valid"]
+
+
+@pytest.mark.parametrize("days, change, why", [
+    (-0.1, {"fpga0": FPGA0 - 1}, "between the dump and the transit"),
+    (0.1, {"fpga0": FPGA0 + 10 ** 12}, "between the dump and the transit"),
+    (-2.4, {"fpga0": FPGA0 - 10 ** 14}, "started after the transit"),
+    (0.1, {"key": "x|digitalgain_10|5.0"}, "other digital gains"),
+    (0.1, {"labels": LABELS[::-1]}, "other inputs"),
+])
+def test_gains_that_do_not_hold_are_left_out(setup, days, change, why):
+    s = setup
+    s.night(days, **change)
+    assert dumpfile.run(s.cfg, s.state_dir, now=LATE)[0] == 0
+    attrs, held = calibration(s.out)
+    assert held is None and attrs["night"] == "" and why in attrs["nights_not_valid"]
+    assert why in s.entry()["calibration"]
+
+
+def test_the_digital_gains_and_the_gains_in_use_come_from_the_n2_file(setup):
+    s = setup
+    old, gain = s.night(-2.9, fpga0=FPGA0 - 10 ** 15)
+    s.night(0.001)
+    at = datetime.fromtimestamp(T0 - 300, timezone.utc)
+    acq = s.tmp / "subset" / "acq_20261207_020415_362386921"
+    (acq / "vis_1.h5").rename(acq / f"vis_0000000001_{at:%Y%m%dT_%H%M%S}_000000000.h5")
+    path, = acq.iterdir()
+    with h5py.File(path, "r+") as f:
+        f.attrs["frame0_unix_ns"] = FPGA0
+        f["digital_gains/update_id"] = [b"digitalgain_1"]
+        f["digital_gains/gain_coeff"] = np.full((1, 4, INPUTS), 3j, np.complex64)
+        f["fpga_start_tick"] = AGE * 10 ** 9 // SAMPLE_NS + np.array(
+            [-3 * 10 ** 7, -100, 2 * 10 ** 7])
+        f["frame_length_fpga_ticks"] = np.full(3, 2 * 10 ** 7)
+        f["gain"] = np.stack([0 * gain, gain, 0 * gain + 1], axis=2)
+    assert dumpfile.run(s.cfg, s.state_dir, now=LATE)[0] == 0
+    with h5py.File(s.out) as f:
+        assert f["digital_gains/gain_coeff"][0, 0, 0] == 3j
+        assert f.attrs["digital_gains_from"] == str(path)
+        # kotekan had the gains of before the F-engine's start
+        assert f["calibration_gains"].attrs["used_by_kotekan"] == old
+        assert f["calibration_gains"].attrs["night"] != old
+
+
+def test_add_gains_to_a_file_that_has_none(setup):
+    s = setup
+    assert dumpfile.run(s.cfg, s.state_dir, now=LATE)[0] == 0
+    with h5py.File(s.out, "r+") as f:
+        del f["calibration_gains"]                  # a file of before 2026-12-17
+        before = f["baseband"][()]
+    name, gain = s.night(0.01)
+    assert dumpfile.add_gains(s.cfg, s.state_dir, now=LATE) == {s.out.name: name}
+    attrs, held = calibration(s.out)
+    assert attrs["night"] == name and np.array_equal(held[1:], gain[:2])
+    with h5py.File(s.out) as f:
+        assert np.array_equal(f["baseband"][()], before)
+    assert s.entry()["bytes"] == s.out.stat().st_size and s.entry()["calibration"] == name
+    assert [p.name for p in s.out.parent.iterdir()] == [s.out.name]
+    assert dumpfile.add_gains(s.cfg, s.state_dir, now=LATE) == {}           # once

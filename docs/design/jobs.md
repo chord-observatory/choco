@@ -628,6 +628,20 @@ thousand samples) and it compresses away.  A padded or lost sample is a
 byte 0, kotekan's own mark of a flagged one.  Zstd without a shuffle makes
 4-bit noise 1.36 times smaller; bitshuffle gains nothing on it.
 
+**The gains (2026-12-17, user).**  First the file took ``digital_gains.h5``
+from the raw directory, where choco-dumpgains had copied it; that copy came
+back while the raw files were being deleted, so ``rm`` failed.  Now the job
+takes both kinds of gains itself and dumpgains serves the beam dumps only.
+What ties gains to a dump is the F-engine's start (``frame0_unix_ns`` of
+the N2 files = ``fpga0_ns`` of the raw frames), not the date.  What kotekan
+was using is not what is stored: it keeps the last gains over a start of
+the F-engine, and for three of the first five dumps those were of the run
+before.  The Crab dumps are at the calibration's own transit, solved 7 to 8
+hours later, so the job waits for it (user's choice, against a file within
+the hour without those gains).  A skipped night ends the wait; a failed one
+leaves no record and runs into ``calibration_wait_s`` (the slowest night so
+far took 14.9 h).
+
 **The labels** come from the N2 acquisition that was running, not from
 today's config: rows G and H were re-cabled on 2026-12-15.
 

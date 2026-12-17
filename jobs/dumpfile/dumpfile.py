@@ -19,7 +19,11 @@ This job puts each dump into one file,
 ``index_map/``        ``freq`` (centre, width in MHz), ``freq_id``, and for
                       the input axis the labels, polarizations and places
                       of the dishes, as the N2 file of the time has them.
-``digital_gains/``    the F-engine's gain file (dumpgains.py).
+``digital_gains/``    the F-engine's gains that are in the samples.
+``calibration_gains/`` the night's gains that hold for the dump (gains.py):
+                      ``gain`` and ``weight`` [freq, input], and which night;
+                      without a valid night no datasets, ``night`` is empty
+                      and ``nights_not_valid`` says why.
 attributes            ``missing``, what did not arrive (empty for a whole
                       dump); the trigger, and ``fpga0_unix_ns`` and ``sample_ns``:
                       a sample's unix time in ns is ``fpga0_unix_ns +
@@ -30,10 +34,15 @@ attributes            ``missing``, what did not arrive (empty for a whole
 node said it would send (the start and length of every frequency), so
 every file's size, and then every frame's header, is compared with it.  A
 dump that is not whole after ``give_up_s`` gets its file with what came:
-each frame goes where its header says, and the rest is 0.
+each frame goes where its header says, and the rest is 0.  A dump near a
+transit waits until that night is calibrated, at most
+``calibration_wait_s`` after the transit.
 
 The file is read back before it gets its name, and every sample is
 compared with the raw files.  Nothing is deleted.
+
+``--add-gains`` gives the files that have no calibration gains theirs, if
+a night is valid for them now.
 """
 import argparse
 import json
@@ -41,6 +50,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import sys
 import time
 import urllib.error
@@ -53,12 +63,16 @@ import hdf5plugin
 import numpy as np
 import yaml
 
-from choco.acqtree import COARSE_CHANNEL_MHZ, DUMP_GAINS_NAME
+from choco.acqtree import COARSE_CHANNEL_MHZ
 from choco.beamdump import HDR
 from choco.jobclient import (STATE_NAME, Degraded, atomic_output, failure, get_json,
                              job_state_dir, setup_logging, single_run, write_json_atomic,
                              write_run)
 from choco.trigger import KDM_S, REF_FREQ_MHZ
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import gains  # noqa: E402
 
 log = logging.getLogger("dumpfile")
 
@@ -68,10 +82,14 @@ DEFAULTS = {
     "dumpplot_state": "/var/lib/choco/dumpplot/state.json",
     "dump_root": "/mnt/cs00/data/baseband_raw",
     "n2_root": "/mnt/cs00/data/kotekan_vis_files/subset",
+    "gain_root": "/mnt/cs00/data/chord_pathfinder_f_engine_data/data/digital_gains",
+    "calibration_dir": "/mnt/cs00/data/kotekan_vis_files/calibration",
     "out_root": "/mnt/cs00/data/baseband_dumps",
     "settle_s": 600,
     "give_up_s": 21600,
+    "calibration_wait_s": 57600,
 }
+SECONDS = ("settle_s", "give_up_s", "calibration_wait_s")
 FORMAT = "chord-baseband-dump-1"
 SAMPLES, INPUTS = 4096, 128
 FRAME_BYTES = HDR.itemsize + SAMPLES * INPUTS
@@ -99,10 +117,10 @@ def load_config(path) -> dict:
         if unknown:
             raise ValueError(f"unknown key(s) {', '.join(sorted(map(str, unknown)))}")
         cfg.update({k: v for k, v in loaded.items() if v is not None})
-    for key in ("settle_s", "give_up_s"):
+    for key in SECONDS:
         if isinstance(cfg[key], bool) or not isinstance(cfg[key], (int, float)) or cfg[key] <= 0:
             raise ValueError(f"{key} must be a positive number")
-    for key in set(DEFAULTS) - {"settle_s", "give_up_s", "choco_url"}:
+    for key in set(DEFAULTS) - {*SECONDS, "choco_url"}:
         if not isinstance(cfg[key], str) or not cfg[key].startswith("/"):
             raise ValueError(f"{key} must be an absolute path")
     return cfg
@@ -161,8 +179,6 @@ def lacks(dump: Path, event_id: int, want: dict, silent: list[str]) -> tuple[lis
                        f"(frequency {', '.join(map(str, ids[:8]))}{', …' if len(ids) > 8 else ''})")
     if any(name.endswith(".lock") for name in stats):
         out.append("a file is still being written (lock file)")
-    if DUMP_GAINS_NAME not in stats:
-        out.append(f"no {DUMP_GAINS_NAME}")
     return out, newest
 
 
@@ -243,8 +259,14 @@ def time_axis(want: dict, dm: float):
     return start - first, first, num, int((first + num).max())
 
 
-def write(path, rec: dict, want: dict, dump: Path, n2: Path, missing: list[str]) -> None:
-    """The file of one dump at *path*."""
+def start_unix(req: dict) -> float:
+    return req["start_unix_seconds"] + req["start_unix_nano"] / 1e9
+
+
+def write(path, cfg: dict, rec: dict, want: dict, dump: Path, n2: Path,
+          missing: list[str]) -> str:
+    """The file of one dump at *path*.  Returns its calibration: the night,
+    or why there is none."""
     req, event_id = rec["request"], rec["event_id"]
     ids = np.array(sorted(want))
     start, first, num, length = time_axis(want, float(req["dm"]))
@@ -271,12 +293,6 @@ def write(path, rec: dict, want: dict, dump: Path, n2: Path, missing: list[str])
             telescope = f.create_group("telescope")
             for name in GEOMETRY:
                 telescope.attrs[name] = src.attrs[name]
-        if (dump / DUMP_GAINS_NAME).exists():
-            with h5py.File(dump / DUMP_GAINS_NAME, "r") as src:
-                gains = f.create_group("digital_gains")
-                gains.attrs.update(src.attrs)
-                for name in src:
-                    src.copy(name, gains)
 
         d = f.create_dataset("baseband", (ids.size, length, INPUTS), np.uint8,
                              chunks=(1, length, INPUTS), fillvalue=0, **hdf5plugin.Zstd(clevel=1))
@@ -299,6 +315,14 @@ def write(path, rec: dict, want: dict, dump: Path, n2: Path, missing: list[str])
         if not missing and (present != num).any():
             raise ValueError("a file lost frames while it was read")
         f.create_dataset("samples_present", data=present).attrs["axis"] = ["freq"]
+        source, group = gains.digital_source(n2, cfg["gain_root"], int(fpga0), start_unix(req))
+        with h5py.File(source, "r") as src:
+            digital = f.create_group("digital_gains")
+            digital.attrs.update(src[group].attrs)
+            for name in src[group]:
+                src[group].copy(name, digital)
+        f.attrs["digital_gains_from"] = str(source)
+        return gains.write_calibration(f, cfg["calibration_dir"], cfg["n2_root"], start_unix(req))
 
 
 def same(a, b) -> bool:
@@ -317,7 +341,7 @@ def same(a, b) -> bool:
     return True
 
 
-def verify(path, event_id: int, want: dict, dump: Path) -> None:
+def verify(path, cfg: dict, event_id: int, want: dict, dump: Path) -> None:
     """Read *path* back from the server and compare every sample, where it
     is in time, and the gains with the dump's files."""
     with open(path, "rb") as f:
@@ -328,10 +352,11 @@ def verify(path, event_id: int, want: dict, dump: Path) -> None:
         start, first, num = (f[k][()] for k in ("start_fpga", "first_sample", "num_samples"))
         if f["index_map/freq_id"][()].tolist() != sorted(want):
             raise ValueError("verification: the frequencies differ")
-        if (dump / DUMP_GAINS_NAME).exists():
-            with h5py.File(dump / DUMP_GAINS_NAME, "r") as src:
-                if not same(src, f["digital_gains"]):
-                    raise ValueError("verification: the digital gains differ")
+        with h5py.File(f.attrs["digital_gains_from"], "r") as src:
+            if not same(src.get("digital_gains", src), f["digital_gains"]):
+                raise ValueError("verification: the digital gains differ")
+        if not gains.check_calibration(f, cfg["calibration_dir"]):
+            raise ValueError("verification: the calibration gains differ")
         fpga0, present = f.attrs["fpga0_unix_ns"], f["samples_present"][()]
         for i, data, came, ns in channels(dump, event_id, want):
             row, freq_id = f["baseband"][i], sorted(want)[i]
@@ -352,15 +377,56 @@ def assemble(cfg: dict, rec: dict, want: dict, dump: Path, missing: list[str]) -
     n2 = n2_file(cfg["n2_root"], req["start_unix_seconds"])
     log.info("event %d: %d files into %s, inputs from %s", event_id, len(want), out, n2)
     with atomic_output(out) as tmp:
-        write(tmp, rec, want, dump, n2, missing)
+        night = write(tmp, cfg, rec, want, dump, n2, missing)
         written = time.monotonic()
-        verify(tmp, event_id, want, dump)
+        verify(tmp, cfg, event_id, want, dump)
     size = out.stat().st_size
     log.info("event %d: %.1f GB, every sample verified", event_id, size / 1e9)
     return {"status": "assembled", "file": str(out), "bytes": size, "assembled": time.time(),
-            "missing": missing,
+            "missing": missing, "calibration": night,
             "write_s": round(written - began, 1),
             "verify_s": round(time.monotonic() - written, 1)}
+
+
+def add_gains(cfg: dict, state_dir: Path, now: float | None = None) -> dict:
+    """Calibration gains for the files that have none.  A file is copied,
+    the copy gets the gains, every chunk of samples is compared with the
+    original, and the copy takes its place.  Returns the outcomes."""
+    now = time.time() if now is None else now
+    events, out = read_events(state_dir / STATE_NAME), {}
+    for path in sorted(Path(cfg["out_root"]).glob("baseband_*.h5")):
+        with h5py.File(path, "r") as f:
+            unix = float(f.attrs["trigger_start_unix_s"]) + f.attrs["trigger_start_unix_ns"] / 1e9
+            if gains.GROUP in f and f[gains.GROUP].attrs["night"]:
+                continue
+        wait = gains.waiting_for(gains.read_nights(cfg["calibration_dir"]), unix, now,
+                                 cfg["calibration_wait_s"])
+        if wait:
+            out[path.name] = f"waits for {wait}"
+            continue
+        log.info("%s: copying", path)
+        with atomic_output(path) as tmp:
+            shutil.copyfile(path, tmp)
+            with h5py.File(tmp, "r+") as f:
+                if gains.GROUP in f:
+                    del f[gains.GROUP]
+                night = gains.write_calibration(f, cfg["calibration_dir"], cfg["n2_root"], unix)
+            with h5py.File(path, "r") as a, h5py.File(tmp, "r") as b:
+                ok = gains.check_calibration(b, cfg["calibration_dir"])
+                a, b = a["baseband"], b["baseband"]
+                count = a.id.get_num_chunks()
+                if not ok or a.shape != b.shape or count != b.id.get_num_chunks():
+                    raise ValueError(f"{path}: the copy with gains is not right")
+                for i in range(count):
+                    at = a.id.get_chunk_info(i).chunk_offset
+                    if a.id.read_direct_chunk(at) != b.id.read_direct_chunk(at):
+                        raise ValueError(f"{path}: the copy's samples differ")
+        out[path.name] = night
+        key = path.stem.removeprefix("baseband_")
+        if key in events:
+            events[key].update(bytes=path.stat().st_size, calibration=night)
+            write_json_atomic(state_dir / STATE_NAME, {"events": events})
+    return out
 
 
 # --- the run -------------------------------------------------------------------
@@ -387,6 +453,7 @@ def run(cfg: dict, state_dir, dry_run: bool = False, now: float | None = None) -
         raise Degraded(f"choco's trigger list: {e}") from None
     events, plots = read_events(state), read_events(cfg["dumpplot_state"])
     ready, degraded, assembled = [], [], None
+    nights = gains.read_nights(cfg["calibration_dir"])
     for fwd in forwards:
         event_id = fwd.get("event_id")
         if not isinstance(event_id, int) or fwd.get("beamformed") or not fwd.get("files"):
@@ -411,6 +478,9 @@ def run(cfg: dict, state_dir, dry_run: bool = False, now: float | None = None) -
             events[key] = {"status": "waiting", "lacks": missing or ["files that stopped changing"]}
         elif plots.get(key, {}).get("status") not in ("plotted", "failed") and not late:
             events[key] = {"status": "waiting", "lacks": ["the plot, which reads the same files"]}
+        elif wait := gains.waiting_for(nights, start_unix(rec["request"]), now,
+                                       cfg["calibration_wait_s"]):
+            events[key] = {"status": "waiting", "lacks": [wait]}
         else:
             events[key] = {"status": "ready", "lacks": missing}
             ready.append((rec, want, dump, missing))
@@ -444,6 +514,8 @@ def main(argv=None) -> int:
                              "else /var/lib/choco/dumpfile)")
     parser.add_argument("-n", "--dry-run", action="store_true",
                         help="print what each dump lacks; write nothing")
+    parser.add_argument("--add-gains", action="store_true",
+                        help="only give the files without calibration gains theirs")
     parser.add_argument("-v", "--verbose", action="count", default=0)
     args = parser.parse_args(argv)
     setup_logging(args.verbose, log)
@@ -464,6 +536,9 @@ def main(argv=None) -> int:
             log.warning("another run holds the lock; nothing done")
             return 0
         try:
+            if args.add_gains:
+                print(json.dumps(add_gains(cfg, state_dir), indent=2))
+                return 0
             rc, facts = run(cfg, state_dir)
         except (Degraded, OSError, ValueError) as e:
             rc, reason = failure(e, log)

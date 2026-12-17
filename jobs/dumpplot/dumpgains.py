@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The F-engine's digital gains, copied into each triggered baseband dump.
+"""The F-engine's digital gains, copied into each dump of the beams.
 
 A dump holds the samples after the F-engine's digital gains, and nothing
 in it says which gains those were.  The F-engine writes every gain set it
@@ -9,8 +9,9 @@ as its current gains.  A new set is measured and loaded with the data
 stopped, so the gains of a dump are the newest set older than its first
 sample, for a dump of any age.
 
-Each run looks at every ``baseband_raw_<event_id>`` directory under the
-two dump roots and copies that file, unchanged, to ``digital_gains.h5``
+The dumpfile job puts the gains of a raw dump into its HDF5 file itself.
+Each run looks at every ``baseband_raw_<event_id>`` directory under
+``beam_root`` and copies that file, unchanged, to ``digital_gains.h5``
 in each one that has none.  ``update_id`` in the file names the gain set.
 
 The directories belong to kotekan's account on the receiver, so this is a
@@ -35,7 +36,6 @@ from choco.jobclient import atomic_output, setup_logging
 log = logging.getLogger("dumpgains")
 
 DEFAULTS = {
-    "dump_root": "/mnt/cs00/data/baseband_raw",
     "beam_root": "/mnt/cs00/data/beams/triggered",
     "gain_root": "/mnt/cs00/data/chord_pathfinder_f_engine_data/data/digital_gains",
 }
@@ -71,24 +71,23 @@ def run(cfg: dict, dry_run: bool = False) -> int:
     """One run: 0, or 2 when a dump could not be given its gains."""
     sets = gain_sets(cfg["gain_root"])
     rc = 0
-    for root in (cfg["dump_root"], cfg["beam_root"]):
-        for dump in sorted(Path(root).iterdir()):
-            if not RAW_DUMP_NAME_RE.match(dump.name) or (dump / DUMP_GAINS_NAME).exists():
-                continue
-            try:
-                start = dump_start(dump)
-                if start is None:
-                    continue                        # nothing written yet
-                older = [path for at, path in sets if at <= start]
-                if not older:
-                    raise ValueError("no gain set is older than the dump")
-                log.info("%s: %s", dump, older[-1])
-                if not dry_run:
-                    with atomic_output(dump / DUMP_GAINS_NAME) as tmp:
-                        shutil.copyfile(older[-1], tmp)
-            except (OSError, ValueError) as e:
-                log.error("%s: %s", dump, e)
-                rc = 2
+    for dump in sorted(Path(cfg["beam_root"]).iterdir()):
+        if not RAW_DUMP_NAME_RE.match(dump.name) or (dump / DUMP_GAINS_NAME).exists():
+            continue
+        try:
+            start = dump_start(dump)
+            if start is None:
+                continue                        # nothing written yet
+            older = [path for at, path in sets if at <= start]
+            if not older:
+                raise ValueError("no gain set is older than the dump")
+            log.info("%s: %s", dump, older[-1])
+            if not dry_run:
+                with atomic_output(dump / DUMP_GAINS_NAME) as tmp:
+                    shutil.copyfile(older[-1], tmp)
+        except (OSError, ValueError) as e:
+            log.error("%s: %s", dump, e)
+            rc = 2
     return rc
 
 
