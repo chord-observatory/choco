@@ -431,7 +431,7 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   `choco.dishlabels`; both are stdlib-only so the jobs' venv is the only
   requirement.  Do not copy either into a job.  The run plumbing is
   jobclient's too (`Degraded`, `failure`, `setup_logging`, `single_run`,
-  `refuse_retired`, `atomic_output`, `write_run`, `push_updatable`): a job
+  `refuse_retired`, `refuse_unknown`, `atomic_output`, `write_run`, `push_updatable`): a job
   uses it rather than writing its own, and every unit runs its script
   through `jobs/run-job.sh`.  bffs also shares `choco.pdbmap` (power_db's
   wire conventions) and `choco.manualflags` (the override file) with the
@@ -562,6 +562,13 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   beam is computed from the same kernels and the per-baseline weights the
   scatter accumulated (`sky_blw`), never fitted, so the beam keys are part
   of the grid signature and the daily map is not deconvolved.
+
+**Unknown config keys are refused too**, in config.yaml (`app._BLOCK_KEYS`;
+`tests/test_load_config.py` loads the template against it) and in every
+job's YAML (`jobclient.refuse_unknown`, after `refuse_retired`): a new key
+goes in the table or the job's `DEFAULTS` and in the template or example
+file.  Two jobs that read one file (`calibration.yaml`, `dumpplot.yaml`)
+each know the other's keys.
 
 **Retired config keys are refused, not read.** `load_config` raises on
 `sync.num_workers`, a `psu:` block, `eop.fpga_master_*`, the eop job's own

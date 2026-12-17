@@ -139,6 +139,19 @@ def refuse_retired(raw: dict, keys, job: str, files: str, *,
             f"StateDirectory=choco/{job}, or --state-dir)")
 
 
+def refuse_unknown(raw: dict, known, where: str = "config") -> None:
+    """Raise ``ValueError`` if *raw* has a key that is not in *known*.
+
+    A misspelt key would otherwise run as its default and say nothing, so
+    every job checks the top level of its file, and each mapping in it
+    whose keys are fixed.  Call it after :func:`refuse_retired`, whose
+    message says where a retired key went.
+    """
+    unknown = sorted(str(k) for k in set(raw) - set(known))
+    if unknown:
+        raise ValueError(f"{where}: unknown key{'s' if len(unknown) > 1 else ''} {', '.join(unknown)}")
+
+
 @contextlib.contextmanager
 def atomic_output(path, *, suffix: str = "", mode: int = 0o644,
                   fsync: bool = False):

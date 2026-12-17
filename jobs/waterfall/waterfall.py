@@ -39,7 +39,7 @@ import yaml
 
 from choco.acqtree import file_index, list_acquisitions, normalize_roots, source_files
 from choco.jobclient import (STATE_NAME, Degraded, get_json, job_state_dir, refuse_retired,
-                             setup_logging, single_run, write_json_atomic)
+                             refuse_unknown, setup_logging, single_run, write_json_atomic)
 
 import expire
 import reduce as R
@@ -96,6 +96,7 @@ def load_config(path) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("config must be a mapping")
     refuse_retired(raw, _RETIRED_KEYS, "waterfall", "state.json and waterfall.lock live")
+    refuse_unknown(raw, DEFAULTS, path)
     cfg = dict(DEFAULTS)
     cfg.update(raw)
     cfg["roots"] = normalize_roots(cfg.get("roots"))

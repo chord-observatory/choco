@@ -123,3 +123,29 @@ class TestBlocks:
         assert cfg["eop"] == {} and cfg["vis_files"] == {}
         assert "ldap" not in cfg
         assert cfg["sync"]["poll_interval"] == 5
+
+
+class TestUnknownKeys:
+    """A misspelt key is refused: it would otherwise run as its default."""
+
+    @pytest.mark.parametrize("extra, named", [
+        ("fpga_masters:\n  host: h\n", "config.yaml: unknown key fpga_masters"),
+        ("sync:\n  poll_intervall: 5\n", "config.yaml: sync: unknown key poll_intervall"),
+        ("pointing:\n  timeout: 5\n", "config.yaml: pointing: unknown key timeout"),
+        ("instrument:\n  switch_eapi:\n    url: u\n  wiring: w.csv\n", "instrument: unknown key wiring"),
+    ])
+    def test_refused_and_named(self, tmp_path, extra, named):
+        with pytest.raises(ValueError, match=named):
+            _load(tmp_path, extra)
+
+    def test_a_jobs_block_takes_its_unit(self, tmp_path):
+        _load(tmp_path, "tracking:\n  service_unit: choco-tracking.service\n")
+
+    def test_the_template_names_only_known_keys(self, tmp_path):
+        """config.yaml.template documents every key; this keeps it and
+        ``app._BLOCK_KEYS`` in step."""
+        from pathlib import Path
+        text = (Path(__file__).parent.parent / "config.yaml.template").read_text()
+        path = tmp_path / "config.yaml"
+        path.write_text(text.replace("change-me", "0123456789abcdef0123456789abcdef"))
+        load_config(path)

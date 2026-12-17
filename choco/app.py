@@ -16,7 +16,7 @@ from flask import Flask
 from .archive import ArchiveMonitor
 from .auth import init_auth, parse_proxy_auth, parse_trusted_hosts
 from .datafiles import DataFileScan
-from .jobclient import CALIBRATION_ARCHIVE_GLOB, STATE_NAME, STATE_ROOT
+from .jobclient import CALIBRATION_ARCHIVE_GLOB, refuse_unknown, STATE_NAME, STATE_ROOT
 from .waterfalls import WaterfallStore, site_tz
 from .pdbmap import DEFAULT_MAP_FILENAME, PdbMapFile
 from .fengine import FengineMonitor
@@ -157,6 +157,36 @@ def _refuse_retired_keys(raw: dict) -> None:
                          + "; ".join(problems))
 
 
+#: The keys of each block of config.yaml (config.yaml.template documents
+#: them).  A key that is in neither is refused: a misspelt key would
+#: otherwise run as its default and say nothing.  upstream and
+#: baseband_trigger check their own (their modules hold the defaults); a
+#: job's block not listed here takes service_unit alone.
+_BLOCK_KEYS = {
+    "server": ("host", "port", "secret_key", "log_level", "ssl", "ssl_cert", "ssl_key",
+               "http_redirect_port", "dev_auth", "trusted_hosts", "proxy_auth"),
+    "kotekan": ("timeout",),
+    "sync": ("poll_interval", "restart_timeout", "max_concurrent_pushes", "max_retry_interval"),
+    "fpga_master": ("host", "port", "timeout", "control", "gain_ttl"),
+    "fengine_service": ("host", "port", "timeout", "control"),
+    "pdb": ("host", "port", "timeout", "control", "map_file", "kotekan_group"),
+    "instrument": ("prometheus_url", "switch_instance", "timeout", "wiring_file", "kotekan_group",
+                   "switch_snmp", "switch_eapi", "pdu", "dish_supply"),
+    "gnss": ("host", "port", "timeout", "min_quiet_s"),
+    "vis_files": ("roots", "ttl", "baseband", "baseband_raw", "baseband_beams", "baseband_dumps",
+                  "calibration", "archive"),
+    "bffs": ("service_unit", "control"),
+    "waterfall": ("service_unit", "ttl", "timezone"),
+}
+
+
+def _refuse_unknown_keys(raw: dict) -> None:
+    refuse_unknown(raw, (*_DEFAULT_CONFIG, *JOBS), "config.yaml")
+    for name, block in raw.items():
+        if isinstance(block, dict) and name not in ("upstream", "baseband_trigger"):
+            refuse_unknown(block, _BLOCK_KEYS.get(name, ("service_unit",)), f"config.yaml: {name}")
+
+
 def load_config(path: str | Path) -> dict:
     """Load configuration from a YAML file, filling in defaults."""
     path = Path(path)
@@ -216,6 +246,7 @@ def load_config(path: str | Path) -> dict:
             and config["server"].get("dev_auth"):
         raise ValueError("server.proxy_auth and server.dev_auth cannot both be set")
     _refuse_retired_keys(raw)
+    _refuse_unknown_keys(raw)
     config["configs_dir"] = raw.get("configs_dir", "configs")
     # The jobs resolve the same root from systemd, so a relative path here
     # would name a different place depending on choco's working directory.

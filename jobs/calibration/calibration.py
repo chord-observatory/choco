@@ -49,7 +49,7 @@ import yaml
 from choco import n2file
 from choco.acqtree import file_time, list_acquisitions, source_files
 from choco.jobclient import (CALIBRATION_ARCHIVE_GLOB, RUN_NAME, STATE_NAME, Degraded,
-                             atomic_output, failure, job_state_dir, push_updatable,
+                             atomic_output, failure, job_state_dir, push_updatable, refuse_unknown,
                              setup_logging, write_json_atomic, write_run)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -77,17 +77,20 @@ DEFAULTS = {
     },
 }
 
+#: Every top-level key of calibration.yaml: this job's and nightly.py's,
+#: which reads the same file.
+CONFIG_KEYS = (*DEFAULTS, "source_window", "min_window", "nightly")
+
 
 def load_config(path) -> dict:
     raw = yaml.safe_load(Path(path).read_text()) or {}
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: not a mapping")
+    refuse_unknown(raw, CONFIG_KEYS, path)
     cfg = {**DEFAULTS, **raw}
     for section in ("relay", "choco"):
         cfg[section] = {**DEFAULTS[section], **(raw.get(section) or {})}
-        unknown = set(cfg[section]) - set(DEFAULTS[section])
-        if unknown:
-            raise ValueError(f"{path}: unknown {section} keys {sorted(unknown)}")
+        refuse_unknown(cfg[section], DEFAULTS[section], f"{path}: {section}")
     if cfg["choco"]["url"] and not cfg["choco"]["group"]:
         raise ValueError("config needs 'choco.group' when choco.url is set")
     return cfg

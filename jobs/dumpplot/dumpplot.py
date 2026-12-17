@@ -46,8 +46,8 @@ import yaml
 from choco import beamdump
 from choco.acqtree import COARSE_CHANNEL_MHZ, DUMP_GAINS_NAME, RAW_DUMP_FILE_RE
 from choco.beamdump import HDR, RAW_FRAME_BYTES, RAW_INPUTS, RAW_SAMPLES
-from choco.jobclient import (STATE_NAME, Degraded, atomic_output, failure, get_json,
-                             job_state_dir, setup_logging, single_run, write_json_atomic,
+from choco.jobclient import (STATE_NAME, Degraded, atomic_output, failure, get_json, job_state_dir,
+                             refuse_unknown, setup_logging, single_run, write_json_atomic,
                              write_run)
 from choco.observatory import KDM_S, REF_FREQ_MHZ, SAMPLE_S
 
@@ -91,6 +91,8 @@ def load_config(path) -> dict:
             loaded = yaml.safe_load(f) or {}
         if not isinstance(loaded, dict):
             raise ValueError(f"{path}: top level must be a mapping")
+        # gain_root is dumpgains.py's, which reads the same file
+        refuse_unknown(loaded, (*DEFAULTS, "gain_root"), path)
         cfg.update({k: v for k, v in loaded.items() if v is not None})
     for key in ("choco_url", "dump_root", "beam_root"):
         if not isinstance(cfg[key], str) or not cfg[key]:

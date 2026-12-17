@@ -37,7 +37,7 @@ import h5py
 import numpy as np
 import yaml
 
-from choco.jobclient import (Degraded, failure, setup_logging, single_run,
+from choco.jobclient import (Degraded, failure, refuse_unknown, setup_logging, single_run,
                              write_json_atomic, write_run)
 
 HERE = Path(__file__).resolve().parent
@@ -99,17 +99,20 @@ LOW_PRODUCTS = ("rfimask_sens_mad_{name}.h5", "gain_flagged_{name}.h5", "gain_fi
 RINGMAP = "ringmap_{name}.h5"
 PRODUCTS = LOW_PRODUCTS + (RINGMAP,)
 
+#: Every top-level key of calibration.yaml: this script's and the relay's
+#: (calibration.py), which reads the same file.
+CONFIG_KEYS = (*DEFAULTS, "relay", "choco")
+
 
 def load_config(path) -> dict:
     with open(path) as fh:
         raw = yaml.safe_load(fh) or {}
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: not a mapping")
+    refuse_unknown(raw, CONFIG_KEYS, path)
     cfg = {**DEFAULTS, **{k: v for k, v in raw.items() if k != "nightly"}}
     cfg["nightly"] = {**DEFAULTS["nightly"], **(raw.get("nightly") or {})}
-    unknown = set(cfg["nightly"]) - set(DEFAULTS["nightly"])
-    if unknown:
-        raise ValueError(f"{path}: unknown nightly keys {sorted(unknown)}")
+    refuse_unknown(cfg["nightly"], DEFAULTS["nightly"], f"{path}: nightly")
     if cfg["nightly"]["decomposition"] not in DECOMPOSITIONS:
         raise ValueError(f"{path}: nightly.decomposition is not one of {DECOMPOSITIONS}")
     return cfg

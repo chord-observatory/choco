@@ -73,8 +73,8 @@ import yaml
 from choco.acqtree import COARSE_CHANNEL_MHZ
 from choco.beamdump import HDR, RAW_FRAME_BYTES, RAW_INPUTS, RAW_SAMPLES
 from choco.jobclient import (STATE_NAME, STATE_ROOT, Degraded, atomic_output, failure, get_json,
-                             job_state_dir, setup_logging, single_run, write_json_atomic,
-                             write_run)
+                             job_state_dir, refuse_unknown, setup_logging, single_run,
+                             write_json_atomic, write_run)
 from choco.observatory import KDM_S, REF_FREQ_MHZ
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -135,9 +135,7 @@ def load_config(path, state_root=STATE_ROOT) -> dict:
         if retired:
             raise ValueError(f"{' and '.join(retired)} retired: remove it; the trigger record and the jobs' "
                              f"state files are read by name under {STATE_ROOT} (--state-root for a hand run)")
-        unknown = set(loaded) - set(DEFAULTS)
-        if unknown:
-            raise ValueError(f"unknown key(s) {', '.join(sorted(map(str, unknown)))}")
+        refuse_unknown(loaded, DEFAULTS, path)
         cfg.update({k: v for k, v in loaded.items() if v is not None})
     for key in SECONDS:
         if isinstance(cfg[key], bool) or not isinstance(cfg[key], (int, float)) or cfg[key] <= 0:

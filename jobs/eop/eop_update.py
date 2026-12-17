@@ -29,9 +29,8 @@ from astropy.time import Time
 import astropy.utils.iers
 import astropy.utils.data
 
-from choco.jobclient import (STATE_NAME, Degraded, failure, get_json, job_state_dir,
-                             push_updatable, refuse_retired, setup_logging,
-                             write_json_atomic)
+from choco.jobclient import (STATE_NAME, Degraded, failure, get_json, job_state_dir, push_updatable,
+                             refuse_retired, refuse_unknown, setup_logging, write_json_atomic)
 
 sys.path.insert(0, str(Path(__file__).parent))
 import eop_utils  # noqa: E402
@@ -157,6 +156,7 @@ def load_config(path) -> dict:
         raise ValueError(f"{path} is choco's config.yaml; eop reads its own "
                          f"/etc/choco/eop.yaml (see jobs/eop/eop.example.yaml)")
     refuse_retired(raw, ("state_file",), "eop", "the table lives as state.json")
+    refuse_unknown(raw, (*DEFAULTS, *REQUIRED_KEYS, "fpga_master"), path)
     cfg = {**DEFAULTS, **raw}
     missing = [k for k in REQUIRED_KEYS if k not in cfg]
     if missing:

@@ -40,7 +40,8 @@ from pathlib import Path
 import yaml
 
 from choco.jobclient import (STATE_NAME, Degraded, atomic_output, failure, job_state_dir,
-                             setup_logging, single_run, write_json_atomic, write_run)
+                             refuse_unknown, setup_logging, single_run, write_json_atomic,
+                             write_run)
 
 sys.path.insert(0, str(Path(__file__).parent))
 import orbit_archive  # noqa: E402
@@ -121,6 +122,7 @@ def load_config(path) -> dict:
             loaded = yaml.safe_load(f) or {}
         if not isinstance(loaded, dict):
             raise ValueError(f"{path}: top level must be a mapping")
+        refuse_unknown(loaded, (*DEFAULTS, *REQUIRED_KEYS, "keep_days"), path)
         cfg.update({k: v for k, v in loaded.items() if v is not None})
     missing = [k for k in REQUIRED_KEYS if not cfg.get(k)]
     if missing:

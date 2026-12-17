@@ -29,8 +29,8 @@ import urllib.request
 
 import yaml
 
-from choco.jobclient import (STATE_NAME, Degraded, failure, get_json, job_state_dir,
-                             put_json, setup_logging, single_run, write_json_atomic,
+from choco.jobclient import (STATE_NAME, Degraded, failure, get_json, job_state_dir, put_json,
+                             refuse_unknown, setup_logging, single_run, write_json_atomic,
                              write_run)
 
 log = logging.getLogger("pointing")
@@ -213,6 +213,7 @@ def load_config(path) -> dict:
             loaded = yaml.safe_load(f) or {}
         if not isinstance(loaded, dict):
             raise ValueError(f"{path}: top level must be a mapping")
+        refuse_unknown(loaded, DEFAULTS, path)
         cfg.update({k: v for k, v in loaded.items() if v is not None})
     for key in ("timeout_s", "max_bytes", "min_agree"):
         if not isinstance(cfg[key], (int, float)) or cfg[key] <= 0:

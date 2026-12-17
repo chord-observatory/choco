@@ -105,6 +105,7 @@ def main(argv=None) -> int:
         if args.config:
             with open(args.config) as f:
                 loaded = yaml.safe_load(f) or {}
+            # the file is dumpplot.py's too; its loader checks the keys
         cfg = {key: loaded.get(key) or default for key, default in DEFAULTS.items()}
         return run(cfg, dry_run=args.dry_run)
     except (OSError, AttributeError, yaml.YAMLError) as e:

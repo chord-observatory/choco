@@ -31,7 +31,7 @@ from pathlib import Path
 import yaml
 
 from choco.jobclient import (EXIT_DEGRADED, EXIT_FAILED, EXIT_OK, failure, job_state_dir,
-                             setup_logging, single_run, write_json_atomic,
+                             refuse_unknown, setup_logging, single_run, write_json_atomic,
                              write_run, write_text_atomic)
 
 import extract
@@ -78,9 +78,7 @@ def load_config(path) -> dict:
             raw = yaml.safe_load(f) or {}
     if not isinstance(raw, dict):
         raise ValueError("config must be a mapping")
-    unknown = sorted(set(raw) - set(DEFAULTS))
-    if unknown:
-        raise ValueError(f"unknown key(s): {', '.join(unknown)}")
+    refuse_unknown(raw, DEFAULTS)
     cfg = dict(DEFAULTS)
     cfg.update(raw)
     cfg["root"] = str(cfg["root"])

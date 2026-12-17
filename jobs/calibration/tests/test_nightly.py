@@ -136,7 +136,7 @@ def test_load_config(tmp_path):
     assert cfg["nightly"]["low_band"] is True
     assert cfg["nightly"]["block_channels"] == 64 and cfg["source_window"] == 3.55
     path.write_text("nightly:\n  worker: 2\n")
-    with pytest.raises(ValueError, match="unknown nightly keys"):
+    with pytest.raises(ValueError, match="nightly: unknown key"):
         nightly.load_config(path)
     assert cfg["nightly"]["decomposition"] == "file"
     path.write_text("nightly:\n  decomposition: kotekan\n")

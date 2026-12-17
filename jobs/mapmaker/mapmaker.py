@@ -48,7 +48,7 @@ from choco.acqtree import source_files as acqtree_source_files
 from choco.healpix import default_sky_map
 from choco.observatory import SOURCES
 from choco.jobclient import (STATE_NAME, Degraded, atomic_output, job_state_dir, refuse_retired,
-                             setup_logging, single_run, write_json_atomic)
+                             refuse_unknown, setup_logging, single_run, write_json_atomic)
 
 import imaging as I
 import reduce as R
@@ -133,6 +133,7 @@ def load_config(path) -> dict:
     renamed = [k for k in _RENAMED_KEYS if k in raw]
     if renamed:
         raise ValueError("; ".join(f"{k} retired: use {_RENAMED_KEYS[k]}" for k in renamed))
+    refuse_unknown(raw, DEFAULTS, path)
     cfg = dict(DEFAULTS)
     cfg.update(raw)
     cfg["roots"] = normalize_roots(cfg.get("roots"))

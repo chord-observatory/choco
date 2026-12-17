@@ -30,7 +30,8 @@ import numpy as np
 import yaml
 
 from choco.jobclient import (STATE_NAME, Degraded, atomic_output, failure, job_state_dir,
-                             setup_logging, single_run, write_json_atomic, write_run)
+                             refuse_unknown, setup_logging, single_run, write_json_atomic,
+                             write_run)
 from choco.observatory import SIDEREAL_DAY_S, SITE_LON_DEG
 
 import matplotlib
@@ -99,6 +100,7 @@ def load_config(path) -> dict:
             loaded = yaml.safe_load(f) or {}
         if not isinstance(loaded, dict):
             raise ValueError(f"{path}: top level must be a mapping")
+        refuse_unknown(loaded, REQUIRED_KEYS, path)
         cfg.update({k: v for k, v in loaded.items() if v is not None})
     missing = [k for k in REQUIRED_KEYS if not cfg.get(k)]
     if missing:
