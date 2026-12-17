@@ -445,7 +445,7 @@ Producers (web UI, API, CLI, config-file scan)
             → One NodeWorker greenlet per node (drains the queue, syncs to kotekan)
 ```
 
-**Serialized submit** — the orchestrator's `submit_node` / `submit_group` / `submit_all` methods share a single lock, so only one caller modifies the queues at a time (a registry rebuild pauses submissions by holding the same lock). Group and all submissions fan one change out to every matching node, and each submission wakes the node's worker so the change is picked up immediately.
+**Serialized submit** — every submission takes one lock, so only one caller modifies the queues at a time (a registry rebuild pauses submissions by holding the same lock). Group and all submissions fan one change out to every matching node, and each submission wakes the node's worker so the change is picked up immediately.
 
 **One worker per node** — each node has exactly one owner greenlet. It drains all pending items (writing base config or updatable values to disk), then syncs to the remote kotekan instance:
 - **Base config changes** — kill kotekan, wait for idle, start with the new config via `POST /start`
@@ -460,9 +460,9 @@ Each worker schedules its own drift check: every `sync.poll_interval` while the 
 
 **Load errors are surfaced, not fatal.** If a base config or updatable JSON file fails to parse, the affected node loads with a ``load_error`` and the service still starts. The dashboard shows the specific error (including the file name), and the sync loop **refuses to push any config to that node** until the error clears — pushing an incomplete `desired_config` could silently regress kotekan's runtime state. Errors clear automatically when the file becomes parseable again (file watcher reload) or when a fresh config is submitted via the UI / API (`save_base` / `save_updatable`). Stopped nodes (`started: false`) are still killed normally — load errors don't override the user's intent to stop a node.
 
-**Startup state discovery.** When choco starts, `Orchestrator.discover_node_states()` probes every node in parallel and sets each `node.started` from the actual runtime state (STARTED → `True`, IDLE → `False`, unreachable → `False`). This happens before the node workers start, so choco never "resets" a running node back to idle just because the local default was `False`. A node that returns to normal mode is the exception: it keeps the stored `started`, so a kotekan that had just exited is started again.
+**Startup state discovery.** When choco starts, it probes every node in parallel and sets each `node.started` from the actual runtime state (STARTED → `True`, IDLE → `False`, unreachable → `False`). This happens before the node workers start, so choco never "resets" a running node back to idle just because the local default was `False`. A node that returns to normal mode is the exception: it keeps the stored `started`, so a kotekan that had just exited is started again.
 
-**Node modes.** Every node has a mode: `normal`, `maintenance` or `development`. In maintenance all REST calls that mutate the node — `Node.push_updatable`, `Node.start`, and `Node.kill` — are no-ops (they log and return `False`), and the sync loop short-circuits before reaching them. Drift is still observed and the dashboard reflects the node's actual state (its live `/config` is read every 30 s for the updatable panel), but choco never writes to a paused node, even to enforce `started=False`. In development `start` and `kill` are the no-ops: the node runs its own config, and the sync loop reads `/config` every poll and pushes only the stored updatable values whose endpoint that config has, with the stored value's fields fitting the running block (kotekan refuses any other update). The mode and the started flag are kept in `/var/lib/choco/server/node_state.json` and restored when choco starts (a node the file does not know, or that `nodes.yaml` has since given another host, port or config file, starts in maintenance, with its started flag discovered from kotekan). If choco cannot write the file, it removes or empties it, so that a restart pauses every node, and it tries again every poll; lifting maintenance returns each node to its resting mode — development where `nodes.yaml` says `development: true`, else normal. Development leaves only into maintenance.
+**Node modes.** Every node has a mode: `normal`, `maintenance` or `development`. In maintenance choco sends no REST call that changes the node: no updatable push, no start and no kill. Drift is still observed and the dashboard reflects the node's actual state (its live `/config` is read every 30 s for the updatable panel), but choco never writes to a paused node, even to enforce `started=False`. In development `start` and `kill` are the no-ops: the node runs its own config, and the sync loop reads `/config` every poll and pushes only the stored updatable values whose endpoint that config has, with the stored value's fields fitting the running block (kotekan refuses any other update). The mode and the started flag are kept in `/var/lib/choco/server/node_state.json` and restored when choco starts (a node the file does not know, or that `nodes.yaml` has since given another host, port or config file, starts in maintenance, with its started flag discovered from kotekan). If choco cannot write the file, it removes or empties it, so that a restart pauses every node, and it tries again every poll; lifting maintenance returns each node to its resting mode — development where `nodes.yaml` says `development: true`, else normal. Development leaves only into maintenance.
 
 ## EOP Broadcast
 
@@ -680,61 +680,18 @@ The job's files are in `/var/lib/choco/orbits`: `state.json` (for each source: t
 ./choco.sh test
 ```
 
-This runs the main suite in `tests/` and then each job's own suite (`jobs/*/tests/`, each with its own `pytest.ini`). Arguments are forwarded to every invocation.
+This runs the main suite in `tests/` and then each job's own suite (`jobs/*/tests/`, each with its own `pytest.ini`). Arguments are forwarded to every invocation, and every suite runs: `./choco.sh test -k <name>` works for a test in any suite.
 
 ## Project Structure
 
 ```
-choco/
-├── app.py          # load_config, create_app, TLS, gevent server, `choco-server`
-├── cli.py          # `choco`: stdlib client for the localhost JSON API
-├── web.py          # Flask blueprint: all routes and partials
-├── library.py      # the config library: entries, the save check (every user re-rendered), writes, the upstream pull
-├── jobdetail.py    # what each job's page summarises from its files (JOB_DETAILS; no Flask)
-├── state.py        # Node (config state, queue, kotekan REST client), Registry
-├── sync.py         # ChangeItem, NodeWorker, Orchestrator
-├── upstream.py     # GitHub mirror of kotekan's config/chord into the library (plan by blob sha, fetch, verify)
-├── fpga.py         # FpgaMonitor (fpga_master poll + controls), GainArchive, FileArchive (h5read subprocess)
-├── powerdb.py      # PdbMonitor: power_db poll and the one read-modify-write-verify behind every power control
-├── pipeline_svg.py # dot layout presets, render_dot_svg, the SVG whitelist sanitizer
-├── jobstatus.py    # job_status / timer_status / job_logs / read_state_json (systemd + state files)
-├── manualflags.py  # the bffs manual override file, read and edited by one rule (shared with bffs)
-├── monitor.py      # PolledMonitor / HttpMonitor: the menu's pollers' shared lifecycle
-├── http.py         # fetch(): the one HTTP request helper (retries, OSError) for state, fpga, powerdb, upstream
-├── hosttool.py     # run_tool(): systemctl / journalctl / dot, the one way
-├── pdbmap.py       # Master dish-input <-> PDB channel CSV + kotekan cross-check + power_db wire conventions (stdlib; shared with bffs)
-├── instrument.py   # The /instrument page: wiring.csv, boards from kotekan's config, InstrumentMonitor (Prometheus)
-├── datafiles.py    # /files scan and the DATA badge probe (threadpooled NFS access)
-├── beam.py         # /incoherent: the search's waterfall frame, its rows by number, the candidate file (no Flask)
-├── tracking.py     # /beams and the tracking job: the targets file, transit windows, how many beams a list needs, which beam a target gets (stdlib + yaml)
-├── waterfalls.py   # Read side of the waterfall image tree (hub-safe, cached)
-├── h5read.py       # h5py subprocess for the gain archive (never imported for its deps)
-├── dishlabels.py   # dish_inputs table (dish_table, DishType) + per-element label layout (stdlib; shared with the jobs)
-├── acqtree.py      # the data trees and their names: acquisitions, vis files, waterfall shards (stdlib)
-├── observatory.py  # the site and the bright sources, once (stdlib; jobs only)
-├── healpix.py      # 408 MHz HEALPix map: FITS reader + RING lookup (numpy; jobs only, never the web)
-├── n2file.py       # kotekan N² file axes: element labels, freq, prod (h5py; jobs only, never the web)
-├── beamdump.py     # a triggered dump of kotekan's baseband beams read back: every beam of a frequency on one sample axis, from a file of one frequency or of many; `python -m choco.beamdump <dir>` lists a dump (numpy; jobs only, never the web)
-├── jobclient.py    # loopback JSON client, state dirs, atomic writes, run plumbing (stdlib; jobs + CLI)
-├── trigger.py      # baseband dump triggers relayed by the site proxy: the gate, the strict request check, the record (no Flask)
-├── auth.py         # login sessions (signed cookie + in-memory users), proxy sign-in and roles, trusted hosts, localhost bypass decorator
-├── templates/      # Jinja2; _*.html are htmx partials; pipeline/plot are standalone pages
-└── static/         # pico.css, htmx, idiomorph, Sortable (vendored); bufferplot.js, pipeline.js
-jobs/               # One dir per job: systemd units, code, tests; run-job.sh runs any of them
-├── choco.service   # Main service (Type=notify)
-├── eop/            # EOP table broadcast (on choco start + daily); eop_utils.py is vendored
-├── bffs/           # Bad-feed flagging (30 s timer); sources/ = one module per signal
-├── calibration/    # Nightly gain calibration: the pipeline driver for the calibration host, and the relay of its gains (10 min timer)
-├── waterfall/      # Append-only visibility waterfall PNGs (2 min timer)
-├── mapmaker/       # Drift-scan sky maps, frequency as hue, sky + last day (2 min timer); CLEAN of the sky map (15 min timer)
-├── orbits/         # Satellite orbit elements into the orbit archive (daily timer); orbit_archive.py reads it
-├── eventmap/       # The incoherent search's events stacked by sidereal time (twice a day)
-├── dumpfile/       # One verified HDF5 file of each raw triggered dump, for the archive (5 min timer)
-├── dumpplot/       # A dedispersed plot of each triggered baseband dump, and the F-engine gains beside it (5 min timers)
-└── acqnotes/       # Per-acquisition README + acq_info.yaml written into subset/ (hourly); timeline.yaml is curated history
-configs/            # nodes.yaml, vars.yaml, pdb_map.csv, the config library (<dir>/<file>.j2, legacy <group>/<node>.yaml|.j2)
-tests/              # pytest; test_<module>.py per module, test_web_<area>.py for routes, test_route_auth.py sweeps every route's exposure
-docs/design/        # Design rationale, one file per subsystem (listed at the end of CLAUDE.md)
+choco/        # the server and the modules it shares with the jobs
+jobs/         # one directory per job: code, systemd units, tests
+configs/      # nodes.yaml, vars.yaml, pdb_map.csv, wiring.csv, the config library
+tests/        # the main suite
+docs/design/  # design rationale, one file per subsystem
 ```
+
+`CLAUDE.md` ("Code Structure") says what each module and job is.
 
 `eop_utils.py` is vendored from [kotekan](https://github.com/kotekan/kotekan/) (`tools/earth_orientation/eop_utils.py`). It should not be modified in this repo.

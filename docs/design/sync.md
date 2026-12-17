@@ -192,7 +192,7 @@ restart cycle.  After the reload, ``apply_nodes_update`` re-baselines the
 mtime scan on what it just read, so choco's own ``nodes.yaml`` write is not
 taken for an external edit on the next tick — that would rebuild a second time
 and re-engage maintenance under an operator who had just switched it off.
-Every path through ``_sync_node`` leaves
+Every path through ``NodeWorker._sync`` leaves
 ``node.status`` reflecting that cycle's probe — the load-error early-returns
 included — because the worker reads it afterwards to distinguish "node
 answered" (normal cadence) from "unreachable" (back off); a reachable node
@@ -254,7 +254,7 @@ entire cluster back in maintenance — the registry edit becomes an
 automatic pause; so did every start of choco until 2026-12. In maintenance, every
 REST call that mutates the node is blocked: ``Node.push_updatable``,
 ``Node.start``, **and** ``Node.kill`` log and return ``False``, and
-``Orchestrator._sync_node`` short-circuits before reaching them (including the
+``NodeWorker._sync`` short-circuits before reaching them (including the
 kill-on-not-started branch). Polling, status display, version reads, and
 config-file writes are unaffected — the rule is "no REST writes", and
 ``started=False`` is no longer enforced while a node is paused.  A paused

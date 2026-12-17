@@ -55,6 +55,11 @@ freq_stride: 1
 # still gets a frame every 13 min.
 file_stride: 1
 
+# Divide each file's digital gains out of |V| before it is drawn (the
+# file's own /digital_gains), so the bandpass and the dead feeds show.
+# Fixed per acquisition when it starts.
+divide_gains: true
+
 # The overview, kept beside the selected images from the same pass: every
 # product at cell resolution (coarse.dat: mean |V| per cell, any of the
 # 8256 products viewable on request), each element's coherence with the

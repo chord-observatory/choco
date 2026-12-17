@@ -36,7 +36,7 @@ JOB_STUB = {
 
 
 def login(client):
-    """Log *client* in as a test user: the session Flask-Login reads."""
+    """Log *client* in as a test user, by the session key ``auth`` reads."""
     user = save_user("cn=tester,dc=example", "tester")
     with client.session_transaction() as sess:
         sess["_user_id"] = user.get_id()

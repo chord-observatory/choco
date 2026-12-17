@@ -239,7 +239,7 @@ summary), the PDB page ``/partials/service-pdb`` (facts + grid, toggles
 included), the FPGA page ``/partials/service-fpga`` — the monitor partials
 call ``poll_if_stale(5)`` so the hardware polls tighten only while someone is
 watching; the journal keeps its own 30 s cadence.  Failure handling is
-deliberate: monitor GETs get **one quick retry** (``_get_with_retry``) so a
+deliberate: monitor GETs get **one quick retry** (``http.fetch(retries=1)``) so a
 single dropped request doesn't flip a badge red for a whole 30 s interval;
 JSON of unexpected shape is tolerated (non-dict payloads ignored,
 ``_fetch_states`` raises ValueError so garbage and unreachable take the same
@@ -278,7 +278,7 @@ error) and an **N² file** fact (the file used, its age, or why none was),
 then a **Sources** table — one row per configured source with a status
 tag (``source_tone``: ok, degraded/skipped warn), the counts it
 flagged and judged, its reason, and a one-line per-kind digest of its detail
-(``_bffs_source_summary``; unknown kinds fall back to ``key=value``).  Either
+(``jobdetail.bffs_source_summary``; unknown kinds fall back to ``key=value``).  Either
 file may be missing; the page renders what it has.  The same reasons reach
 the strip's badge tooltip ("why: …") and the front page's job card tooltip via
 ``_services_health`` → ``_run_reasons``, attached only when systemd's verdict

@@ -19,8 +19,8 @@ and consistent.
 - Every config key, parameter, and branch has a real caller **today** — not a
   hypothetical one. *(removed `meta_path`, `align_good`, the four-name field probe)*
 - **One source of truth**: never read the same fact two ways or keep two
-  representations of it. *(one `kotekan_file`; `index_map/input` is the only feed
-  order; `load_map`/`project` shared instead of copied per source)*
+  representations of it. *(one `kotekan_file`; `index_map/label` through `n2file` is the only
+  feed order; `load_map`/`project` shared instead of copied per source)*
 
 ### 3. Simplest tool that works
 - Prefer the stdlib or a plain construct; add machinery only when it earns its

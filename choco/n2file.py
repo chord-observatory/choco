@@ -7,7 +7,7 @@ kotekan writes: ``vis[freq, prod, time]`` with compound ``index_map/freq``
 ``index_map/label`` with ``index_map/pol``, and the ``num_elements``
 attribute.  The element labels follow ``choco.dishlabels`` (see
 :func:`element_labels`); what a refusal means is the caller's to decide —
-bffs and eigencal exit degraded, the waterfall stores no labels.
+bffs exits degraded, the waterfall stores no labels.
 """
 
 from __future__ import annotations

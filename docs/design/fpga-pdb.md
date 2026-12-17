@@ -69,7 +69,7 @@ reported as text in the card.
 
 ## FPGA & PDB controls
 
-the FPGA page (``service_fpga.html``) carries **Start/Stop controls**:
+the FPGA page (``fpga.html``) carries **Start/Stop controls**:
 confirm-dialog forms POSTing to ``/service/fpga/<action>``, gated by the
 ``fpga_master.control`` config flag (default true), audit-logged with the
 username.  ``/start`` POSTs ``{}`` so fpga_master reuses its launch config and
@@ -87,7 +87,7 @@ newest-first, capped) rendered as the page's **Recent actions** table — an
 async stop appears first as in-flight, then as its completion — while the
 durable audit trail is the ``logger.warning`` line in choco's own journal.  A
 restart assigns a new frame0 — the page warns about it.  The PDB page
-(``service_pdb.html``) renders a per-bus channel grid **drawn as the frame is
+(``power_analog.html``) renders a per-bus channel grid **drawn as the frame is
 mounted** (2026-10; before that it was one row per chip with channels across,
 which read nothing like the rack): sixteen boards in two rows of eight, each
 board two chip columns, channels down.  The top row holds boards 15 down to 8
@@ -277,7 +277,7 @@ kotekan config.  The deployed CSV is **deployment data, not a repo artifact**
 the only authoritative record.  ``choco.sh install`` therefore gives it the
 ``config.yaml`` treatment, not the kotekan-config treatment:
 ``copy_repo_configs`` excludes it from every copy (including ``--overwrite-
-configs``) and ``deploy_pdb_map`` seeds it once, afterwards staging a
+configs``) and ``deploy_wiring_tables`` seeds it once, afterwards staging a
 differing repo copy as ``pdb_map.csv.new`` rather than replacing it.  It must
 be seeded *after* the configs block, since seeding first would make a fresh
 install's configs dir look non-empty and turn the first install into an

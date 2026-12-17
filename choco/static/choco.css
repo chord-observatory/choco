@@ -56,8 +56,9 @@
     --brand-bg: #5f6670;
     --brand-ink: #fff;
 }
-/* Every choco page sets data-theme explicitly (base.html pins light; the
-   pipeline and plot pages toggle it), so this is the only dark block. */
+/* Every choco page sets data-theme explicitly (base.html light, the
+   pipeline and plot pages dark, until the operator toggles it), so this
+   is the only dark block. */
 [data-theme="dark"] {
     --ok-soft: #1f3b2b;     --ok-text: #8fd3a8;
     --bad-soft: #43231f;    --bad-text: #f0a09a;
@@ -177,7 +178,7 @@ td .tag, dd .tag { font-size: 0.85em; }
    (.menu-inner) sticks to the viewport and scrolls on its own when the
    menu is taller than the screen.  The current page's item is marked. */
 .shell { display: grid; grid-template-columns: 13rem minmax(0, 1fr); min-height: 100vh; }
-/* The page's own top margin: the nav used to give it. */
+/* The page's own top margin. */
 .shell > main { padding-top: 1.25rem; }
 aside.menu { border-right: 1px solid var(--surface-border); background: var(--surface); }
 .menu-inner {
@@ -192,9 +193,8 @@ aside.menu { border-right: 1px solid var(--surface-border); background: var(--su
 #menu-items { flex: 1 1 auto; }
 .menu-group { margin: 0.9rem 0 0; }
 .menu-group-title { padding: 0 0.6rem 0.25rem; font-size: 0.7em; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--pico-muted-color); }
-/* The items are the strip's tags, one per line, on the menu's own
-   ground, in the body weight (the tag's bold label is for the strip's
-   compact row); a tinted (warn / bad) tag keeps its tint.  The current
+/* The items are tags, one per line, on the menu's own ground, in the
+   body weight; a tinted (warn / bad) tag keeps its tint.  The current
    page's item takes the page background and a border. */
 .menu .tag { display: flex; width: 100%; margin: 0 0 0.15em; padding: 0.3em 0.6em; font-size: 0.85em; }
 .menu .tag strong { font-weight: 400; }
@@ -549,13 +549,6 @@ p.note { margin-bottom: 0.75em; }
     font-weight: 600;
     text-align: center;
 }
-button.build-toggle {
-    width: auto;
-    margin: 0;
-    padding: 0.25rem 0.75rem;
-    font-size: 0.9em;
-    white-space: nowrap;
-}
 /* The standalone pipeline/plot pages' slim header. */
 .pg-header {
     display: flex;
@@ -577,7 +570,7 @@ button.build-toggle {
    per row: .stack-lead (the row's name) and .stack-end (its status or
    action) share the first line, the plain cells follow inline with
    their data-label as a caption, and .stack-full cells take a line each
-   at the end; .stack-hide cells are dropped.  Long names, paths and URLs
+   at the end.  Long names, paths and URLs
    wrap rather than widen the page.  Wide grids (the PDB boards, the feed
    grid, the journal) keep their .scroll-x. */
 @media (max-width: 1023.98px) {
@@ -618,7 +611,6 @@ button.build-toggle {
     table.stack .stack-lead { order: -3; flex: 1 1 auto; font-weight: 600; }
     table.stack .stack-end { order: -2; margin-left: auto; }
     table.stack .stack-full { order: 1; flex-basis: 100%; }
-    table.stack .stack-hide { display: none; }
     table.stack td[data-label]::before {
         content: attr(data-label);
         margin-right: 0.4em;
@@ -628,7 +620,6 @@ button.build-toggle {
         color: var(--pico-muted-color);
         vertical-align: middle;
     }
-    table.services td.timing { font-size: 0.85em; color: var(--pico-muted-color); }
     table.nodes td.actions { margin-left: auto; }
 }
 /* A phone at Pico's own size (16 px): the 125% pin above is sized for a

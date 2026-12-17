@@ -467,7 +467,7 @@ class TestDataNetwork:
     def test_wiring_names_other_devices_and_unrecorded_slots(self):
         rows, _ = parse_wiring(NET_WIRING)
         w = Wiring(rows, [])
-        assert w.by_slot() == {} and set(w.by_nic()) == {("cx1", 0), ("cx1", 1)}
+        assert w.by_slot() == {} and {(r.node, r.nic_port) for r in w.rows if r.is_nic} == {("cx1", 0), ("cx1", 1)}
         assert [r.role for r in rows[:6]] == ["crate slot ?", "crate slot ?", "cx1 port 0", "cx1 port 1", "cx1", "gps1"]
         # a device's port is judged by its link only: it may send nothing
         got = link_problems(w, {"etp41": {"up": 0}, "etp5": {"up": 1, "out_pps": 0}, "etp1": {"up": 0}}, {})

@@ -65,7 +65,7 @@ from choco.acqtree import ACQ_NAME_RE
 from choco.dishlabels import dish_table, expand_dish_labels
 from choco.jobclient import (STATE_NAME, failure, job_state_dir, push_updatable,
                              refuse_retired, setup_logging, write_json_atomic, write_run)
-from kotekan_io import read_labels, uniquify_labels  # noqa: F401 (re-exported)
+from kotekan_io import read_labels, uniquify_labels
 from sources.common import choco_group_config
 
 log = logging.getLogger("bffs")

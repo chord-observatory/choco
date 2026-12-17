@@ -96,8 +96,8 @@ Until the first transit has been seen the run exits 2 (degraded, "no
 gains yet") and nothing is imaged; files are still consumed, so a backlog
 run only loses the data before its first transit.  Gains are per product
 (baseline), not per antenna: enough for a dirty map, and no closure
-assumptions.  When eigencal's per-antenna solutions are consumed by
-kotekan this job should switch to them.
+assumptions.  When kotekan applies the calibration job's per-antenna gains, this job
+should use them.
 
 ## Why it is shaped this way
 

@@ -1,7 +1,7 @@
 """The F-engine: fpga_master's monitor and controls, and the gain archives.
 
 ``FpgaMonitor`` polls the fpga_master daemon for the FPGA badge, the
-``/service/fpga`` page and the front page's board cards, and carries its
+``/fpga`` page and the front page's board cards, and carries its
 start/stop controls.
 ``GainArchive`` fetches and caches the F-engine's current digital-gain
 HDF5 file; ``FileArchive`` reads a local one (calibration's newest
@@ -169,7 +169,7 @@ class FpgaMonitor(HttpMonitor):
 
     Also carries the daemon's own run state (``state`` / ``start_result``
     from ``/status``) and thin ``start_master`` / ``stop_master`` control
-    wrappers for the ``/service/fpga`` page.
+    wrappers for the ``/fpga`` page.
     """
 
     # /stop awaits the full F-engine shutdown before responding — call

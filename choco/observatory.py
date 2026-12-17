@@ -2,8 +2,7 @@
 and where the bright radio sources the jobs calibrate on and mark are.
 
 Stdlib only, like ``choco.dishlabels``.  A job's own YAML may still
-override any of these (eigencal's ``observer``, the mapmaker's
-``calibrators``); these are the defaults, written once.
+override any of these (the mapmaker's ``calibrators``); these are the defaults, written once.
 """
 
 #: The site as kotekan's hdf5N2Write records it in every file
@@ -14,8 +13,7 @@ SITE_LON_DEG = -119.62081125
 SITE_HEIGHT_M = 545.0
 
 #: Bright sources, J2000 (ICRS) right ascension and declination in degrees
-#: (SIMBAD).  The calibrators the mapmaker can self-calibrate on, eigencal's
-#: default source.
+#: (SIMBAD).  The calibrators the mapmaker can self-calibrate on.
 SOURCES = {
     "Cyg A": (299.86815, 40.73392),     # 3C 405, radio galaxy
     "Cas A": (350.86642, 58.81178),     # supernova remnant

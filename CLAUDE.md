@@ -57,7 +57,7 @@ choco/
 ├── updatable.py    # the X-engine page's updatable panel: desired vs live per endpoint and node (no Flask)
 ├── upstream.py     # GitHub mirror of kotekan's config/chord into the library (plan by blob sha, fetch, verify)
 ├── fpga.py         # FpgaMonitor (fpga_master poll + controls), GainArchive, FileArchive (h5read subprocess)
-├── fengine.py      # FengineMonitor: the F-engine service's poll (crate supply and its controls, fpga_master's supervisor, boards on the network, events, gain archives); with it configured FpgaMonitor goes through the service too
+├── fengine.py      # FengineMonitor: the F-engine service's poll and controls (crate supply, fpga_master's supervisor, gain archives)
 ├── powerdb.py      # PdbMonitor: power_db poll and the one read-modify-write-verify behind every power control
 ├── gnss.py         # TransitMonitor: the GNSS transit forecast (kvand's gnss-fengine service), its summary and timeline
 ├── pipeline_svg.py # dot layout presets, render_dot_svg, the SVG whitelist sanitizer
@@ -65,39 +65,40 @@ choco/
 ├── metrics.py      # /metrics: Prometheus exposition of the status snapshots, the sync loop and the jobs' run/state files (no Flask)
 ├── manualflags.py  # the bffs manual override file, read and edited by one rule (shared with bffs)
 ├── monitor.py      # PolledMonitor / HttpMonitor: the menu's pollers' shared lifecycle
-├── http.py         # fetch(): the one HTTP request helper (retries, OSError) for state, fpga, powerdb, upstream
-├── hosttool.py     # run_tool(): systemctl / journalctl / dot, the one way
+├── http.py         # fetch(): the one HTTP request helper (retries, OSError) of the web process
+├── hosttool.py     # run_tool(): systemctl, journalctl, dot, openssl, the SNMP readers; the one way
 ├── pdbmap.py       # Master dish-input <-> PDB channel CSV + kotekan cross-check + power_db wire conventions (stdlib; shared with bffs)
-├── instrument.py   # / (front page): wiring.csv, boards from dish_inputs + crs_board_remap, InstrumentMonitor (kotekan /metrics, Dell over SNMP, Arista eAPI, Prometheus), flow_diagram
+├── instrument.py   # / (front page): wiring.csv, boards from kotekan's config, InstrumentMonitor, flow_diagram
 ├── datafiles.py    # /files scan and the DATA badge probe (threadpooled NFS access)
+├── archive.py      # ArchiveMonitor: what the remote archive holds, polled through the transfer host's verify socket, joined to the /files scan
 ├── waterfalls.py   # Read side of the waterfall image tree (hub-safe, cached)
-├── beam.py         # /incoherent (the page was Beam, then Triggering, until 2026-12; both redirect): the incoherent search's live waterfall (rows by number from its peek-held frame) and the newest candidates (no Flask); the relayed triggers are /triggers
-├── tracking.py     # /beams and the tracking job: the targets file, transit windows, how many beams a list needs (occupancy), which beam a target gets (stdlib + yaml; shared with the job)
+├── beam.py         # /incoherent: the search's waterfall rows and newest candidates (no Flask)
+├── tracking.py     # /beams and the tracking job: the targets, their windows and beams (stdlib + yaml; shared with the job)
 ├── h5read.py       # h5py subprocess for the gain archive (never imported for its deps)
 ├── dishlabels.py   # dish_inputs table (dish_table, DishType) + per-element label layout (stdlib; shared with the jobs)
 ├── acqtree.py      # the data trees and their names: acquisitions, vis files, waterfall shards (stdlib)
 ├── observatory.py  # the site and the bright sources, once (stdlib; jobs only)
 ├── healpix.py      # 408 MHz HEALPix map: FITS reader + RING lookup (numpy; jobs only, never the web)
 ├── n2file.py       # kotekan N² file axes: element labels, freq, prod (h5py; jobs only, never the web)
-├── beamdump.py     # a triggered dump of kotekan's baseband beams read back: every beam of a frequency on one sample axis, from a file of one frequency or of many; `python -m choco.beamdump <dir>` lists a dump (numpy; jobs only, never the web)
-├── jobclient.py    # loopback JSON client, state dirs, atomic writes, run plumbing (stdlib; jobs + CLI)
+├── beamdump.py     # a triggered beam dump read back (numpy; jobs only, never the web)
+├── jobclient.py    # loopback JSON client, state dirs, atomic writes, run plumbing (stdlib; jobs, CLI, and the web's file names and writes)
 ├── trigger.py      # baseband dump triggers relayed by the site proxy: the gate, the strict request check, the record (no Flask)
 ├── auth.py         # login sessions (signed cookie + in-memory users), proxy sign-in and roles, trusted hosts, localhost bypass decorator
 ├── templates/      # Jinja2; _*.html are htmx partials; pipeline/plot are standalone pages
-└── static/         # pico.css, htmx, idiomorph, Sortable (vendored); bufferplot.js, pipeline.js
+└── static/         # pico.css, htmx, idiomorph, Sortable (vendored); choco.css, bufferplot.js, pipeline.js, beam.js, waterfall_matrix.js
 jobs/               # One dir per job: systemd units, code, tests; run-job.sh runs any of them
 ├── choco.service   # Main service (Type=notify)
 ├── eop/            # EOP table broadcast (on choco start + daily); eop_utils.py is vendored
 ├── bffs/           # Bad-feed flagging (30 s timer); sources/ = one module per signal
-├── calibration/    # Nightly gain calibration: nightly.py drives chord_pipeline on the calibration host (its own venv and unit, chord-sysops); calibration.py relays the gains (10 min timer)
+├── calibration/    # Nightly gain calibration: nightly.py drives the pipeline on the calibration host; calibration.py relays the gains (10 min timer)
 ├── waterfall/      # Append-only visibility waterfall PNGs (2 min timer)
 ├── mapmaker/       # Drift-scan sky maps, frequency as hue, sky + last day (2 min timer); CLEAN of the sky map (15 min timer)
 ├── pointing/       # Dish pointing from the site's angle table into vars.yaml (10 min timer); pauses the nodes it re-renders
 ├── tracking/       # kotekan's tracking beams on the Beams page's targets around transit, and the switch that writes their power (1 min timer)
 ├── orbits/         # Satellite orbit elements into the orbit archive on cs00 (daily timer); orbit_archive.py (stdlib) is the archive's layout and reader
 ├── eventmap/       # The incoherent search's candidate file, kept a day a file and drawn stacked by sidereal time for /incoherent (twice a day)
-├── dumpfile/       # Each raw triggered dump as one HDF5 file, once whole by the nodes' replies (after 6 h with 0 for what is missing) and the nearest transit is calibrated; with the digital and calibration gains of the dump's own F-engine start (gains.py); read back and compared before it is named; what goes to Fir. dumpclean.py deletes the raw files once Fir holds the new one, as kotekan's uid (hourly)
-├── dumpplot/       # Each forwarded trigger's dump (raw, or a plot per beam of a beam dump), read once its files settle and drawn dedispersed for /triggers; dumpgains.py copies the F-engine gain file into each beam dump's directory, as kotekan's uid (5 min timers)
+├── dumpfile/       # One verified HDF5 file of each raw triggered dump, for the archive (5 min timer); dumpclean.py removes the raw files once Fir holds it (hourly)
+├── dumpplot/       # A dedispersed plot of each triggered dump for /triggers; dumpgains.py puts the F-engine gains beside a beam dump (5 min timers)
 └── acqnotes/       # Per-acquisition README + acq_info.yaml written into subset/ (hourly); timeline.yaml is curated history
 configs/            # nodes.yaml, vars.yaml, pdb_map.csv, wiring.csv, the config library (<dir>/<file>.j2, legacy <group>/<node>.yaml|.j2)
 tests/              # pytest; test_<module>.py per module, test_web_<area>.py for routes, test_route_auth.py sweeps every route's exposure
@@ -398,8 +399,8 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   directory with `choco.jobclient.job_state_dir` (`--state-dir`, else
   `$STATE_DIRECTORY`, else `/var/lib/choco/<name>`); choco reads
   `<state_dir>/<job>/<file>` by name.  Both sides refuse the retired path
-  keys (`state_file`, `state.path`, `run_path`, `archive_dir`, `lock_file`,
-  `output`, `image_file`) rather than read them.
+  keys (`app._RETIRED_KEYS`, each job's `refuse_retired` list) rather than
+  read them.
 - Exit codes: **0** ok or nothing to do, **2** degraded (a dependency or
   input was unavailable; retries self-heal; badge yellow), **1** failed
   (config error or bug; badge red).  Inside `main`: `OSError` and

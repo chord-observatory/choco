@@ -24,6 +24,7 @@ from .fpga import FileArchive, FpgaMonitor, GainArchive, newest_file
 from .instrument import DEFAULT_WIRING_FILENAME, InstrumentMonitor, PduSnmp, SwitchEapi, SwitchSnmp, WiringFile
 from .powerdb import PdbMonitor
 from .gnss import TransitMonitor
+from .hosttool import run_tool
 from .jobstatus import read_state_json
 from .state import Registry
 from .sync import NODE_STATE_NAME, Orchestrator
@@ -336,9 +337,9 @@ def create_app(
         tz=app.config["site_tz"],
     )
 
-    # Data-file roots for /files.  Scanned on demand (and cached), never
-    # polled: nothing in the header depends on it, and the roots are NFS
-    # mounts we would rather not touch on a timer.
+    # Data-file roots for /files.  The scan runs on demand and is cached:
+    # the roots are NFS mounts we would rather not walk on a timer.  Only
+    # the DATA tag's small probe is polled.
     vis_cfg = config.get("vis_files") or {}
     datafile_scan = DataFileScan(
         vis_cfg.get("roots") or (),
@@ -413,7 +414,6 @@ def create_app(
     app.config["pdb_monitor"] = pdb_monitor
     app.config["pdb_cfg"] = pdb_cfg
     app.config["transit_monitor"] = transit_monitor
-    app.config["gnss_cfg"] = gnss_cfg
     app.config["pdb_map"] = PdbMapFile(pdb_map_path)
     app.config["instrument_monitor"] = instrument_monitor
     app.config["instrument_cfg"] = inst_cfg
@@ -513,7 +513,6 @@ def _make_ssl_context(server_config: dict) -> ssl.SSLContext | None:
     # Under systemd that is the service's own StateDirectory (choco.service
     # runs as User=choco, which cannot write into the venv).
     import os
-    import subprocess
 
     state_dir = os.environ.get("STATE_DIRECTORY")
     cert_dir = Path(state_dir) if state_dir else Path(__file__).parent.parent / ".ssl"
@@ -531,19 +530,16 @@ def _make_ssl_context(server_config: dict) -> ssl.SSLContext | None:
     # Pre-create the key file 0600 so it is never world-readable, even
     # briefly — openssl truncates it in place, preserving the mode.
     key_path.touch(mode=0o600)
-    try:
-        subprocess.run(
-            ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-             "-keyout", str(key_path), "-out", str(cert_path),
-             "-days", "365", "-subj", "/CN=choco"],
-            check=True, capture_output=True, text=True)
-    except FileNotFoundError:
+    done = run_tool(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+         "-keyout", key_path, "-out", cert_path, "-days", "365", "-subj", "/CN=choco"],
+        timeout=60, log_level=logging.ERROR)
+    if done is None:
         raise RuntimeError(
-            "openssl not found! Install it, or set server.ssl_cert / "
-            "server.ssl_key to an existing certificate")
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"openssl failed to generate a certificate: "
-                           f"{e.stderr.strip()}")
+            "openssl is not installed or did not run. Install it, or set "
+            "server.ssl_cert / server.ssl_key to an existing certificate")
+    if done.returncode != 0:
+        raise RuntimeError(f"openssl failed to generate a certificate: {done.stderr.strip()}")
 
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(str(cert_path), str(key_path))

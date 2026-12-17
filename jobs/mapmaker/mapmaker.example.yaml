@@ -1,4 +1,4 @@
-# mapmaker — three-band drift-scan sky maps from the kotekan N² files.
+# mapmaker — drift-scan sky maps from the kotekan N² files.
 #
 # Copy to /etc/choco/mapmaker.yaml and edit.  Each run (choco-mapmaker.timer,
 # every 2 min) folds the files that landed since the last run into two maps

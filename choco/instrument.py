@@ -135,9 +135,6 @@ class Wiring:
     def by_slot(self) -> dict[int, WiringRow]:
         return {r.crate_slot: r for r in self.rows if r.crate_slot is not None}
 
-    def by_nic(self) -> dict[tuple[str, int], WiringRow]:
-        return {(r.node, r.nic_port): r for r in self.rows if r.is_nic}
-
     def by_port(self) -> dict[str, WiringRow]:
         return {r.switch_port: r for r in self.rows}
 
@@ -1492,7 +1489,7 @@ def _port_label(port: str | None) -> str:
 
 
 def _draw_data_net(Y, x0, x1, nb, node_bottoms, node_ports, hop_ports, receivers, recv_centres,
-                   gnss, card, links, texts) -> None:
+                   gnss, card, links) -> None:
     """The X-engines' products: each node's 25G port into the Dell, the
     Dell to the Arista and to the GNSS node, the Arista to the receivers."""
     N = _NET
@@ -1707,7 +1704,7 @@ def flow_diagram(view: dict, stages: dict, root: str = "") -> dict:
     nb = ny + Y["node_h"]
     if has_net:
         _draw_data_net(Y, x0, x1, nb, node_bottoms, node_ports, hop_ports, shown, recv_centres,
-                       stages.get("gnss_card"), card, links, texts)
+                       stages.get("gnss_card"), card, links)
     else:
         for ncx, tone, name in node_bottoms:
             mid = (nb + Y["recv"]) / 2

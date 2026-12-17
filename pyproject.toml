@@ -8,13 +8,15 @@ version = "0.1.0"
 description = "CHORD Config Orchestrator — manages kotekan instances on a cluster"
 requires-python = ">=3.10"
 # Core = what the choco web service itself imports.  The scientific
-# stack lives in the [jobs] extra: only the timer jobs (EOP, bffs,
-# calibration) need it, and keeping it out of core shrinks the web-facing
+# stack lives in the [jobs] extra: only the timer jobs need it, and keeping it out of core shrinks the web-facing
 # process's supply chain.  choco.sh installs .[jobs], so a deployed venv
 # still carries everything.
 dependencies = [
     "flask>=3.0",
-    "jinja2>=3.1",        # imported directly by state.py (config rendering); a flask dep anyway
+    # flask's own dependencies that choco imports directly
+    "jinja2>=3.1",        # state.py, library.py: config rendering
+    "werkzeug>=3.0",      # auth.py
+    "markupsafe>=2.1",    # web.py, datafiles.py
     "gevent>=24.0",
     "requests>=2.31",
     "pyyaml>=6.0",

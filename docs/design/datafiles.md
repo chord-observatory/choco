@@ -54,7 +54,7 @@ mounts: the tag shows the worse of the two halves (ui.md, the service-strip
 bullet) and the page ends with the renderer's status, state file and
 journal, so a mount problem and the renderer's reaction to it are read in
 one place.  The mounts' health is a **separate,
-deliberately tiny probe** (``DataFileScan.check_once``, its own 30 s greenlet
+deliberately tiny probe** (``DataFileScan.poll_once``, its own 30 s greenlet
 like the hardware monitors): one ``readdir`` per root, never a walk, because
 the strip polls on every page.  A bare ``stat`` would not do — on NFS it is
 routinely served from the attribute cache and keeps answering long after the

@@ -1,7 +1,9 @@
-/* Live buffer plots for node edit pages.
+/* Live buffer plots: the pipeline page's overlay, the full-screen plot
+ * page and the gain archives' panels.
  *
- * Opens from the Plot buttons in the buffers table (delegated click on
- * [data-plot-buffer], so htmx table swaps can't detach the handler).
+ * Opens from a buffer in the pipeline graph (delegated click on
+ * [data-plot-buffer], so an htmx swap cannot detach the handler) or
+ * through window.chocoPlot.
  * Fetches /api/node-buffer-data/<node>?buffer=<name>: once with len=0
  * for the frame descriptor (value type, extents, dimension names), then
  * polls raw prefix bytes every 5 s and renders on a <canvas>.
@@ -366,7 +368,7 @@
     // Every dimension carries its own disposition: on the x axis, on the
     // y/series axis, or folded away by its own operation (max / mean /
     // min / one index).  Folding happens *before* the axes are composed,
-    // which splits the two reductions that used to share one control:
+    // so there are two reductions, each with its own control:
     // what happens to a dimension is per dimension (mean over time is
     // the integration), what happens to the entries of an axis sharing a
     // canvas pixel is per plot (max there keeps a spike visible).
@@ -582,10 +584,10 @@
     // operator toggle), and failing that the system preference.
     var DARK = { bg: "#1a1f24", ink: "#adb5bd",
                  grid: "rgba(173, 181, 189, 0.18)", missing: 40,
-                 line: "#4dabf7", muted: "#5c6b7a" };
+                 line: "#4dabf7" };
     var LIGHT = { bg: "#ffffff", ink: "#495057",
                   grid: "rgba(73, 80, 87, 0.16)", missing: 208,
-                  line: "#1c7ed6", muted: "#adb5bd" };
+                  line: "#1c7ed6" };
     var THEME = DARK;
 
     function isDarkTheme() {
@@ -787,9 +789,8 @@
     //
     // The cells are painted at grid resolution on an offscreen canvas
     // and blitted into the data rect with smoothing off, so one cell is
-    // still one crisp block — the difference from before is that the
-    // canvas is no longer *sized* to the grid, which is what leaves room
-    // for the axes.
+    // still one crisp block.  The canvas is not sized to the grid, which
+    // leaves room for the axes.
     function drawGrid(f, grid, h, w, opts) {
         opts = opts || {};
         var logC = !!opts.log && !opts.range;
@@ -1212,9 +1213,9 @@
     // anything else happens to it.  This is deliberately separate from
     // the disposition: "which entries are in play" and "what becomes of
     // them" are independent questions, and keeping them apart is what
-    // lets ``C@0+1`` be two lines rather than only ever one — pinning to
-    // a single index is just the one-entry case of it, which is why
-    // there is no longer an "at index" disposition at all.
+    // lets ``C@0+1`` be two lines rather than only ever one.  Pinning to
+    // a single index is the one-entry case of it, so there is no
+    // "at index" disposition.
 
     // The parsed form of plot.pick, recomputed whenever the specs change
     // (seriesLabel walks it per row, so it is not re-parsed per call).
@@ -1282,10 +1283,9 @@
     // --- series selection -------------------------------------------------
     // In lines mode the y axis is the *series* axis: every combination
     // of indices along its dimensions is one line, and each line can be
-    // drawn or not.  That is also where index picking lives now — the
-    // per-dimension index control was removed for reading as something
-    // that shortened a dimension, but a list of lines you tick is
-    // exactly what an index pick means once the entries are curves.
+    // drawn or not.  This is the index pick for curves: a list of lines
+    // to tick, not a per-dimension index control, which read as
+    // something that shortened the dimension.
 
     var SERIES_DEFAULT_MAX = 32;  // lines drawn before defaulting to a subset
     var SERIES_LIST_MAX = 512;    // rows listed before deferring to the range box
@@ -1369,8 +1369,8 @@
 
     // No DOM rebuild: the rows are repainted in place, which keeps the
     // operator's scroll position halfway down a 512-row list and is
-    // also what keeps the legend honest — since colour now spans the
-    // drawn set, ticking one line changes every other line's swatch.
+    // also what keeps the legend honest: colour spans the drawn set,
+    // so ticking one line changes every other line's swatch.
     function setSeries(sel) {
         plot.series = sel.slice().sort(function (a, b) { return a - b; });
         plot.seriesStride = 0;  // no longer the default spacing
@@ -1655,7 +1655,7 @@
     // fragment the full-screen page keeps in step.  A state that one can
     // express and the other can't is therefore not representable.
     //
-    // Dimensions are keyed by *name* (``F:x,E:y,T:mean,C:at3``) for the
+    // Dimensions are keyed by *name* (``F:x,E:y,T:mean,C:max@3``) for the
     // same reason the storage key is: the leading extent moves with the
     // fetch size, and a positional list would mean something different
     // after a resize.
@@ -1734,20 +1734,18 @@
             if (sel.options[i].value === value) { sel.value = value; return; }
     }
 
-    // "F:x,E:y,T:mean,C:at3" — names not present in the current shape
+    // "F:x,E:y,T:mean,C:max@3" — names not present in the current shape
     // are ignored rather than rejected, so a spec written for a sibling
     // buffer still sets what it can.
     function applyDimSpec(spec) {
         spec.split(",").forEach(function (part) {
-            // "F:x", "C:y@0+1", "T:mean@0-99" — and "C:at3" from a view
-            // written before the pick and the disposition came apart.
-            var m = /^([^:]+):(x|y|max|mean|min|at\d+)(?:@([\d+,\-]+))?$/.exec(part);
+            // "F:x", "C:y@0+1", "T:mean@0-99"
+            var m = /^([^:]+):(x|y|max|mean|min)(?:@([\d+,\-]+))?$/.exec(part);
             if (!m) return;
             for (var d = 0; d < plot.dims.length; d++) {
                 if (dimName(d) !== m[1]) continue;
-                var legacy = /^at(\d+)$/.exec(m[2]);
-                plot.disp[d] = legacy ? "max" : m[2];
-                plot.pick[d] = legacy ? legacy[1] : (m[3] || "").replace(/\+/g, ",");
+                plot.disp[d] = m[2];
+                plot.pick[d] = (m[3] || "").replace(/\+/g, ",");
                 return;
             }
         });
@@ -2195,8 +2193,7 @@
     // its entries collapsed into one) lying along x, which also lands
     // frequency-on-x/time-on-y the way a waterfall is read.
     // Everything else folds, with the same op the pixel rule defaults to
-    // (max, or min for a 1 = good mask), so the defaults are what the
-    // single global combine used to give.
+    // (max, or min for a 1 = good mask).
     function defaultDisp() {
         var use = usableDims().slice(), i;
         use.sort(function (a, b) { return plot.dims[b] - plot.dims[a]; });
@@ -2399,8 +2396,8 @@
     // something for curves, and the pixel rule only bites where an axis
     // is longer than the canvas.  The dimension table and the zeros
     // switch apply to every mode, histogram included — folding is what
-    // produces the values it bins.  One owner for all of it: three
-    // functions each hiding an overlapping subset drifted apart.
+    // produces the values it bins.  This function is the one owner of
+    // what is shown.
     function updateControls() {
         if (!plot) return;
         var c = plot.controls, isN2 = !!plot.n2, mode = effectiveMode();
@@ -2795,7 +2792,7 @@
             series: [], seriesStride: 1, seriesSig: null,
             zoom: { x0: null, x1: null, y0: null, y1: null },
             view: null, fullExtent: null,
-            fullscreen: !!opts.fullscreen, urlState: !!opts.urlState,
+            urlState: !!opts.urlState,
             fullLink: fullLink, pendingView: null, lastViewSig: null,
         };
         combine.addEventListener("change", rerender);

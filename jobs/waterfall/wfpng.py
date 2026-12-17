@@ -301,27 +301,7 @@ def read(path) -> tuple[np.ndarray, np.ndarray]:
     return out, pal
 
 
-# --- value -> index, and index -> colour ---------------------------------
-
-def quantize(mag: np.ndarray, lo: float, hi: float,
-             valid: np.ndarray | None = None) -> np.ndarray:
-    """|V| -> palette indices, linear in log between ``lo`` and ``hi``.
-
-    Non-finite, non-positive, and anything ``valid`` excludes become
-    ``MISSING``.  Values outside [lo, hi] clamp rather than blank: they
-    are real measurements, just off the frozen scale.
-    """
-    out = np.zeros(mag.shape, np.uint8)
-    ok = np.isfinite(mag) & (mag > 0)
-    if valid is not None:
-        ok &= valid
-    if not (lo > 0 and hi > lo) or not ok.any():
-        return out
-    lo_l, hi_l = np.log10(lo), np.log10(hi)
-    frac = (np.log10(mag[ok]) - lo_l) / (hi_l - lo_l)
-    out[ok] = 1 + (np.clip(frac, 0.0, 1.0) * (N_LEVELS - 1)).astype(np.uint8)
-    return out
-
+# --- index -> colour ------------------------------------------------------
 
 def palette(warp: np.ndarray | None = None,
             base: np.ndarray = VIRIDIS,

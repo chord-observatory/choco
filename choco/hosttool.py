@@ -1,4 +1,5 @@
-"""Run a host tool -- ``systemctl``, ``journalctl``, ``dot`` -- the one way.
+"""Run a host tool -- ``systemctl``, ``journalctl``, ``dot``, ``openssl``,
+the SNMP readers -- the one way.
 
 choco prefers a host tool to a Python dependency (CLAUDE.md), and every
 caller ran one the same way: look it up on PATH, run it with a timeout,

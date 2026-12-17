@@ -171,18 +171,6 @@ class TestPresence:
         assert 'id="presence" hx-get="/partials/presence"' in body
 
 
-# --- The retired skymap job: its routes are gone ---
-
-class TestSkymapRetired:
-    @pytest.mark.parametrize("path", ["/skymap.png", "/skymap-night.png", "/partials/skymap",
-                                      "/service/skymap", "/partials/service-status/skymap"])
-    def test_routes_are_gone(self, client, path):
-        # The observatory page on the site proxy replaced the strip plot
-        # (2026-11); nothing of the job is served, logged in or not.
-        login(client)
-        assert client.get(path).status_code == 404
-
-
 class TestConfigPath:
     def test_load_config_carries_a_job_block_and_the_state_root(self, configs_dir, tmp_path):
         """The production path: config.yaml -> load_config -> create_app.

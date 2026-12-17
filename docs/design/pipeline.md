@@ -488,8 +488,7 @@ screen opens on exactly what was on screen.  Dimensions are keyed by *name*
 for the same reason the storage key is; ``:``, ``,``, ``@`` and ``+`` are left
 unescaped because a fragment allows them and they carry the structure (``+``
 separates the entries of a selection because ``,`` already separates the
-dimensions, and ``parseRanges`` takes either); a ``C:at3`` from before the
-split still parses, as a one-entry selection; and the strided default series
+dimensions, and ``parseRanges`` takes either); and the strided default series
 selection is *omitted* (the other end recomputes it) so a shared link isn't 26
 indices of noise.  One record is the view (``viewState`` / ``applyViewState``)
 and both backends read and write it — the fragment and the per-buffer

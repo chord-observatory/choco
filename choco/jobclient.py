@@ -3,7 +3,8 @@ state-directory convention, atomic writes, and the run plumbing (exit
 codes, logging, the run lock, ``run.json``).
 
 Stdlib only, because its callers are the jobs and the CLI, which talk to
-choco on the same host.  The conventions live here so they are written
+choco on the same host (the web process shares the file names and the
+atomic writes).  The conventions live here so they are written
 once: the ``/update``, ``/oneshot`` and ``/api/*`` routes bypass login for
 loopback callers, and choco's certificate is self-signed, so an ``https``
 URL is fetched **unverified** — nothing on that wire leaves the host.

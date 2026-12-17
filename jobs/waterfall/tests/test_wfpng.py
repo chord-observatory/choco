@@ -240,38 +240,6 @@ def test_create_rejects_a_bad_palette(tmp_path):
         wfpng.create(tmp_path / "q.png", _rows(2, 4), np.zeros((16, 3), np.uint8))
 
 
-# --- quantization --------------------------------------------------------
-
-def test_quantize_endpoints_and_blanking():
-    mag = np.array([[1e-3, 1e0, 1e3, np.nan, 0.0, -1.0]])
-    q = wfpng.quantize(mag, lo=1e-3, hi=1e3)
-    assert q[0, 0] == 1                      # lo -> first data level
-    assert q[0, 2] == wfpng.N_LEVELS         # hi -> last
-    assert q[0, 1] == 1 + (wfpng.N_LEVELS - 1) // 2
-    assert list(q[0, 3:]) == [0, 0, 0]       # NaN, zero, negative all missing
-
-
-def test_quantize_clamps_rather_than_blanks():
-    """Off-scale values are real measurements; only absent ones are missing."""
-    mag = np.array([[1e-9, 1e9]])
-    q = wfpng.quantize(mag, lo=1e-3, hi=1e3)
-    assert list(q[0]) == [1, wfpng.N_LEVELS]
-
-
-def test_quantize_honours_the_valid_mask():
-    mag = np.full((2, 3), 5.0)
-    valid = np.array([[True, False, True], [True, True, False]])
-    q = wfpng.quantize(mag, 1.0, 10.0, valid=valid)
-    assert (q[~valid] == wfpng.MISSING).all()
-    assert (q[valid] > 0).all()
-
-
-def test_quantize_survives_a_degenerate_range():
-    mag = np.full((2, 2), 3.0)
-    assert (wfpng.quantize(mag, lo=5.0, hi=5.0) == 0).all()
-    assert (wfpng.quantize(mag, lo=0.0, hi=1.0) == 0).all()
-
-
 # --- equalization -------------------------------------------------------
 
 def test_index_counts_shape_and_totals():

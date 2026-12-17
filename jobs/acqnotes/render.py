@@ -47,8 +47,6 @@ REVERSED_FROM = datetime.datetime(2026, 9, 9, 4, 0, tzinfo=UTC)
 REVERSED_TO = datetime.datetime(2026, 10, 1, 20, 18, tzinfo=UTC)
 # The nodes that run the GNSS build when they are on it (they name themselves in `inst`).
 GNSS_NODES = {"cx19", "cx27", "cx42", "cx43", "cx44", "cx51"}
-# Stream map of the chord-build nodes (frequency index mod 16).
-FRINGESTOP_STREAMS = {"cx47": (1, 9), "cx52": (3, 11)}
 
 LABEL_RE = re.compile(r"^(RFI)?([A-H])(\d+)(p[12]|[XY])?$")
 
