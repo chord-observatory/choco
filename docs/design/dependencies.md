@@ -92,7 +92,7 @@ file.  An update replaces the file whole and this row.
 | ``choco/static/idiomorph-ext.min.js`` | idiomorph (bigskysoftware/idiomorph), the htmx extension build | not recorded: the file carries no version; vendored 2026-07-16 | ``a6437e55b1b6a07bc421f0d230266a39399b6826c6ed19e0ed9c63b707444a5f`` |
 | ``choco/static/pico.min.css`` | Pico CSS (picocss/pico) | 2.1.1 | ``fbc9a63fc9fc9f72d12fd7fc9806e11fa9f77ae4f9cad146b27003a1119ba3db`` |
 | ``choco/static/fonts/*.woff2`` | IBM Plex Sans and Mono, latin subset (``OFL.txt`` beside them) | not recorded; vendored 2026-10-04 | |
-| ``jobs/eop/eop_utils.py`` | kotekan ``tools/earth_orientation/eop_utils.py`` | as of kotekan 8baa9e46f (2026-03-30); upstream changed it on 2026-11-15 (a612b8490), not yet taken | local patch: the two ``import requests`` lines (above) |
+| ``jobs/eop/eop_utils.py`` | kotekan ``tools/earth_orientation/eop_utils.py`` | as of kotekan 8baa9e46f (2026-03-30); upstream reformatted it on 2026-11-15 (a612b8490), nothing else | local patch: the two ``import requests`` lines (above) |
 
 Sortable 1.15.2 was vendored until 2026-12-17: the node editor's arrows
 replaced its one use.
