@@ -8,7 +8,9 @@ the N² files, in the files' order.  It has the measured gain where the night
 solved one and the pipeline's interpolated gain in the band's other channels
 (``fill``), so a beam formed with it has the whole band.  An input without a
 solution, and a channel outside the band, has gain 0 and weight 0: no gain,
-a mask.  ``good_frac`` is the measured fraction of the band, ``filled_frac``
+a mask.  A weight is the inverse variance of the gain it is stored with; that
+of a filled gain is capped (``fill``), so it does not tell a filled gain from
+a measured one.  ``good_frac`` is the measured fraction of the band, ``filled_frac``
 the fraction with a gain.
 
 The gains hold until the F-engine is started again (a start moves the
@@ -69,7 +71,8 @@ def to_kotekan_frame(gain, weight, digital_gain, band, num_freq, input_list, num
     its weight is above 0 and its gain is finite and not 0; *digital_gain* is the
     normalised set the loader divided out, or None; *band* is the file
     channel of each band channel; *input_list* is the file element of each
-    input.  Everything else is 0.
+    input.  Everything else is 0.  A weight is an inverse variance, so that
+    of ``gain / digital_gain`` is ``weight * |digital_gain|**2``.
     """
     gain = np.asarray(gain, dtype=np.complex128)
     weight = np.asarray(weight, dtype=np.float64)
@@ -84,7 +87,7 @@ def to_kotekan_frame(gain, weight, digital_gain, band, num_freq, input_list, num
     rows = np.asarray(band)[:, np.newaxis]
     cols = np.asarray(input_list)[np.newaxis, :]
     out_gain[rows, cols] = solved
-    out_weight[rows, cols] = np.where(good, weight, 0.0)
+    out_weight[rows, cols] = np.where(good, weight * np.abs(divisor) ** 2, 0.0)
     return out_gain, out_weight
 
 

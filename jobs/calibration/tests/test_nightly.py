@@ -30,13 +30,15 @@ def test_to_kotekan_frame():
     # file element = input_list[input]; gain / digital gain
     assert np.allclose(k_gain[3], [2, 0, 1, 0])        # the third input has weight 0
     assert np.allclose(k_gain[4], [2, 0, 0, 0])        # digital gain 0 and NaN: no gain
-    assert np.array_equal(k_weight[3], [2, 0, 1, 0]) and np.array_equal(k_weight[4], [1, 0, 0, 0])
+    # the weight of gain / digital gain: weight * |digital gain|^2
+    assert np.array_equal(k_weight[3], [8, 0, 4, 0]) and np.array_equal(k_weight[4], [25, 0, 0, 0])
     # outside the band, and the element no input maps to: 0
     assert not k_gain[[0, 1, 2, 5]].any() and not k_weight[:, 3].any()
     assert np.isfinite(k_gain).all()
 
-    plain, _ = gainfile.to_kotekan_frame(gain, weight, None, [0, 1], 2, [0, 1, 2], 3)
+    plain, plain_weight = gainfile.to_kotekan_frame(gain, weight, None, [0, 1], 2, [0, 1, 2], 3)
     assert np.allclose(plain, [[2, 4j, 0], [8, 10, 12]])
+    assert np.array_equal(plain_weight, weight)
 
 
 def test_fill_keeps_measured_gains_and_caps_the_weight_of_the_rest():
