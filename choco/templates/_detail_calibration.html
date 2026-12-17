@@ -28,6 +28,11 @@
         {%- if detail.good_frac is not none %} &middot; {{ '%.1f' | format(detail.good_frac * 100) }}% of the band solved{% if detail.filled_frac is not none %} ({{ '%.1f' | format(detail.filled_frac * 100) }}% with the interpolated gains){% endif %}{% if detail.n_calibrated %}, {{ detail.n_calibrated }}{% if detail.n_elements %} of {{ detail.n_elements }}{% endif %} inputs{% endif %}{% endif %}
         &middot; {% if detail.sent %}sent to kotekan{% else %}not sent{% endif %}
         {% if detail.archive %}<br><small class="muted"><code>{{ detail.archive }}</code>, received {{ detail.updated }}</small>{% endif %}</dd>
+    {% if detail.withdrawn %}
+    <dt>In kotekan</dt>
+    <dd>{{ tag('warn', 'no gains') }} since {{ detail.withdrawn.time_fmt }} &middot; {{ detail.withdrawn.why }}
+        <br><small class="muted">the live beams are blank until the next night's gains</small></dd>
+    {% endif %}
     {% elif not detail.run %}
     <dt>Gains</dt><dd class="muted">none yet</dd>
     {% endif %}

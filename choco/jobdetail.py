@@ -253,6 +253,9 @@ def calibration_detail(state: dict | None, run: dict | None, svc: dict) -> dict 
             "n_calibrated": state.get("n_calibrated"),
             "n_elements": state.get("n_elements"),
             "sent": state.get("sent"),
+            # Gains taken out of kotekan and not replaced since
+            "withdrawn": ({**gone, "time_fmt": fmt_utc(gone.get("time"))}
+                          if isinstance(gone := state.get("withdrawn"), dict) else None),
             "archive": (Path(str(state["archive"])).name
                         if state.get("archive") else None),
         })

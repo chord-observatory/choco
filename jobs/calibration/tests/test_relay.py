@@ -143,6 +143,68 @@ def test_an_fengine_start_inside_the_acquisition_stops_the_gains(site, pushed):
     assert not pushed and "F-engine was started again" in records(site)[0]["reason"]
 
 
+RESTART = FRAME0 + 3600 * 10**9
+
+
+def sent_then(site, pushed, **later):
+    """A night sent, then a file of another F-engine start or gain set."""
+    n2_file(site["data"] / ACQ / TRANSIT_FILE, frame0=FRAME0)
+    assert calibration.main(["-c", site["cfg"]]) == 0 and len(pushed) == 1
+    assert calibration.main(["-c", site["cfg"]]) == 0 and len(pushed) == 1      # they hold
+    n2_file(site["data"] / LATER_ACQ / LATER_FILE, **later)
+
+
+@pytest.mark.parametrize("later, why", [
+    ({"frame0": RESTART}, "the F-engine was started again"),
+    ({"frame0": FRAME0, "update_id": b"digitalgain_2"}, "the digital gains changed"),
+])
+def test_sent_gains_that_expire_are_withdrawn_once(site, pushed, later, why):
+    sent_then(site, pushed, **later)
+    assert calibration.main(["-c", site["cfg"], "-n"]) == 0 and len(pushed) == 1
+    assert calibration.main(["-c", site["cfg"]]) == 0
+    payload = pushed[1][3]
+    assert set(payload) == set(pushed[0][3]) and payload["gain"] == {}
+    assert payload["update_id"].startswith("no_calibration_")
+    run, state = records(site)
+    assert why in run["reason"] and state["withdrawn"]["why"] == why and not state["sent"]
+    assert calibration.main(["-c", site["cfg"]]) == 0
+    assert len(pushed) == 2 and records(site)[0]["reason"].startswith("not sent")
+
+
+def test_gains_of_a_state_from_before_are_withdrawn(site, pushed):
+    sent_then(site, pushed, frame0=RESTART)
+    path = site["state"] / "state.json"
+    state = json.loads(path.read_text())
+    del state["in_force"], state["withdrawn"]
+    path.write_text(json.dumps(state))
+    assert calibration.main(["-c", site["cfg"]]) == 0 and pushed[1][3]["gain"] == {}
+
+
+def test_an_unknown_start_withdraws_nothing(site, pushed):
+    sent_then(site, pushed)                         # the file has no frame0_unix_ns
+    assert calibration.main(["-c", site["cfg"]]) == 0 and len(pushed) == 1
+
+
+def test_a_night_held_back_does_not_hide_older_gains(site, pushed):
+    """The gains kotekan has are still watched when a newer night came and
+    was not sent."""
+    sent_then(site, pushed, frame0=FRAME0)
+    night = ACQ + "_20261203"
+    (site["products"] / night).mkdir()
+    with h5py.File(site["products"] / NAME / gainfile.NAME.format(name=NAME)) as src, h5py.File(
+            site["products"] / night / gainfile.NAME.format(name=night), "w") as dst:
+        dst.attrs.update(src.attrs)
+        dst.attrs.update(name=night, good_frac=0.01)
+        for key in src:
+            src.copy(key, dst)
+    (site["products"] / "state.json").write_text(json.dumps({"name": night}))
+    assert calibration.main(["-c", site["cfg"]]) == 0 and len(pushed) == 1
+    n2_file(site["data"] / LATER_ACQ / "vis_0001009701_20261203T_221041_770116603.h5",
+            frame0=RESTART)
+    assert calibration.main(["-c", site["cfg"]]) == 0
+    assert pushed[1][3]["gain"] == {} and records(site)[1]["withdrawn"]["name"] == NAME
+
+
 def test_the_transit_file_is_the_last_that_starts_before_it(site):
     acq = site["data"] / ACQ
     n2_file(acq / "vis_0001009400_20261201T_190000_000000000.h5", frame0=1)

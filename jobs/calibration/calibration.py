@@ -5,8 +5,8 @@ The calibration host runs the pipeline (nightly.py) and leaves each night's
 products in ``product_dir``.  This job, on the choco host, takes the newest
 night's gains in kotekan's frame, checks that they still hold for what
 kotekan is recording now, and POSTs them to choco, which relays them to
-every node of the group (``updatable_config/gains``; kotekan records them,
-it does not apply them).  It keeps a copy of the gains and the pipeline's
+every node of the group (``updatable_config/gains``; kotekan records them and
+applies them to its beams).  It keeps a copy of the gains and the pipeline's
 run record in its state directory, where choco's page reads them.
 
 Gains are sent once.  They are not sent when:
@@ -19,6 +19,13 @@ Gains are sent once.  They are not sent when:
   relative to them);
 - their axes are not those of the files kotekan writes now, a value is not
   finite, or too little of the band has a solution.
+
+Gains that were sent are withdrawn when the F-engine is started again or
+gets other digital gains: the job sends ``gain: {}``, with which kotekan has
+gain 1 for every input, as before its first gains.  No calibration is better
+than a wrong one (user, 2026-12-17).  The beams that kotekan forms are then
+blank: their scale is for calibrated voltages, and without gains they round
+to 0.  They come back with the next night's gains.
 
     calibration.py -c /etc/choco/calibration.yaml [-n]
 """
@@ -187,6 +194,45 @@ def build_payload(gains: dict, choco_cfg: dict, now: float) -> dict:
     }
 
 
+def held_gains(state: dict, data_root: str) -> dict | None:
+    """The gains kotekan has from this job: ``update_id``, ``name``,
+    ``fengine_start`` and ``digital_gain_key`` (None: not known)."""
+    if "in_force" in state or not state.get("sent"):
+        return state.get("in_force")
+    # A state from before 2026-12-17, which has only the night
+    held = {"update_id": state.get("update_id"), "name": state["name"],
+            "fengine_start": None, "digital_gain_key": None}
+    path = transit_file(data_root, state["acquisition"], float(state["transit_time"]))
+    if path:
+        held["fengine_start"] = fengine_start(path)
+    try:
+        held["digital_gain_key"] = gainfile.read(state["archive"])["digital_gain_key"]
+    except (OSError, KeyError):
+        pass
+    return held
+
+
+def expired(held: dict, newest_file: str) -> str | None:
+    """Why the gains kotekan has no longer hold for what it records in
+    *newest_file*, or None.  Only a difference that is known counts."""
+    start = fengine_start(newest_file)
+    if None not in (start, held["fengine_start"]) and start != held["fengine_start"]:
+        return "the F-engine was started again"
+    with h5py.File(newest_file, "r") as fh:
+        key = gainfile.digital_gain_key(fh)
+    if key and held["digital_gain_key"] and key != held["digital_gain_key"]:
+        return "the digital gains changed"
+    return None
+
+
+def no_gains(choco_cfg: dict, now: float) -> dict:
+    """The update that takes the gains out of kotekan."""
+    return {"update_id": f"no_calibration_{int(now)}",
+            "start_time": now + float(choco_cfg["sync_delay"]),
+            "transition_interval": float(choco_cfg["transition_interval"]),
+            "freq_id": [], "gain": {}, "weight": {}}
+
+
 def archive(source: Path, state_dir: Path, keep: int) -> Path:
     """Copy the night's gains to the state directory, where choco's page
     reads the newest; keep the last *keep*."""
@@ -230,13 +276,27 @@ def main(argv=None) -> int:
             raise Degraded(f"no product directory {product_dir}")
         # The pipeline's own run record, for the page
         facts["nightly"] = read_json(product_dir / RUN_NAME)
+
+        state = read_json(state_dir / STATE_NAME) or {}
+        held = held_gains(state, cfg["data_root"])
+        if held and cfg["choco"]["url"] and not args.dry_run:
+            why = expired(held, running_acquisition(cfg["data_root"])[1])
+            if why is not None:
+                payload = no_gains(cfg["choco"], time.time())
+                push_updatable(cfg["choco"]["url"], cfg["choco"]["group"],
+                               cfg["choco"]["endpoint"], payload, timeout=60.0)
+                log.warning("withdrew %s: %s", held["update_id"], why)
+                state.update(sent=False, in_force=None, update_id=payload["update_id"],
+                             withdrawn={"name": held["name"], "time": time.time(), "why": why})
+                write_json_atomic(state_dir / STATE_NAME, state)
+                return done(0, "ok", f"withdrew {held['update_id']}: {why}")
+
         night = read_json(product_dir / STATE_NAME)
         if night is None:
             return done(0, "skipped", "no night calibrated yet")
         name = night["name"]
         facts.update(night=name, transit=night.get("transit_time"))
 
-        state = read_json(state_dir / STATE_NAME) or {}
         if state.get("name") == name and state.get("sent"):
             return done(0, "skipped", f"{name} already sent")
 
@@ -251,7 +311,8 @@ def main(argv=None) -> int:
                   "filled_frac": (float(gains["filled_frac"]) if "filled_frac" in gains
                                   else None),
                   "n_calibrated": night.get("n_calibrated"),
-                  "n_elements": night.get("n_elements"), "archive": str(copy), "sent": False}
+                  "n_elements": night.get("n_elements"), "archive": str(copy), "sent": False,
+                  "in_force": held, "withdrawn": state.get("withdrawn")}
 
         acquisition, newest = running_acquisition(cfg["data_root"])
         why = check(gains, cfg["data_root"], acquisition, newest,
@@ -273,7 +334,11 @@ def main(argv=None) -> int:
                        payload, timeout=60.0)
         log.info("sent %s to choco group %s", payload["update_id"], cfg["choco"]["group"])
         write_json_atomic(state_dir / STATE_NAME,
-                          {**record, "sent": True, "update_id": payload["update_id"]})
+                          {**record, "sent": True, "update_id": payload["update_id"],
+                           "withdrawn": None, "in_force": {
+                               "update_id": payload["update_id"], "name": name,
+                               "fengine_start": fengine_start(newest),
+                               "digital_gain_key": gains["digital_gain_key"]}})
         return done(0, "ok", f"sent {payload['update_id']} to group {cfg['choco']['group']}")
 
     except (Degraded, OSError, ValueError, KeyError) as exc:

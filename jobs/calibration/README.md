@@ -158,7 +158,8 @@ The relay. A run does these steps:
 3. Check the gains (see below).
 4. POST the gains to choco (`POST /update/<group>`, endpoint
    `updatable_config/gains`). choco sends them to each kotekan node. kotekan
-   records them in the N² files; it does not apply them.
+   records them in the N² files and applies them to the beams, not to the
+   visibilities.
 
 The gains are not sent in these conditions. The run is `ok` and the page
 gives the reason.
@@ -174,6 +175,13 @@ gives the reason.
 - Less than `relay.min_good_frac` of the calibrated band has a measured
   gain. The interpolated gains do not count.
 - `choco.url` is not set, or the run is a dry run (`-n`).
+
+**Withdrawal.** Each run also checks the gains that kotekan already has. If
+the F-engine was started again, or its digital gains changed, after these
+gains were sent, the job sends an empty set (`gain: {}`). kotekan then uses
+gain 1 for every input, and the live beams are blank (their scale is for
+calibrated voltages). The beams come back with the next night's gains. The
+page shows `no gains`, with the time and the reason.
 
 The run fails (exit code 1) if a gain is not finite or if the channels and
 elements of the gains are not those of the N² files.
