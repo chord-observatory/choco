@@ -21,7 +21,8 @@ from .waterfalls import WaterfallStore, site_tz
 from .pdbmap import DEFAULT_MAP_FILENAME, PdbMapFile
 from .fengine import FengineMonitor
 from .fpga import FileArchive, FpgaMonitor, GainArchive, newest_file
-from .instrument import DEFAULT_WIRING_FILENAME, InstrumentMonitor, PduSnmp, SwitchEapi, SwitchSnmp, WiringFile
+from .devices import PduSnmp, SwitchEapi, SwitchSnmp
+from .instrument import DEFAULT_WIRING_FILENAME, InstrumentMonitor, WiringFile
 from .powerdb import PdbMonitor
 from .gnss import TransitMonitor
 from .hosttool import run_tool

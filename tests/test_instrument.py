@@ -4,15 +4,17 @@ config, the Prometheus poll and the page."""
 import pytest
 import yaml
 
-from choco import instrument
+from choco import devices, instrument
 from pathlib import Path
 from types import SimpleNamespace
 
-from choco.instrument import (InstrumentMonitor, PduSnmp, SwitchEapi, SwitchSnmp, WindowRates, Wiring, WiringFile, WiringRow, board_facts,
-                              board_layout, board_state, flow_diagram, in_port_state, link_problems, job_tone,
-                              job_word, nic_state, out_port_state, outlet_watts, overview, parse_node_exporter,
-                              parse_snmp_walk, parse_supply, parse_switch_slow, parse_wiring, short_build,
-                              transfer_state, worst_tone)
+from choco.devices import (PduSnmp, SwitchEapi, SwitchSnmp, WindowRates, parse_node_exporter,
+                           parse_snmp_walk, parse_supply, parse_switch_slow)
+from choco.flowchart import flow_diagram, short_build
+from choco.instrument import (InstrumentMonitor, Wiring, WiringFile, WiringRow, board_facts,
+                              board_layout, board_state, in_port_state, link_problems, nic_state,
+                              out_port_state, outlet_watts, overview, parse_wiring, transfer_state)
+from choco.tones import job_tone, job_word, worst_tone
 from tests.helpers import login
 
 WIRING = """\
@@ -112,14 +114,14 @@ def _oid(base, *index):
 
 #: The PDU's walks, by base OID (snmpbulkwalk -On -Oq).
 SNMP = {
-    instrument._PDU_OUTLET_NAME: "\n".join(f'{_oid(instrument._PDU_OUTLET_NAME, o)} "{n}"'
+    devices._PDU_OUTLET_NAME: "\n".join(f'{_oid(devices._PDU_OUTLET_NAME, o)} "{n}"'
                                             for o, n in ((5, "cx1"), (6, "cx1"), (11, "arista"))),
-    instrument._PDU_OUTLET_VALUE: "\n".join(f"{_oid(instrument._PDU_OUTLET_VALUE, o, s)} {v}"
+    devices._PDU_OUTLET_VALUE: "\n".join(f"{_oid(devices._PDU_OUTLET_VALUE, o, s)} {v}"
                                              for o, s, v in ((5, 1, 2160), (5, 5, 750), (6, 5, 3), (11, 5, 98))),
-    instrument._PDU_OUTLET_DIGITS: "\n".join(f"{_oid(instrument._PDU_OUTLET_DIGITS, o, s)} {d}"
+    devices._PDU_OUTLET_DIGITS: "\n".join(f"{_oid(devices._PDU_OUTLET_DIGITS, o, s)} {d}"
                                               for o, s, d in ((5, 1, 3), (5, 5, 0), (6, 5, 0), (11, 5, 0))),
-    instrument._PDU_INLET_VALUE: f"{_oid(instrument._PDU_INLET_VALUE, 1, 5)} 8100\n"
-                                 f"{_oid(instrument._PDU_INLET_VALUE, 1, 4)} 236",
+    devices._PDU_INLET_VALUE: f"{_oid(devices._PDU_INLET_VALUE, 1, 5)} 8100\n"
+                                 f"{_oid(devices._PDU_INLET_VALUE, 1, 4)} 236",
 }
 
 
@@ -215,7 +217,7 @@ def fake_fetch(calls, reads=None):
             calls.append(cmds)
             key = (url, cmds[0])
             reads[key] = reads.get(key, 0) + 1
-            replies = eapi_slow_results if cmds == instrument._SWITCH_SLOW_CMDS else eapi_results
+            replies = eapi_slow_results if cmds == devices._SWITCH_SLOW_CMDS else eapi_results
             return _Reply({"jsonrpc": "2.0", "id": 1, "result": replies(reads[key])})
         q = params["query"]
         calls.append(q)
@@ -529,13 +531,13 @@ class FakeDell:
                 out.append(f"{o} No Such Instance currently exists at this OID" if port == 17 else f"{o} {self.n * 1000}")
         else:
             base = argv[-1]
-            table = {instrument._IF_NAME: {i: f'"{n}"' for i, n in self.NAMES.items()},
-                     instrument._IF_SPEED: {1: 100000, 17: 25000, 33: 100000, 257: 100000},
-                     instrument._IF_OPER: {1: 1, 17: 1, 33: 2, 257: 1},
-                     instrument._SENSOR_NAME: {5: '"DOM RX Power Sensor for etp1/1"', 6: '"DOM RX Power Sensor for etp1/2"',
+            table = {devices._IF_NAME: {i: f'"{n}"' for i, n in self.NAMES.items()},
+                     devices._IF_SPEED: {1: 100000, 17: 25000, 33: 100000, 257: 100000},
+                     devices._IF_OPER: {1: 1, 17: 1, 33: 2, 257: 1},
+                     devices._SENSOR_NAME: {5: '"DOM RX Power Sensor for etp1/1"', 6: '"DOM RX Power Sensor for etp1/2"',
                                                7: '"DOM RX Power Sensor for etp33/1"', 8: '"Power for PSU1"',
                                                9: '"Power for PSU2"'},
-                     instrument._SENSOR_VALUE: {5: 10000, 6: 5012, 7: 0, 8: 128000, 9: 144000}}[base]
+                     devices._SENSOR_VALUE: {5: 10000, 6: 5012, 7: 0, 8: 128000, 9: 144000}}[base]
             out = [f".{base}.{i} {v}" for i, v in table.items()]
         return SimpleNamespace(returncode=0, stdout="\n".join(out) + "\n", stderr="")
 
@@ -576,9 +578,9 @@ class TestSwitchSnmp:
             if argv[0] == "snmpget":
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
             base = argv[-1]
-            table = {instrument._IF_NAME: {i: f'"{n}"' for i, n in fake.NAMES.items()}, instrument._IF_OPER: {9: 1, 11: 2},
-                     instrument._SENSOR_NAME: {i: f'"DOM RX Power Sensor for etp2a/{i}"' for i in light},
-                     instrument._SENSOR_VALUE: light}.get(base, {})
+            table = {devices._IF_NAME: {i: f'"{n}"' for i, n in fake.NAMES.items()}, devices._IF_OPER: {9: 1, 11: 2},
+                     devices._SENSOR_NAME: {i: f'"DOM RX Power Sensor for etp2a/{i}"' for i in light},
+                     devices._SENSOR_VALUE: light}.get(base, {})
             return SimpleNamespace(returncode=0, stdout="".join(f".{base}.{i} {v}\n" for i, v in table.items()), stderr="")
         monkeypatch.setattr("choco.hosttool.run_tool", run)
         got = SwitchSnmp("switch.example").read()
@@ -648,7 +650,7 @@ class TestDirectSources:
         assert parse_supply("keysight_psu_exporter_up 1\n") is None             # not a supply's answer
 
     def test_the_switch_phy_and_optics(self):
-        from choco.instrument import Rates
+        from choco.devices import Rates
         rates = Rates()
         parse_switch_slow(eapi_slow_results(1), rates, 1000.0)
         out = parse_switch_slow(eapi_slow_results(2), rates, 1010.0)
@@ -669,7 +671,9 @@ class TestDirectSources:
 class TestMonitor:
     def _monitor(self, monkeypatch, tmp_path, **kw):
         calls = []
-        monkeypatch.setattr(instrument, "fetch", fake_fetch(calls))
+        fetch = fake_fetch(calls)
+        monkeypatch.setattr(instrument, "fetch", fetch)
+        monkeypatch.setattr(devices, "fetch", fetch)
         monkeypatch.setattr(instrument.time, "time", iter(range(1000, 100000)).__next__)
         monkeypatch.setattr("choco.hosttool.run_tool", fake_snmp)
         (tmp_path / "wiring.csv").write_text(WIRING)
@@ -729,7 +733,7 @@ class TestMonitor:
         m.poll_once()
         m.poll_once()
         assert ["show interfaces status", "show interfaces counters", "show interfaces counters discards"] in calls
-        assert instrument._SWITCH_SLOW_CMDS in calls
+        assert devices._SWITCH_SLOW_CMDS in calls
         # with the account, nothing of the switch comes from Prometheus
         assert not any(isinstance(c, str) and c.startswith(("switch_", "sum by (interface")) for c in calls)
         assert m.switch["Ethernet9/1"]["signal"] == 1.0 and m.switch["Ethernet9/1"]["rx_dbm"] == -2.25
@@ -753,6 +757,7 @@ class TestMonitor:
                 raise OSError("refused")
             return good(method, url, **kw)
         monkeypatch.setattr(instrument, "fetch", no_node_exporter)
+        monkeypatch.setattr(devices, "fetch", no_node_exporter)
         monkeypatch.setattr("choco.hosttool.run_tool", lambda argv, **kw: None)
         m.poll_once()
         assert not m.sources["node_exporter"]["ok"] and not m.sources["pdu"]["ok"]
@@ -765,6 +770,7 @@ class TestMonitor:
         def broken(*a, **kw):
             raise OSError("connection refused")
         monkeypatch.setattr(instrument, "fetch", broken)
+        monkeypatch.setattr(devices, "fetch", broken)
         m.poll_once()
         assert m.health == "down" and "connection refused" in m.error
 
@@ -778,6 +784,7 @@ def inst_app(app, configs_dir, monkeypatch, tmp_path):
     for node in app.config["registry"].nodes.values():
         node.load_config()
     monkeypatch.setattr(instrument, "fetch", fake_fetch([]))
+    monkeypatch.setattr(devices, "fetch", fake_fetch([]))
     (tmp_path / "wiring.csv").write_text(WIRING)
     monkeypatch.setattr("choco.hosttool.run_tool", fake_snmp)
     m = app.config["instrument_monitor"]

@@ -69,7 +69,10 @@ choco/
 ├── http.py         # fetch(): the one HTTP request helper (retries, OSError) of the web process
 ├── hosttool.py     # run_tool(): systemctl, journalctl, dot, openssl, the SNMP readers; the one way
 ├── pdbmap.py       # Master dish-input <-> PDB channel CSV + kotekan cross-check + power_db wire conventions (stdlib; shared with bffs)
-├── instrument.py   # / (front page): wiring.csv, boards from kotekan's config, InstrumentMonitor, flow_diagram
+├── instrument.py   # / (front page): wiring.csv, boards from kotekan's config, InstrumentMonitor, what the readings mean (overview)
+├── devices.py      # the instrument page's device readers and parsers: node_exporter, the PDU and the Dell over SNMP, kotekan /metrics, the Arista's eAPI (show only)
+├── flowchart.py    # where the front page's cards and links sit (flow_diagram)
+├── tones.py        # status as a tone and a word, for the menu's tags and the front page's cards (stdlib)
 ├── datafiles.py    # /files scan and the DATA badge probe (threadpooled NFS access)
 ├── archive.py      # ArchiveMonitor: what the remote archive holds, polled through the transfer host's verify socket, joined to the /files scan
 ├── waterfalls.py   # Read side of the waterfall image tree (hub-safe, cached)
