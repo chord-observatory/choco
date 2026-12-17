@@ -41,6 +41,7 @@ from choco.acqtree import file_index, list_acquisitions, normalize_roots, source
 from choco.jobclient import (STATE_NAME, Degraded, get_json, job_state_dir, refuse_retired,
                              setup_logging, single_run, write_json_atomic)
 
+import expire
 import reduce as R
 import wfpng
 from store import AcquisitionStore
@@ -76,6 +77,10 @@ DEFAULTS = {
     # each stream of a file that has just landed ({url, group}; None: no
     # names)
     "choco": None,
+    # remove the cross products' images, and everything, of an acquisition
+    # that ended this many days ago (expire.py); None keeps them
+    "keep_cross_days": None,
+    "keep_days": None,
     # state.json and the run lock live in the job's state directory
     # (/var/lib/choco/waterfall; --state-dir overrides), not here.
 }
@@ -113,6 +118,12 @@ def load_config(path) -> dict:
     cfg["products"] = product_rule(cfg.get("products"))
     if cfg["choco"] is not None and not isinstance(cfg["choco"], dict):
         raise ValueError("choco must be a mapping with url and group")
+    for key in ("keep_cross_days", "keep_days"):
+        v = cfg[key]
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not v >= 1):
+            raise ValueError(f"{key} must be a number of days, 1 or more (absent: keep everything)")
+        if v is not None:
+            expire.check_trees(cfg)
     return cfg
 
 
@@ -157,6 +168,8 @@ def pending_candidates(store, files, file_stride: int = 1) -> list[tuple]:
     be thinned along, and only in whole files, since a chunk spans every
     bin of its file.
     """
+    if store.trimmed:
+        return []
     done, skipped = store.processed, store.skipped
     candidates = []
     for path in files:
@@ -552,12 +565,17 @@ def run(cfg: dict, only_acq: str | None = None) -> dict:
         for acq in acqs:
             if only_acq and acq != only_acq:
                 continue
+            if expire.expired(cfg, Path(cfg["waterfalls_dir"]) / root["name"] / acq, acq,
+                              cfg["keep_days"], time.time()):
+                continue
             n = process_acquisition(root, acq, cfg, budget, report)
             if n:
                 report["acquisitions_touched"] += 1
                 report["files_rendered"] += n
                 budget -= n
 
+    if only_acq is None:
+        expire.run(cfg, report)
     report["run_seconds"] = round(time.perf_counter() - t0, 2)
     return report
 
@@ -619,14 +637,17 @@ def main(argv=None) -> int:
                 log.error("%s", e)
                 return 2
             for acq in acqs:
-                store = AcquisitionStore(
-                    Path(cfg["waterfalls_dir"]) / root["name"] / acq, acq, root["name"])
+                out_dir = Path(cfg["waterfalls_dir"]) / root["name"] / acq
+                if expire.expired(cfg, out_dir, acq, cfg["keep_days"], time.time()):
+                    continue
+                store = AcquisitionStore(out_dir, acq, root["name"])
                 files = source_files(os.path.join(root["path"], acq))
                 n, pend = len(files), len(pending_candidates(store, files, cfg["file_stride"]))
                 if pend > 0:
                     print(f"{root['name']}/{acq}: {pend} of {n} files pending")
                     total += pend
         print(f"{total} files pending")
+        expire.run(cfg, {"errors": []}, dry_run=True)
         return 0
 
     # Two processes appending to one image would interleave their deflate
@@ -663,6 +684,10 @@ def main(argv=None) -> int:
              "backlog %d, skipped %d",
              report["files_rendered"], report["acquisitions_touched"],
              report["run_seconds"], report["backlog"], report["skipped"])
+    if report.get("images_removed"):
+        log.info("removed %d image files: the crosses of %d acquisition(s), everything of %d",
+                 report["images_removed"], report["acquisitions_trimmed"],
+                 report["acquisitions_removed"])
 
     # Only an unavailable dependency is "degraded" -- a file that can
     # never be rendered is recorded once and does not colour the badge

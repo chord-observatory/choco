@@ -71,6 +71,14 @@ overview: true
 matrix_bands: 8
 overview_split: 2
 
+# Remove old images, by the days since the acquisition's last scanline
+# (expire.py): keep_cross_days removes the cross products' images, keep_days
+# everything the job made for the acquisition.  Only this image tree is
+# touched, never the source files, and what is removed is not rendered
+# again.  Leave out to keep everything.
+# keep_cross_days: 30
+# keep_days: 90
+
 # choco's API and the X-engine node group, to name the node behind each
 # stream of a file that has just landed (read from each started node's
 # kotekan /metrics, once per run).  Leave out for unnamed streams.

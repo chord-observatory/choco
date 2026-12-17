@@ -858,3 +858,111 @@ class TestStreamNodes:
     def test_a_choco_block_must_be_a_mapping(self, tmp_path):
         with pytest.raises(ValueError, match="choco"):
             W.load_config(write_cfg(tmp_path, tmp_path, choco="localhost"))
+
+
+class TestExpire:
+    """Old images go by age; the source files never do."""
+
+    OLD, NEW = "acq_20260101_000000_000000000", "acq_20260202_000000_000000000"
+
+    def images(self, tmp_path, acq, kind="*"):
+        return sorted(p.name for p in (tmp_path / "wf" / "subset" / acq).rglob(f"{kind}.png"))
+
+    def cfg(self, tmp_path, root, **over):
+        return W.load_config(write_cfg(tmp_path, root, **over))
+
+    @pytest.fixture(autouse=True)
+    def by_name(self, monkeypatch):
+        # the fixtures' files all carry one time: date them by name
+        monkeypatch.setattr(W.expire, "ended_at", lambda d, acq: W.expire.started_at(acq))
+
+    def test_off_by_default(self, tree, tmp_path):
+        report = W.run(self.cfg(tmp_path, tree[1]))
+        assert report["images_removed"] == 0 and self.images(tmp_path, self.OLD)
+
+    def test_crosses_go_autos_stay(self, tree, tmp_path, monkeypatch):
+        tmp, root = tree
+        W.run(self.cfg(tmp_path, root))
+        before = {a: self.images(tmp_path, a) for a in (self.OLD, self.NEW)}
+        sources = sorted(root.rglob("*.h5"))
+        now = W.expire.started_at(self.NEW) + 5 * 86400
+        monkeypatch.setattr(W.time, "time", lambda: now)
+        cfg = self.cfg(tmp_path, root, keep_cross_days=30, keep_days=90)
+        report = W.run(cfg)
+        cross = [n for n in before[self.OLD] if n[:3] in ("wf_", "th_") and n[3:8] != n[9:14]]
+        assert cross and report["images_removed"] == len(cross)
+        assert report["acquisitions_trimmed"] == 1 and report["acquisitions_removed"] == 0
+        assert self.images(tmp_path, self.OLD) == sorted(set(before[self.OLD]) - set(cross))
+        assert self.images(tmp_path, self.NEW) == before[self.NEW]
+        assert sorted(root.rglob("*.h5")) == sources
+        # done once, and nothing is folded in or drawn again
+        add_source(root / self.OLD, 102)
+        again = W.run(cfg)
+        assert again["images_removed"] == 0 and again["files_rendered"] == 0 and again["backlog"] == 0
+        assert W.repalette(cfg)["errors"] == []
+
+    def test_an_interrupted_trim_is_finished(self, tree, tmp_path, monkeypatch):
+        tmp, root = tree
+        W.run(self.cfg(tmp_path, root))
+        store = W.AcquisitionStore(tmp_path / "wf" / "subset" / self.OLD, self.OLD, "subset")
+        real = type(tmp_path).unlink
+        monkeypatch.setattr(type(tmp_path), "unlink", lambda *a, **k: (_ for _ in ()).throw(OSError("gone")))
+        with pytest.raises(OSError):
+            store.trim_crosses()
+        monkeypatch.setattr(type(tmp_path), "unlink", real)
+        monkeypatch.setattr(W.time, "time", lambda: W.expire.started_at(self.NEW) + 86400)
+        assert W.run(self.cfg(tmp_path, root, keep_cross_days=30))["acquisitions_trimmed"] == 1
+        assert not [n for n in self.images(tmp_path, self.OLD, "wf_*") if n[3:8] != n[9:14]]
+
+    def test_everything_goes_and_is_not_drawn_again(self, tree, tmp_path, monkeypatch):
+        tmp, root = tree
+        W.run(self.cfg(tmp_path, root))
+        sources = sorted(root.rglob("*.h5"))
+        monkeypatch.setattr(W.time, "time", lambda: W.expire.started_at(self.OLD) + 91 * 86400)
+        cfg = self.cfg(tmp_path, root, keep_days=90)
+        assert W.run(cfg)["acquisitions_removed"] == 1
+        assert not (tmp_path / "wf" / "subset" / self.OLD).exists()
+        assert self.images(tmp_path, self.NEW)
+        again = W.run(cfg)
+        assert again["files_rendered"] == 0 and again["backlog"] == 0
+        assert sorted(root.rglob("*.h5")) == sources
+
+    def test_a_foreign_file_is_left(self, tree, tmp_path, monkeypatch):
+        tmp, root = tree
+        W.run(self.cfg(tmp_path, root))
+        kept = tmp_path / "wf" / "subset" / self.OLD / "e0000" / "vis.h5"
+        kept.write_bytes(b"x")
+        monkeypatch.setattr(W.time, "time", lambda: W.expire.started_at(self.OLD) + 91 * 86400)
+        report = W.run(self.cfg(tmp_path, root, keep_days=90))
+        assert kept.exists() and any("left" in e for e in report["errors"])
+
+    def test_a_dry_run_removes_nothing(self, tree, tmp_path, monkeypatch, capsys):
+        tmp, root = tree
+        W.run(self.cfg(tmp_path, root))
+        before = self.images(tmp_path, self.OLD)
+        monkeypatch.setattr(W.time, "time", lambda: W.expire.started_at(self.NEW) + 86400)
+        p = write_cfg(tmp_path, root, keep_cross_days=30)
+        assert W.main(["-c", str(p), "-n", "--state-dir", str(tmp_path / "state")]) == 0
+        assert "cross products" in capsys.readouterr().out
+        assert self.images(tmp_path, self.OLD) == before
+
+    @pytest.mark.parametrize("bad", [0, -1, "x", True])
+    def test_bad_days_are_refused(self, tree, tmp_path, bad):
+        with pytest.raises(ValueError, match="number of days"):
+            self.cfg(tmp_path, tree[1], keep_days=bad)
+
+    def test_images_among_the_data_are_refused(self, tree, tmp_path):
+        with pytest.raises(ValueError, match="overlap"):
+            self.cfg(tmp_path, tree[1], keep_days=90, waterfalls_dir=str(tree[0]))
+
+
+def test_an_acquisition_ages_from_its_last_scanline(tmp_path):
+    acq = "acq_20260101_000000_000000000"
+    start = W.expire.started_at(acq)
+    assert W.expire.ended_at(tmp_path, acq) == start
+    end = start + 40 * 86400
+    (tmp_path / "times.bin").write_bytes(
+        np.array([0, round((end - 946_728_000) * 1e9)], np.int64).tobytes())
+    assert abs(W.expire.ended_at(tmp_path, acq) - end) < 1
+    assert not W.expire.expired({}, tmp_path, acq, 30, start + 60 * 86400)
+    assert W.expire.expired({}, tmp_path, acq, 30, start + 71 * 86400)

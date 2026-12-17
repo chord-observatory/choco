@@ -147,6 +147,10 @@ table.tri a:focus-visible { outline: 2px solid var(--pico-primary, #1c5a5c);
     <br>
     Frequency across, time down; a thumbnail is one row per source file.
     Click a cell for the full-resolution image with axes.
+    {%- if 'trimmed' in index %}
+    The cross products' images are removed after a time{% if overview %}; the visibility
+    triangles and the matrix page still open every pair at low resolution{% endif %}.
+    {%- endif %}
 </p>
 
 {% if sheet %}{% set G = sheet.grid %}

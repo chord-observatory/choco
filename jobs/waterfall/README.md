@@ -170,6 +170,22 @@ acquisition**: the acquisition directories are owned by the NFS-squashed
 writer and are not writable by anyone else. It contains only relative
 paths, so it can be moved or copied wholesale with the data.
 
+## Removal of old images
+
+`keep_cross_days` removes the cross products' images of an acquisition
+that ended that many days ago, and `keep_days` removes its whole image
+directory (`expire.py`; both off by default, 30 and 90 on site). The age
+counts from the last scanline. Autocorrelations, coherence images and the
+overview stay until `keep_days`, so every pair can still be opened at cell
+resolution where there is an overview.
+
+Only the image tree is written. A config whose image tree overlaps a source
+root is refused, and a file of a kind the job does not write is left and
+reported. The job folds nothing more into a trimmed acquisition (`trimmed`
+in the index) and does not start one older than `keep_days`, so removed
+images do not come back while their source files are on disk. A run stops
+after about 5000 files. `-n` lists what would go.
+
 ## Crash safety
 
 `index.json` is the commit point and the only authority on what is done.
@@ -214,4 +230,5 @@ in four):
 - `reduce.py` — one file to scanlines: axes, value scale, the streaming
   quantizer, thumbnail rows, the mask and delivery record.
 - `store.py` — the per-acquisition store and its commit discipline.
+- `expire.py` — the removal of old images.
 - `waterfall.py` — the job: discovery, budget, state file, exit codes.

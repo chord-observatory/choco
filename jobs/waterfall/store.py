@@ -154,6 +154,12 @@ class AcquisitionStore:
         return self.index.get("partners") == "unmasked"
 
     @property
+    def trimmed(self) -> bool:
+        """Whether the cross products' images are removed (``trim_crosses``);
+        nothing is folded into the acquisition after that."""
+        return "trimmed" in self.index
+
+    @property
     def committed(self) -> bool:
         """Whether any file has been folded in.  Until one has, the index
         records a shape and a scale and no pixel depends on them, so an
@@ -239,7 +245,41 @@ class AcquisitionStore:
             "skipped": len(self.index.get("skipped") or {}),
             "source_path": self.index.get("source_path"),
             "updated": self.index.get("updated"),
+            # true once the images are gone, not when their removal began
+            "trimmed": bool(self.index.get("trimmed")),
         }
+
+    # --- removal --------------------------------------------------------
+
+    def crosses(self) -> list[int]:
+        """The cross products, by their place in the index."""
+        return [p for p, rec in enumerate(self.index["products"]) if rec["a"] != rec["b"]]
+
+    def trim_crosses(self) -> int:
+        """Remove the cross products' images; returns how many files went.
+
+        The index drops them first (no rows: every reader takes that as not
+        rendered), with ``trimmed`` false until the files are gone, so a run
+        that dies here is finished by the next.  The overview keeps every
+        pair at cell resolution.
+        """
+        crosses = self.crosses()
+        self.index["trimmed"] = False
+        for p in crosses:
+            self.index["products"][p].update(rows=0, nbytes=0)
+            self.index["products"][p].pop("th", None)
+        self._save_index()
+        n = 0
+        for p in crosses:
+            for path in (self.image_path(p), self.thumb_path(p)):
+                try:
+                    path.unlink()
+                    n += 1
+                except FileNotFoundError:
+                    pass
+        self.index["trimmed"] = True
+        self._save_index()
+        return n
 
     # --- creation -------------------------------------------------------
 
