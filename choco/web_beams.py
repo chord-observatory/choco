@@ -268,21 +268,58 @@ def trigger_baseband():
         logger.warning(f"baseband trigger from {sender!r} refused ({e.reason}): {e}")
         log.record(e.reason, sender=sender, error=str(e))
         return {"error": str(e)}, 400
+    return _forward_trigger(cfg, log, sender, req, _trigger_targets(cfg, req))
+
+
+@bp.route("/api/trigger/scheduled", methods=["POST"])
+@localhost_or_login_required
+def trigger_scheduled():
+    """A dump of one tracking beam that choco's own pulsardumps job asks
+    for: kotekan's ``POST /baseband`` body, with ``beamformed`` and one
+    beam, which must be on a target now.  Checked, limited and sent as an
+    outside telescope's (``trigger_baseband``), but as
+    ``trigger.SCHEDULED_SENDER`` and against the target's
+    ``max_scheduled_dumps``, so it never uses up a telescope's dumps.  404
+    until ``baseband_trigger`` is configured: its limits are this
+    route's too."""
+    cfg = current_app.config.get("trigger_cfg")
+    if cfg is None:
+        abort(404)
+    log = _trigger_log()
+    sender = trigger.SCHEDULED_SENDER
+    try:
+        req = trigger.parse_request(request.get_data(cache=False), cfg, sender, time.time(),
+                                    scheduled=True)
+        targets = _trigger_targets(cfg, req)
+        if targets[0] == f"beam {req['beams'][0]}":
+            raise trigger.Refused("out_of_range", f"beam {req['beams'][0]} is on no target")
+    except trigger.Refused as e:
+        log.record(e.reason, sender=sender, error=str(e))
+        return {"error": str(e)}, 400
+    return _forward_trigger(cfg, log, sender, req, targets)
+
+
+def _forward_trigger(cfg: dict, log, sender: str, req: dict, targets: list[str]):
+    """Claim the budget of the parsed *req* and send it to the nodes; the
+    reply of either trigger route."""
+    scheduled = sender == trigger.SCHEDULED_SENDER
     now = time.time()
     size = trigger.dump_bytes(cfg, req)
     refusal, fields = log.claim(req["event_id"], now, cfg, size,
                                 raw=not req.get("beamformed"), dm=req["dm"],
-                                targets=_trigger_targets(cfg, req))
+                                targets=targets, scheduled=scheduled)
     if refusal:
         log.record(refusal, sender=sender, event_id=req["event_id"], bytes=size)
         if refusal == "duplicate":
             return {"error": "this event_id was already forwarded"}, 409
         retry = math.ceil(fields["retry_after_s"])
+        limit = cfg["max_scheduled_dumps" if scheduled else "max_beam_dumps"]
         error = {"too_soon": "the nodes are busy with the dumps of earlier triggers",
                  "daily_limit": "the daily data limit is reached",
-                 "beam_limit": f"a beam asked for has had its {cfg['max_beam_dumps']} "
+                 "beam_limit": f"a beam asked for has had its {limit} "
                                "dumps of the night"}[refusal]
-        return {"error": error, "retry_after_s": retry}, 429, {"Retry-After": str(retry)}
+        return {"error": error, "reason": refusal, "retry_after_s": retry}, 429, \
+            {"Retry-After": str(retry)}
 
     nodes = [n for n in _registry().nodes.values() if n.group in cfg["groups"]]
     replies: dict[str, dict | None] = {}
@@ -292,10 +329,19 @@ def trigger_baseband():
 
     gevent.joinall([gevent.spawn(one, n) for n in nodes])
     accepted = sorted(key for key, reply in replies.items() if reply is not None)
-    logger.info(f"baseband trigger from {sender}: event {req['event_id']}, "
-                f"dm {req['dm']:g}, accepted by {len(accepted)} of {len(nodes)} nodes")
-    log.record("forwarded", sender=sender, event_id=req["event_id"], request=req,
-               nodes=replies, **fields)
+    if scheduled:
+        # A reply names every frequency (0.7 MB a line for all the nodes);
+        # of choco's own dumps, hundreds a night, the record keeps counts
+        logger.debug(f"scheduled dump {req['event_id']} of {targets[0]}: "
+                     f"accepted by {len(accepted)} of {len(nodes)} nodes")
+        log.record("forwarded", sender=sender, event_id=req["event_id"], request=req,
+                   asked=len(nodes), accepted=len(accepted),
+                   frequencies=sum(len(r) for r in replies.values() if r), **fields)
+    else:
+        logger.info(f"baseband trigger from {sender}: event {req['event_id']}, "
+                    f"dm {req['dm']:g}, accepted by {len(accepted)} of {len(nodes)} nodes")
+        log.record("forwarded", sender=sender, event_id=req["event_id"], request=req,
+                   nodes=replies, **fields)
     return {"event_id": req["event_id"], "file_path": req["file_path"],
             "nodes": len(nodes), "accepted": len(accepted)}, 202
 

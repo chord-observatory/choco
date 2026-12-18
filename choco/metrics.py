@@ -100,7 +100,8 @@ def _count(value):
 
 
 def render(*, started_at: float, services: dict, nodes, workers, job_dirs: dict[str, Path],
-           triggers: dict[str, int] | None = None, state_unsaved: bool = False) -> str:
+           triggers: dict[str, int] | None = None,
+           scheduled: dict[str, int] | None = None, state_unsaved: bool = False) -> str:
     """The whole exposition.
 
     *services* is ``web._services_health()``: name to health dict (or
@@ -122,6 +123,11 @@ def render(*, started_at: float, services: dict, nodes, workers, job_dirs: dict[
         g.add("choco_baseband_triggers_total", "Baseband dump triggers received since "
               "choco started, by what became of them (forwarded, or why refused); "
               "only where the relay is configured.",
+              count, kind="counter", result=result)
+    for result, count in sorted((scheduled or {}).items()):
+        g.add("choco_scheduled_dumps_total", "Dumps of a tracking beam that choco's own "
+              "pulsardumps job asked for since choco started, by what became of them; "
+              "apart from the triggers of outside telescopes.",
               count, kind="counter", result=result)
     for name, root in job_dirs.items():
         _job(g, name, root, services.get(name))

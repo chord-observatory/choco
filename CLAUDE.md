@@ -102,6 +102,7 @@ jobs/               # One dir per job: systemd units, code, tests; run-job.sh ru
 ├── tracking/       # kotekan's tracking beams on the Beams page's targets around transit, and the switch that writes their power (1 min timer)
 ├── orbits/         # Satellite orbit elements into the orbit archive on cs00 (daily timer); orbit_archive.py (stdlib) is the archive's layout and reader
 ├── eventmap/       # The incoherent search's candidate file, kept a day a file and drawn stacked by sidereal time for /incoherent (twice a day)
+├── pulsardumps/    # Dumps of a tracking beam's voltages while its pulsar is in its window (every minute)
 ├── dumpfile/       # One verified HDF5 file of each raw triggered dump, for the archive (5 min timer); dumpclean.py removes the raw files once Fir holds it (hourly)
 ├── dumpplot/       # A dedispersed plot of each triggered dump for /triggers; dumpgains.py puts the F-engine gains beside a beam dump (5 min timers)
 └── acqnotes/       # Per-acquisition README + acq_info.yaml written into subset/ (hourly); timeline.yaml is curated history
@@ -299,6 +300,16 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   daily volume of both.  The two kinds have their own buffers and never
   wait for each other.  The budget is read back from the `forwarded`
   records.
+- `POST /api/trigger/scheduled` is the same relay for choco's own dumps
+  (the pulsardumps job; loopback like every `/api/*`): one tracking beam
+  that is on a target now.  It shares the parsing, the limits and the
+  data budget, but is kept apart from the telescopes' triggers
+  everywhere else, because those are few and each one alerts: its sender
+  is `trigger.SCHEDULED_SENDER` (never a name of `senders`), it counts
+  against `max_scheduled_dumps` of the target and in
+  `choco_scheduled_dumps_total`, its record has counts in place of the
+  nodes' replies, and it is not in `recent` nor `forwards` (so not on
+  `/triggers`, and neither dumpplot nor dumpfile sees it).
 - `/update/*`, `/oneshot/*` and `/api/*` (including the config library's
   `/api/configs`) bypass login for loopback callers
   (`localhost_or_login_required`); the jobs and the CLI use only these.  From
@@ -434,7 +445,7 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   `refuse_retired`, `refuse_unknown`, `atomic_output`, `write_run`, `push_updatable`): a job
   uses it rather than writing its own; a job whose `main` is flags, config,
   one locked run and `run.json` is `jobclient.run_job` (pointing, orbits,
-  eventmap, tracking, dumpplot), and every unit runs its script
+  eventmap, tracking, dumpplot, pulsardumps), and every unit runs its script
   through `jobs/run-job.sh`.  bffs also shares `choco.pdbmap` (power_db's
   wire conventions) and `choco.manualflags` (the override file) with the
   web process; neither imports anything the jobs' venv lacks.

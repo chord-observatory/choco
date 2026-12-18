@@ -1,0 +1,10 @@
+[Unit]
+Description=dumps of the tracking beams on the pulsars in transit (every minute)
+
+[Timer]
+# At second 30: the tracking job changes the beams on the minute.
+OnCalendar=*:*:30
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

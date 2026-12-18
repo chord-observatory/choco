@@ -2025,6 +2025,8 @@ def metrics():
         job_dirs={name: root / name for name in JOBS},
         triggers=(dict(_trigger_log().counts)
                   if current_app.config.get("trigger_cfg") else None),
+        scheduled=(dict(_trigger_log().scheduled_counts)
+                   if current_app.config.get("trigger_cfg") else None),
         state_unsaved=orchestrator.state_unsaved,
     )
     return Response(text, mimetype="text/plain; version=0.0.4")

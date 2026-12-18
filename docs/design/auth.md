@@ -281,6 +281,9 @@ which kept out any series of dumps, such as one of a pulsar's pulses.
   targets share in a night; a beam without a target counts as itself.
   12 h and not 24: transits are 23 h 56 min apart, so a day would count
   the end of the last one against the start of this one.
+- ``max_scheduled_dumps`` (100, user, 2026-12-18) is the same limit for
+  choco's own dumps (the pulsardumps job, ``POST /api/trigger/scheduled``),
+  counted apart, so they never use up a telescope's (jobs.md).
 
 ``bytes`` and, for a dump of the beams, ``backlog_bytes`` or, for a dump
 of the inputs, ``busy_until`` are in the ``forwarded`` record and read back from it,

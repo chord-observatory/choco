@@ -50,6 +50,12 @@ OPTIONAL_FIELDS = ("beamformed", "beams")
 #: The most beams one request may list.
 MAX_BEAMS = 64
 
+#: The sender of choco's own dumps (the pulsardumps job, through the
+#: loopback route): never a name of ``senders``.  Their records are kept
+#: apart: counted in ``scheduled_counts``, not on the pages nor in
+#: ``/api/triggers``, and against ``max_scheduled_dumps`` of a target.
+SCHEDULED_SENDER = "scheduled"
+
 #: What becomes of a trigger: ``forwarded``, or why it was refused.
 #: ``/metrics`` counts each from zero, so the first one after a start is
 #: an increase and not a new series (a rule on ``increase()`` sees it).
@@ -71,6 +77,7 @@ DEFAULTS = {
     "raw_write_mb_s": 300.0,    # a dump of the inputs is written at this rate
     "max_gb_per_day": 3000.0,   # both kinds, forwarded in the last 24 h
     "max_beam_dumps": 100,      # of one tracking beam's target, in the last 12 h
+    "max_scheduled_dumps": 100, # ... and of choco's own dumps of it, counted apart
     "sweep_s_per_dm": 0.158,    # a dump of the inputs is read out for this per pc cm^-3
     "node_timeout_s": 2.0,
     # kotekan's dump geometry (config/chord/telescope.j2 and pathfinder.j2)
@@ -139,6 +146,9 @@ def parse_config(raw, proxy_secret: str | None = None) -> dict | None:
                 or not all(isinstance(n, str) and _NAME_RE.fullmatch(n) for n in names)):
             raise ValueError(f"baseband_trigger.{key} must be a list of names "
                              f"(lower case, digits, - and _), got {names!r}")
+    if SCHEDULED_SENDER in cfg["senders"]:
+        raise ValueError(f"baseband_trigger.senders may not name {SCHEDULED_SENDER!r}: "
+                         "it is choco's own")
     out = {"peer": peer, "secret": secret,
            "senders": frozenset(cfg["senders"]), "groups": frozenset(cfg["groups"])}
     for key in ("max_duration_s", "max_dm", "max_dm_error", "max_age_s", "max_ahead_s",
@@ -156,7 +166,8 @@ def parse_config(raw, proxy_secret: str | None = None) -> dict | None:
                          f"got {value!r}")
     out["sweep_s_per_dm"] = float(value)
     for key in ("channels", "beams", "beam_frame_samples", "raw_frame_samples",
-                "raw_bytes_per_sample", "max_dump_samples", "max_beam_dumps"):
+                "raw_bytes_per_sample", "max_dump_samples", "max_beam_dumps",
+                "max_scheduled_dumps"):
         value = cfg[key]
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ValueError(f"baseband_trigger.{key} must be a positive integer, got {value!r}")
@@ -252,7 +263,8 @@ def _number(body: dict, key: str, low: float, high: float) -> float:
     return value
 
 
-def parse_request(data: bytes, cfg: dict, sender: str, now: float) -> dict:
+def parse_request(data: bytes, cfg: dict, sender: str, now: float,
+                  scheduled: bool = False) -> dict:
     """The request to forward, rebuilt from *data*, or :class:`Refused`.
 
     Exactly kotekan's seven fields, each of its type and inside the
@@ -262,9 +274,13 @@ def parse_request(data: bytes, cfg: dict, sender: str, now: float) -> dict:
     means).  ``file_path`` becomes ``<sender>/YYYY/MM/DD/event_<id>``
     from the start time.  A dump larger than choco would ever forward
     (:func:`dump_bytes` past ``max_gb_per_day``, or for the beams
-    ``max_backlog_gb``) is ``out_of_range``.
+    ``max_backlog_gb``) is ``out_of_range``.  *scheduled* is choco's own
+    request: the sender is ``SCHEDULED_SENDER``, and it must ask for one
+    beam.
     """
-    if sender not in cfg["senders"]:
+    if scheduled:
+        sender = SCHEDULED_SENDER
+    elif sender not in cfg["senders"]:
         raise Refused("unknown_sender", "unknown sender")
     if len(data) > MAX_BODY_BYTES:
         raise Refused("malformed", "body too large")
@@ -301,6 +317,9 @@ def parse_request(data: bytes, cfg: dict, sender: str, now: float) -> dict:
         if len(set(beams)) != len(beams):
             raise Refused("malformed", "beams names a beam twice")
 
+    if scheduled and (beams is None or len(beams) != 1):
+        raise Refused("malformed", "a scheduled dump is of one beam")
+
     start = seconds + nano / 1e9
     if not now - cfg["max_age_s"] <= start <= now + cfg["max_ahead_s"]:
         raise Refused("outside_window",
@@ -328,7 +347,8 @@ class TriggerLog:
     It is also the memory of which ``event_id`` were forwarded and of
     the data budget (:meth:`claim`), read back at start so a restart
     does not let a repeat or a burst through, and the counts ``/metrics``
-    shows (since this process started, one for each of ``RESULTS``).
+    shows (since this process started, one for each of ``RESULTS``;
+    choco's own dumps, of ``SCHEDULED_SENDER``, in ``scheduled_counts``).
     The ``event_id`` alone, whoever sent it: kotekan's receiver
     names an event's files by it and appends to a file that exists.
     ``recent`` is the newest records in brief (:func:`summarize`), for
@@ -340,6 +360,7 @@ class TriggerLog:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.counts: dict[str, int] = dict.fromkeys(RESULTS, 0)
+        self.scheduled_counts: dict[str, int] = dict.fromkeys(RESULTS, 0)
         self._forwarded: set[int] = set()
         self.recent: deque[dict] = deque(maxlen=RECENT_RECORDS)
         self.forwards: dict[int, dict] = {}
@@ -348,6 +369,7 @@ class TriggerLog:
         self._backlog_at = -math.inf        # ... at this time
         self._sent: deque[tuple[float, int]] = deque()   # (unix, bytes) of each forward
         self._dumps: dict[str, deque[float]] = {}        # target -> unix of its beam dumps
+        self._scheduled: dict[str, deque[float]] = {}    # ... and of choco's own
         self._lock = threading.Lock()
         try:
             with open(self.path) as f:
@@ -372,8 +394,9 @@ class TriggerLog:
         unix = summarize(rec)["unix"]
         targets = rec.get("targets")
         if unix is not None and isinstance(targets, list):
+            dumps = self._scheduled if rec.get("sender") == SCHEDULED_SENDER else self._dumps
             for name in targets:
-                self._dumps.setdefault(str(name), deque()).append(unix)
+                dumps.setdefault(str(name), deque()).append(unix)
         size, backlog = rec.get("bytes"), rec.get("backlog_bytes")
         if unix is None or not isinstance(size, int):
             return
@@ -382,7 +405,7 @@ class TriggerLog:
             self._backlog, self._backlog_at = float(backlog), unix
 
     def claim(self, event_id: int, now: float, cfg: dict, size: int, raw: bool,
-              dm: float, targets=()) -> tuple[str | None, dict]:
+              dm: float, targets=(), scheduled: bool = False) -> tuple[str | None, dict]:
         """Mark *event_id*, a dump of *size* bytes, as forwarded at *now*,
         or say why not and in how many seconds to try again.
 
@@ -398,7 +421,9 @@ class TriggerLog:
           the last 24 h.
         - ``beam_limit``: a dump of the beams for which one of *targets*
           (:func:`beam_targets`) has had ``max_beam_dumps`` in the last
-          12 h (``NIGHT_S``).
+          12 h (``NIGHT_S``).  A *scheduled* dump counts against
+          ``max_scheduled_dumps`` and only with the other scheduled ones,
+          so choco's own dumps never use up a telescope's.
 
         On success the second value holds the fields for the
         ``forwarded`` record, from which a restart reads the budget back;
@@ -407,16 +432,18 @@ class TriggerLog:
         out is refused too.
         """
         rate = cfg["write_mb_s"] * 1e6
+        counted = self._scheduled if scheduled else self._dumps
+        limit = cfg["max_scheduled_dumps" if scheduled else "max_beam_dumps"]
         with self._lock:
             if event_id in self._forwarded:
                 return "duplicate", {}
             waits = []
             for name in targets:
-                dumps = self._dumps.setdefault(name, deque())
+                dumps = counted.setdefault(name, deque())
                 while dumps and dumps[0] <= now - NIGHT_S:
                     dumps.popleft()
-                if len(dumps) >= cfg["max_beam_dumps"]:
-                    waits.append(dumps[-cfg["max_beam_dumps"]] + NIGHT_S - now)
+                if len(dumps) >= limit:
+                    waits.append(dumps[-limit] + NIGHT_S - now)
             if waits:
                 return "beam_limit", {"retry_after_s": max(waits)}
             backlog = max(0.0, self._backlog - rate * max(0.0, now - self._backlog_at))
@@ -438,7 +465,7 @@ class TriggerLog:
             self._sent.append((now, size))
             fields = {"bytes": size}
             for name in targets:
-                self._dumps[name].append(now)
+                counted[name].append(now)
             if targets:
                 fields["targets"] = list(targets)
             if raw:
@@ -451,6 +478,8 @@ class TriggerLog:
             return None, fields
 
     def _remember(self, rec: dict) -> None:
+        if rec.get("sender") == SCHEDULED_SENDER:
+            return
         summary = summarize(rec)
         self.recent.append(summary)
         if summary["result"] == "forwarded" and summary["event_id"] is not None:
@@ -463,7 +492,9 @@ class TriggerLog:
         rec = {"time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                "result": result, **fields}
         with self._lock:
-            self.counts[result] = self.counts.get(result, 0) + 1
+            counts = (self.scheduled_counts if fields.get("sender") == SCHEDULED_SENDER
+                      else self.counts)
+            counts[result] = counts.get(result, 0) + 1
             self._remember(rec)
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)

@@ -678,3 +678,42 @@ astropy/numpy machinery (frame0 read, IERS download, time math) is in
 ``compute_lower_cutoff_ns`` / ``compute_now_inst_ns`` / ``build_fresh_table``;
 the policy itself (``merge_tables``) operates on plain integer timestamps so
 it is unit-tested without astropy in ``tests/test_eop_update.py``.
+
+## pulsardumps: voltages of a tracking beam on a pulsar (2026-12-18)
+
+The user asked for dumps of the tracking beams on three pulsars, each a
+"formed trigger" of its own beam: the Crab (18.405 ms), B1937+21
+(4.454 ms) and B1957+20 (1.922 ms).  Decisions, and why:
+
+- **A choco timer job, not a service.**  A request names the time it
+  wants and kotekan's ring of beams holds 20 s, so the job has to act
+  within seconds only; the millisecond part is arithmetic on the start
+  time.  choco already had the request checks, the data budget, the
+  record and the map of beam to target.
+- **Not timed to the pulses, to begin with** (user: "start triggering on
+  the requested dumps, and refine from there").  A dump is whole frames
+  of 5.24 ms, 3.4 rotations of B1937+21, so every dump of a millisecond
+  pulsar has pulses.  The Crab is where timing matters: 18.4 ms of a
+  33.7 ms rotation catches the main pulse about half the time.  Centring
+  is the next step: Jodrell's monthly ephemeris for the Crab, the nightly
+  fold's phase for B1937+21 (HISTORY 12-17).
+- **Its own limit** (user): ``max_scheduled_dumps`` of a target in 12 h,
+  counted apart from ``max_beam_dumps``, so a night of the job's dumps
+  cannot use up a telescope's trigger of the same target.
+- **Apart from the telescopes' triggers everywhere else.**  Prometheus
+  alerts on every forwarded and every refused trigger
+  (``choco_baseband_triggers_total``); 300 dumps a night would be 300
+  alerts, so the job's dumps have their own counter.  The record of a
+  trigger holds every node's reply, 0.7 MB a line; the job's lines hold
+  counts.  ``/triggers`` lists the newest 100 records, and dumpplot draws
+  every forward, one in a run: the job's dumps are in neither list.
+- **5 dumps a run, 3 s apart, all in the past.**  kotekan waits for the
+  part of a span that is ahead of the ring, so a start 1 s ago is whole;
+  the oldest start (13 s) has its highest frequency 15 s back, inside the
+  20 s.  ``load_config`` refuses a spacing that reaches further.
+- The data rate is accepted (user): about 16 GB a night for the Crab and
+  3 GB for each of the other two, at the limit.
+
+Not done: several dumps in one second are untested on the nodes (the job
+stays at one in 3 s).  dumpgains looks at every dump directory in each
+run; with hundreds more a night that scan grows.

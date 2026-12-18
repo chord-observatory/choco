@@ -719,6 +719,12 @@ JOBS: dict[str, dict] = {
         "pushes": ("updatable_config/bb_tracking_beams", "updatable_config/bb_beam_outputs",
                    "updatable_config/bb_fixed_outputs"),
     },
+    # pulsardumps rewrites its state file when it has asked for a dump, so
+    # the mtime is "last dump"; run.json says every minute what it sent.
+    "pulsardumps": {
+        "label": "Pulsar dumps", "unit": "choco-pulsardumps.service",
+        "state": STATE_NAME, "run": RUN_NAME, "mtime_label": "last dump",
+    },
     # eventmap redraws its map twice a day and rewrites its state file
     # with it, so the mtime is "last map"; a state older than a day
     # means the timer has stopped.  Its page is /incoherent, under the

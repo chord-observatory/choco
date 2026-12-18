@@ -480,6 +480,80 @@ class TestRoute:
         assert {r["result"] for r in _records(app)} == set(trigger.RESULTS)
 
 
+SCHEDULED = {**BODY, "event_id": 179610000000010, "dm": 71.0151, "dm_error": 0.0,
+             "duration_nano": 4454000, "beamformed": True, "beams": [10]}
+
+
+def _scheduled(client, body=SCHEDULED, **kw):
+    return client.post("/api/trigger/scheduled", data=json.dumps(body),
+                       content_type="application/json", **kw)
+
+
+@pytest.fixture
+def on_target(app):
+    """The tracking job holds beam 10 on B1937+21."""
+    d = app.config["state_dir"] / "tracking"
+    d.mkdir(parents=True)
+    (d / "state.json").write_text(json.dumps({"beams": {"B1937+21": {"slot": 10}}}))
+
+
+class TestScheduled:
+    """choco's own dumps (the pulsardumps job): the loopback route."""
+
+    @responses.activate
+    def test_a_dump_goes_to_the_nodes_and_is_recorded_in_brief(self, app, client, on_target):
+        _kotekan(app, reply={"12": {"file_name": "x"}})
+        resp = _scheduled(client)
+        assert resp.status_code == 202 and resp.get_json()["accepted"] == len(_sent()) > 0
+        sent = json.loads(_sent()[0].request.body)
+        assert sent["file_path"] == "scheduled/2025/11/17/event_179610000000010"
+        assert sent["beams"] == [10] and sent["beamformed"] is True
+        rec, = _records(app)
+        assert rec["sender"] == "scheduled" and rec["targets"] == ["B1937+21"]
+        assert "nodes" not in rec and rec["accepted"] == rec["frequencies"] == len(_sent())
+
+    @responses.activate
+    def test_it_is_apart_from_the_telescopes_triggers(self, app, client, on_target):
+        """Not on the pages, not in the alerting counter, and against its own limit."""
+        _kotekan(app)
+        app.config["trigger_cfg"] = {**app.config["trigger_cfg"], "max_scheduled_dumps": 1,
+                                     "max_beam_dumps": 1}
+        assert _scheduled(client).status_code == 202
+        resp = _scheduled(client, body={**SCHEDULED, "event_id": 5})
+        assert resp.status_code == 429 and resp.get_json()["reason"] == "beam_limit"
+        theirs = {**BODY, "beamformed": True, "beams": [10]}
+        assert _post(client, body=theirs).status_code == 202
+        log = app.config["trigger_log"]
+        assert [r["sender"] for r in log.recent] == ["chime"] and list(log.forwards) == [123456]
+        assert log.counts["forwarded"] == 1 and log.counts["beam_limit"] == 0
+        assert log.scheduled_counts["forwarded"] == 1 and log.scheduled_counts["beam_limit"] == 1
+        text = client.get("/metrics").get_data(as_text=True)
+        assert 'choco_scheduled_dumps_total{result="forwarded"} 1' in text
+        again = trigger.TriggerLog(log.path)
+        assert again.claim(6, NOW, app.config["trigger_cfg"], 1, False, 0.0, ["B1937+21"],
+                           scheduled=True)[0] == "beam_limit"
+
+    @pytest.mark.parametrize("change", [
+        {"beams": [3]},                 # on no target
+        {"beams": [10, 11]},
+        {"beamformed": False, "beams": None},
+    ])
+    @responses.activate
+    def test_only_one_beam_that_is_on_a_target(self, app, client, on_target, change):
+        body = {k: v for k, v in {**SCHEDULED, **change}.items() if v is not None}
+        assert _scheduled(client, body=body).status_code == 400 and not _sent()
+
+    def test_a_remote_peer_must_log_in(self, app, client):
+        resp = _scheduled(client, environ_base={"REMOTE_ADDR": PROXY})
+        assert resp.status_code == 302
+
+    def test_no_telescope_is_named_as_chocos_own(self, app, client):
+        with pytest.raises(ValueError, match="choco's own"):
+            trigger.parse_config({**BLOCK, "senders": ["chime", "scheduled"]})
+        resp = _post(client, headers={**HEADERS, trigger.SENDER_HEADER: "scheduled"})
+        assert resp.status_code == 400
+
+
 def test_load_config_checks_the_block(tmp_path):
     path = tmp_path / "config.yaml"
     path.write_text("server: {secret_key: " + "k" * 40 + "}\n"

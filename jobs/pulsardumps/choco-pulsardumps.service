@@ -1,0 +1,26 @@
+[Unit]
+Description=choco job: dumps of the tracking beams on the pulsars in transit
+Requires=choco.service
+After=choco.service
+
+[Service]
+Type=oneshot
+# systemd owns /var/lib/choco/pulsardumps and exports it as
+# $STATE_DIRECTORY; state.json and run.json live there.  The job reads the
+# tracking job's targets.yaml and state.json in the directory beside it,
+# and asks for the dumps through choco's API.
+StateDirectory=choco/pulsardumps
+User=choco
+Group=choco
+ExecStart=/opt/choco/jobs/run-job.sh pulsardumps/pulsardumps.py /etc/choco/pulsardumps.yaml
+# No Restart: the next tick asks for its own dumps.  Exit 2 = choco
+# refused or no node took a dump; exit 1 = config error / bug.
+Nice=10
+# Two small files and a few requests to choco: the caps are backstops.
+CPUQuota=100%
+CPUWeight=20
+MemoryHigh=256M
+MemoryMax=512M
+
+[Install]
+WantedBy=choco.service

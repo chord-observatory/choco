@@ -1,0 +1,28 @@
+# pulsardumps job config: /etc/choco/pulsardumps.yaml, seeded from this
+# file by ./choco.sh install.  While a target of this list has a tracking
+# beam and is inside its window, the job asks choco every minute for
+# dumps of that beam's voltages.  choco sends them to the X-engines and
+# limits them: baseband_trigger.max_scheduled_dumps of a target in 12 h
+# (config.yaml), apart from the dumps an outside telescope asks for.
+# All keys are optional; the defaults shown are what an absent key means.
+
+# choco's loopback API (localhost bypasses auth; TLS is unverified on
+# purpose, the cert is self-signed).
+choco_url: https://localhost:5000
+timeout_s: 10
+
+# The dumps of one run for each target: the newest starts newest_s before
+# the run, the others spacing_s apart before it.  kotekan reads a dump
+# from a ring that holds 20 s, so the oldest may start at most 15 s
+# before the run.  5 a minute reach 100 dumps in a 20 min window.
+dumps_per_run: 5
+spacing_s: 3.0
+newest_s: 1.0
+
+# The targets to dump, by their name in the Beams page's list: the length
+# of one dump and the dispersion measure it is dedispersed at.  A name
+# that is not in the list, or has no beam, is skipped.  Empty: no dumps.
+targets: {}
+#  B0531+21 CRAB: {window_ms: 18.405, dm: 56.771}
+#  B1937+21: {window_ms: 4.454, dm: 71.0151}
+#  B1957+20: {window_ms: 1.922, dm: 29.1168}

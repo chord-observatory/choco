@@ -45,7 +45,7 @@ The install script also:
 - Symlinks the `choco` command-line client (the venv's `choco` console script; see JSON API below) to `/usr/local/bin/choco`; the daemon's entry point is `choco-server`
 - Sets up iptables rules to redirect ports 443 -> 5000 and 80 -> 8080 (persisted via `iptables-persistent`)
 - Installs and enables a systemd service that starts on boot and restarts on failure. The service runs as the `choco` account, not as root, with the systemd sandbox on (`jobs/choco.service`). The install stops if that account does not exist. It gives `choco` the `/etc/choco/configs/` tree, which choco writes, and makes `/etc/choco/config.yaml` mode 640, group `choco`. The self-signed certificate is in `/var/lib/choco/server/`
-- Installs every job's units from `jobs/*/choco-*.{service,timer}` (EOP, bffs, calibration, waterfall, mapmaker, pointing, acqnotes, tracking, orbits, eventmap, dumpplot), enabling the services and starting the timers; every unit runs its script through `jobs/run-job.sh`
+- Installs every job's units from `jobs/*/choco-*.{service,timer}` (EOP, bffs, calibration, waterfall, mapmaker, pointing, acqnotes, tracking, orbits, eventmap, dumpplot, pulsardumps), enabling the services and starting the timers; every unit runs its script through `jobs/run-job.sh`
 - Seeds `/etc/choco/config.yaml` (from the repo's local `config.yaml` or the template) and `/etc/choco/configs/` from the repo's `configs/` directory on first install, and each job's config (`<job>.yaml`, from `jobs/<job>/<job>.example.yaml`; the first `eop.yaml` takes its values from the `eop:` block of an older `config.yaml`); on subsequent installs, prompts whether to overwrite kotekan configs (use `--overwrite-configs` or `--keep-configs` to skip the prompt) and **never overwrites** the deployed `config.yaml`, edited job configs, or `configs/pdb_map.csv` — a diverged repo copy is staged as `config.yaml.new` / `pdb_map.csv.new` instead
 
 Re-running `sudo ./choco.sh install` is safe — **it never overwrites a deployed `/etc/choco/config.yaml`**. Before it restarts anything, it loads that config with the new code. If the config has a key that the new version no longer accepts, the install stops and names the key, and the running choco is not touched. On first install the config is seeded from the repo's local `config.yaml` (or the template) with `configs_dir` rewritten to `/etc/choco/configs`; on later installs, if the repo copy differs from what's deployed, the incoming version is staged as `/etc/choco/config.yaml.new` for manual merging and the deployed file is left alone. Kotekan configs prompt before overwriting; `configs/pdb_map.csv` — the master PDB channel map, which may be the only authoritative record of that wiring — is excluded from that overwrite entirely and gets the same seed-once-then-stage-a-`.new` treatment as `config.yaml`; iptables rules are deduplicated. The unit files in `jobs/` are the source of truth for the services' limits: the install removes any `systemctl set-property` override on a choco unit (a memory line raised at runtime, say) and prints what it held, so a value meant to stay goes into the unit file. The venv is pruned to the lock as well: a package the lock no longer names is uninstalled, since pip never removes a dependency choco dropped, and `./choco.sh audit` lists such leftovers, with their advisories, until an install removes them.
@@ -350,6 +350,7 @@ Read-only status endpoints:
 - `GET /api/transits` — the transit forecast as fetched (`forecast`, schema `chord-gnss-transit-windows/0`), what choco reads from it now (`summary`: whether the sky is quiet, the next transit, the quiet windows of at least `gnss.min_quiet_s` still ahead, every pass with its times) and the monitor's health; for anything that times a gain measurement
 - `GET /metrics` — the same overall health in Prometheus exposition format (see below)
 - `POST /trigger/baseband` — a baseband dump trigger from an outside telescope, relayed by the site proxy. The body is kotekan's `/baseband` request, with `beamformed` and `beams` if the sender wants a dump of the formed beams. choco checks it against the limits in `baseband_trigger`, sets `file_path`, and sends it to the running nodes. An `event_id` is sent one time only (a repeat gets 409). choco limits the data it sends for: it sizes each dump from kotekan's frame geometry and the request's DM error. A trigger gets 429, with `Retry-After`, if it is a dump of the beams that would leave more than `max_backlog_gb` not yet written at `write_mb_s`, a dump of the inputs while the last one is still read out (`sweep_s_per_dm` for each unit of its DM) or written (`raw_write_mb_s`), or past `max_gb_per_day` in the last 24 h. A dump of the beams also gets 429 if the target of one of its beams had `max_beam_dumps` dumps (100) in the last 12 h, i.e. in this transit. The two kinds do not wait for each other. Only the proxy can call it (see `config.yaml.template`).
+- `POST /api/trigger/scheduled` — a dump of one tracking beam for choco's own [pulsardumps job](#pulsar-dumps) (loopback, as every `/api/*`). The body is the same as that of `/trigger/baseband`, with `beamformed` and one beam, which must be on a target. The limits are the same, but the limit of a target is `max_scheduled_dumps`, counted apart. A 429 reply has `reason` (`beam_limit`, `too_soon` or `daily_limit`).
 
 One-off configs go the same way: `POST /oneshot/<group>` or `POST /oneshot/<group>/<node>` with `{"config_content": "..."}` starts the supplied config on nodes that are in maintenance and idle, recording nothing (200 with `started`/`skipped` per node, 409 if nothing started, 400 if the text does not render).
 
@@ -396,7 +397,7 @@ and provisions the **CHOCO** Grafana dashboard and the `Choco*` alerts from it.
   unconfigured / unknown; `data` and `instrument`: ok / degraded / down / unconfigured / unknown;
   `archive`: ok / down / unconfigured / unknown;
   `gnss`: ok / stale / degraded / down / unconfigured / unknown;
-  `eop`, `bffs`, `calibration`, `waterfall`, `pointing`, `mapmaker`, `acqnotes`, `tracking`, `orbits`, `eventmap`, `dumpplot`, `dumpfile`: ok / degraded / stale /
+  `eop`, `bffs`, `calibration`, `waterfall`, `pointing`, `mapmaker`, `acqnotes`, `tracking`, `orbits`, `eventmap`, `dumpplot`, `dumpfile`, `pulsardumps`: ok / degraded / stale /
   failed / never_run / unknown — degraded = the job exited 2, meaning a
   dependency or input problem rather than a broken job)
 - `choco_monitor_last_polled_timestamp_seconds{monitor}`, `choco_monitor_last_seen_timestamp_seconds{monitor}`
@@ -409,6 +410,7 @@ and provisions the **CHOCO** Grafana dashboard and the `Choco*` alerts from it.
   `choco_nodes_config_error`, `choco_nodes_error`,
   `choco_kotekan_versions` (distinct versions the nodes report), `choco_queued_changes`,
   `choco_workers{phase}`, `choco_workers_failing` — the cluster as the sync loop sees it
+- `choco_scheduled_dumps_total{result}` — the dumps that the pulsardumps job asked for since choco started, by result. They are not in `choco_baseband_triggers_total`.
 - `choco_baseband_triggers_total{result}` — the baseband dump triggers received since
   choco started: `forwarded`, or the reason choco refused one (`malformed`,
   `out_of_range`, `unknown_sender`, `outside_window`, `duplicate`, `too_soon`,
@@ -614,6 +616,19 @@ The job plots one dump in each run. A dump is 16–24 GB, so a run that plots on
 The job's files are in `/var/lib/choco/dumpplot`: `<event_id>.png`, `state.json` (for each event: the outcome, the files, the band sum's highest point and when) and `run.json`. When a new version of choco changes the plot, the job draws the dumps that are still on disk again, after the new ones.
 
 **The digital gains of a beam dump.** A second unit (`choco-dumpgains.timer`, every 5 minutes) copies the F-engine's digital gain file into the directory of each beam dump as `digital_gains.h5`. It is the newest gain set under `gain_root` that is older than the dump, which is the set that the F-engine had loaded. `update_id` in the file names the set. The unit never replaces a copy. If a beam dump has no gains one hour after its trigger, the dumpplot job is `degraded` and names the dump. To see which set each dump would get: `jobs/run-job.sh dumpplot/dumpgains.py /etc/choco/dumpplot.yaml -n -v`. A raw dump gets its gains in its HDF5 file (see Dump files).
+
+## Pulsar dumps
+
+The [pulsardumps job](jobs/pulsardumps/) (`choco-pulsardumps.timer`, every minute at second 30) asks for dumps of a tracking beam's voltages while the beam is on a pulsar. The targets are in `/etc/choco/pulsardumps.yaml`, by their name in the Beams page's list. Each has the length of one dump (`window_ms`) and the dispersion measure (`dm`).
+
+- A target gets dumps only while it has a tracking beam and is inside its window.
+- Each run asks for `dumps_per_run` (5) dumps of each such target. The newest starts `newest_s` (1 s) before the run, and the others are `spacing_s` (3 s) apart before it. kotekan reads a dump from a ring that holds 20 s.
+- The start times are not timed to the pulses. A dump is whole frames of 5.24 ms.
+- choco sends at most `baseband_trigger.max_scheduled_dumps` (100) dumps of one target in 12 hours. These are counted apart from the dumps that an outside telescope asks for. At the limit, the job stops for that target. This is not an error.
+- The dump receiver writes each dump as `baseband_raw_<event_id>`, as it writes a triggered dump. The `event_id` is the start time in milliseconds and the beam: `ms × 100 + beam`.
+- The dumps are not on the Triggered dumps page, and the dumpplot job does not draw them. The dumpgains unit puts the digital gains beside each one.
+
+The job is `degraded` (yellow tag) if choco refuses a dump for a reason other than the target's limit, or if no node takes one. Its files are in `/var/lib/choco/pulsardumps`: `state.json` (for each target: the dumps of its window in force, and the last one) and `run.json`. `choco_scheduled_dumps_total` in `/metrics` counts the dumps by result.
 
 ## Dump files
 
