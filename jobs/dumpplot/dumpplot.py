@@ -59,7 +59,7 @@ DEFAULTS = {
     "choco_url": "https://localhost:5000",
     "dump_root": "/mnt/cs00/data/baseband_raw",
     "beam_root": "/mnt/cs00/data/beams/triggered",
-    "settle_s": 300,
+    "settle_s": 120,
     "give_up_s": 3600,
     "procs": 2,
 }
@@ -78,6 +78,10 @@ POWER_LUT[0] = 0.0
 #: Samples averaged in the reduction (41 us), and the plot's rows (1.56 MHz)
 #: and columns (0.33 ms).
 DS, FBIN, TBIN = 8, 8, 8
+#: A dump with fewer files than the nodes named waits at least this long
+#: without a change, whatever ``settle_s``: a plot is final, and the rest
+#: may still come.
+INCOMPLETE_SETTLE_S = 300.0
 #: 2: rows G and H alone below LOW_MHZ (2026-12-16).
 PLOT_VERSION = 2
 
@@ -144,24 +148,29 @@ def reduce_dump(files, procs: int) -> dict:
     sample), ``power`` (channel x sample, NaN-padded) and ``inputs`` (how
     many inputs each channel's power is the mean of), by frequency."""
     with multiprocessing.get_context("fork").Pool(procs) as pool:
-        res = [r for r in pool.imap_unordered(reduce_file, files, chunksize=4) if r]
-    red = _stack([(r[0], r[3] + (r[1] - r[4]) * SAMPLE_S, r[2]) for r in res])
+        res = [(r[0], r[3] + (r[1] - r[4]) * SAMPLE_S, r[2])
+               for r in pool.imap_unordered(reduce_file, files, chunksize=4) if r]
+    red = _stack(res)
     red["inputs"] = np.where(red["freq_mhz"] < LOW_MHZ, LOW_INPUTS.size, RAW_INPUTS)
     return red
 
 
 def _stack(res) -> dict:
     """``(freq_id, unix of the first sample, power)`` per channel, as
-    :func:`reduce_dump` returns them."""
+    :func:`reduce_dump` returns them.  Empties *res*: each channel's power
+    is let go when it is copied, so the dump is held once and not twice."""
     if not res:
         raise ValueError("no file of the dump holds a frame")
     res.sort(key=lambda r: r[0])
     nt = max(r[2].size for r in res)
+    freq = np.array([r[0] for r in res]) * COARSE_CHANNEL_MHZ
+    start = np.array([r[1] for r in res])
     power = np.full((len(res), nt), np.nan, np.float32)
-    for i, r in enumerate(res):
-        power[i, : r[2].size] = r[2]
-    return {"freq_mhz": np.array([r[0] for r in res]) * COARSE_CHANNEL_MHZ,
-            "t_start": np.array([r[1] for r in res]), "power": power}
+    for i in range(len(res)):
+        power[i, : res[i][2].size] = res[i][2]
+        res[i] = None
+    res.clear()
+    return {"freq_mhz": freq, "t_start": start, "power": power}
 
 
 def reduce_beam_dump(files) -> dict:
@@ -202,48 +211,77 @@ def plot(red: dict, path, dm: float, t400: float, duration_s: float, title: str)
     channel in units of its own robust sigma, nothing masked) and each
     row's noise against the radiometer level beside it.  Returns the
     facts for ``state.json``."""
-    f, P = red["freq_mhz"], red["power"].astype(np.float64)
+    f, P = red["freq_mhz"], red["power"]
     dt = DS * SAMPLE_S
     nf, nt = P.shape
+    inputs = np.broadcast_to(red.get("inputs", 1), (nf,))
+
+    # A channel at a time: the memory is the reduced dump and one row of
+    # it, whatever the dump's length (a 0.4 s dump of the inputs is 91 GB
+    # on disk and 0.4 GB here; as whole float64 arrays the plot took 8 GB).
+    def scaled(i):
+        """Channel *i* less its median, in units of its robust sigma, with
+        the two (float64, as the whole-array arithmetic was)."""
+        p = P[i].astype(np.float64)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            med = np.nanmedian(p)
+            sig = np.nanmedian(np.abs(p - med)) * 1.4826
+            with np.errstate(invalid="ignore", divide="ignore"):
+                return (p - med) / sig, med, sig
+
+    rel, power2 = np.empty(nf), np.empty(nf)
+    for i in range(nf):
+        x, med, sig = scaled(i)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                rel[i] = sig / med * np.sqrt(inputs[i])
+            power2[i] = np.nanmean(x ** 2)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        med = np.nanmedian(P, axis=1)
-        sig = np.nanmedian(np.abs(P - med[:, None]), axis=1) * 1.4826
-        with np.errstate(invalid="ignore", divide="ignore"):
-            X = (P - med[:, None]) / sig[:, None]
-            rel = sig / med * np.sqrt(red.get("inputs", 1))
-            rel /= np.nanmedian(rel)                # 1 = the band's radiometer level
-        # The band sum uses the clean channels only; the waterfall shows all.
-        clean = np.isfinite(rel) & (rel < 1.5) & (rel > 0.5) & (np.nanmean(X ** 2, axis=1) < 3)
+        rel /= np.nanmedian(rel)                    # 1 = the band's radiometer level
+    # The band sum uses the clean channels only; the waterfall shows all.
+    clean = np.isfinite(rel) & (rel < 1.5) & (rel > 0.5) & (power2 < 3)
 
     t0 = red["t_start"] - t400 - KDM_S * dm * (f ** -2 - REF_FREQ_MHZ ** -2)
     g0 = np.floor(t0.min() / dt)
     idx = np.rint(t0 / dt - g0).astype(int)
-    W = np.full((nf, idx.max() + nt), np.nan, np.float32)
+    ncol = idx.max() + nt
+    tt = (g0 + np.arange(ncol)) * dt * 1e3                 # ms
+    # The waterfall in TBIN columns, and the band sum of the clean channels
+    # at the reduction's own columns (its peak is to 41 us)
+    Wt = np.full((nf, ncol // TBIN), np.nan, np.float32)
+    total, count = np.zeros(ncol), np.zeros(ncol, np.int64)
+    row = np.empty(ncol, np.float32)
     for i in range(nf):
-        W[i, idx[i]: idx[i] + nt] = X[i]
-    tt = (g0 + np.arange(W.shape[1])) * dt * 1e3          # ms
+        row.fill(np.nan)
+        row[idx[i]: idx[i] + nt] = scaled(i)[0]
+        Wt[i] = _tbin(row[None], TBIN)[0]
+        if clean[i]:
+            ok = np.isfinite(row)
+            total[ok] += row[ok]
+            count += ok
 
-    def profile(w):
-        wc = w[clean]
-        c = np.sum(np.isfinite(wc), axis=0)
-        p = np.nansum(wc, axis=0) / np.sqrt(np.maximum(c, 1))
-        p[c < 0.9 * clean.sum()] = np.nan
+    def band_sum(total, count):
+        p = total / np.sqrt(np.maximum(count, 1))
+        p[count < 0.9 * clean.sum()] = np.nan
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
             return p - np.nanmedian(p)
 
-    prof = profile(W)
+    prof = band_sum(total, count)
     fbin = min(FBIN, nf)                    # a dump of a few files: a row each
     nr = nf // fbin
-    Wt = _tbin(W, TBIN)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         R = np.nanmean(Wt[: nr * fbin].reshape(nr, fbin, -1), axis=1) * np.sqrt(fbin * TBIN)
         relr = np.nanmax(rel[: nr * fbin].reshape(nr, fbin), axis=1)
     fr = f[: nr * fbin].reshape(nr, fbin).mean(axis=1)
     ttb = tt[: Wt.shape[1] * TBIN].reshape(-1, TBIN).mean(axis=1)
-    pb = profile(_tbin(W, TBIN)) * np.sqrt(TBIN)
+    wc = Wt[clean]
+    pb = band_sum(np.nansum(wc, axis=0, dtype=np.float64),
+                  np.sum(np.isfinite(wc), axis=0)) * np.sqrt(TBIN)
 
     fig = plt.figure(figsize=(13, 12))
     try:
@@ -364,7 +402,8 @@ def run(cfg: dict, state_dir, dry_run: bool = False, now: float | None = None) -
         entry = {"files": len(files), "expected": fwd["files"]}
         if not files:
             entry["status"] = "no_files" if now - since > cfg["give_up_s"] else "waiting"
-        elif now - newest < cfg["settle_s"]:
+        elif now - newest < (cfg["settle_s"] if len(files) >= fwd["files"]
+                             else max(cfg["settle_s"], INCOMPLETE_SETTLE_S)):
             entry["status"] = "arriving"
         else:
             entry["status"] = "ready"

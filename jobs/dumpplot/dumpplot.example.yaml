@@ -24,7 +24,7 @@ gain_root: /mnt/cs00/data/chord_pathfinder_f_engine_data/data/digital_gains
 
 # A dump is plotted when none of its files has changed for this long
 # (s).  The receiver closes a file after 60 s without data.
-settle_s: 300
+settle_s: 120
 
 # A trigger whose files have not appeared after this long (s) is
 # recorded as no_files and not looked at again.

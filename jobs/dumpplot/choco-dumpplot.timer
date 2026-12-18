@@ -1,12 +1,13 @@
 [Unit]
-Description=a dedispersed plot of each triggered baseband dump (every 5 min)
+Description=a dedispersed plot of each triggered baseband dump (every minute)
 
 [Timer]
 # Counted from the end of the last run: a run that plots a dump takes
-# minutes.
+# minutes.  A minute, so a dump is drawn soon after its files settle; a
+# run with nothing ready lists the waiting dumps' directories and ends.
 OnBootSec=5min
-OnUnitInactiveSec=5min
-AccuracySec=30s
+OnUnitInactiveSec=1min
+AccuracySec=10s
 
 [Install]
 WantedBy=timers.target

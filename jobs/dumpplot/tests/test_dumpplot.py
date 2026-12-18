@@ -173,6 +173,17 @@ class TestRun:
         assert self.events(state_dir)["7"]["status"] == "plotted"
         assert self.events(state_dir)["7"]["files"] == 2
 
+    def test_an_incomplete_dump_waits_longer(self, setup):
+        cfg, state_dir, replies, dump = setup
+        replies["forwards"] = [forward(files=3)]
+        dump()
+        newest = max(p.stat().st_mtime for p in (state_dir.parent / "raw").rglob("*.data"))
+        assert cfg["settle_s"] < dumpplot.INCOMPLETE_SETTLE_S
+        dumpplot.run(cfg, state_dir, now=newest + cfg["settle_s"] + 1)
+        assert self.events(state_dir)["7"]["status"] == "arriving"
+        dumpplot.run(cfg, state_dir, now=newest + dumpplot.INCOMPLETE_SETTLE_S + 1)
+        assert self.events(state_dir)["7"]["status"] == "plotted"
+
     def test_gives_up_on_files_that_never_come(self, setup):
         cfg, state_dir, replies, _ = setup
         replies["forwards"] = [forward(), forward(event_id=8, files=0)]

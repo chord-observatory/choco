@@ -565,7 +565,8 @@ scripts; the reduction gives the same numbers file for file.
 **When a dump is done.**  Nothing says so: the receiver closes a file
 after 60 s without data and the nodes send over 1 GbE for minutes (10106:
 the last file 7 min after the trigger).  The job waits until no file has
-changed for ``settle_s`` (300 s), whatever the count, so a dump that will
+changed for ``settle_s`` (120 s; 300 until 2026-12-18, and still for a
+dump with fewer files than the nodes named), whatever the count, so a dump that will
 never be complete (a node on another build, 11-27) is still plotted, with
 "n of m files" in its title.  No file after ``give_up_s`` is
 ``no_files``.  Each outcome is final: a failure is not retried every

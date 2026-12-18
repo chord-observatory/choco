@@ -734,7 +734,7 @@ JOBS: dict[str, dict] = {
         "state": STATE_NAME, "run": RUN_NAME, "stale_after_s": 86400,
         "mtime_label": "last map", "page": "/incoherent",
     },
-    # dumpplot rewrites its state file on every run (every 5 min), so the
+    # dumpplot rewrites its state file on every run (every minute), so the
     # mtime is "last run"; a dump is plotted once, and a run with no dump
     # ready is the normal case.  Its page is /triggers, beside the triggers.
     "dumpplot": {
