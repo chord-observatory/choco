@@ -512,6 +512,19 @@ def test_gain_weights_place_each_element_on_its_board(vis_file):
     assert np.isnan(w[10, 1]) and np.isfinite(w[10, [0, 2, 3]]).all()
 
 
+def test_gain_weights_reach_every_fine_channel_of_a_gain_channel(vis_file):
+    """An upchannelized file: gain channels 8 MHz wide, file channels 1 MHz."""
+    path, _ = vis_file
+    ax = R.read_axes(path)
+    gain = np.outer(np.arange(1, 65), [2.0, 3.0, 5.0, 7.0])       # gain channel k: (k + 1) x
+    add_gains(path, gain, freq_step=8.0)
+    w, why = R.gain_weights(path, ax, R.everything(ax))
+    assert why is None and np.isfinite(w).all()
+    # file channel i is 300 + i MHz; 301..307 lie in gain channel 38 (304 MHz)
+    np.testing.assert_allclose(w[1:8, 2], 1 / (39 * 2.0))
+    np.testing.assert_allclose(w[9, 2], 1 / (40 * 2.0))
+
+
 def test_gain_weights_refuse_a_layout_that_does_not_fit(vis_file):
     path, _ = vis_file
     add_gains(path, np.ones((512, 6)))                     # 3 inputs a board, 2 dishes a board

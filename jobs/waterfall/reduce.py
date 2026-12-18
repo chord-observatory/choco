@@ -561,12 +561,14 @@ def gain_weights(path, axes: Axes, sel: Selection) -> tuple[np.ndarray | None, s
     group, adc = np.divmod(dish, per_board)
     source = np.asarray(remap, int)[pol * n_group + group]
     inp = source * per_board + adc
-    # each selected channel's gain channel, by centre frequency
+    # each selected channel's gain channel: the one it lies in.  The gains
+    # are per coarse channel, and an upchannelized file has several fine
+    # channels in each, up to half a gain channel from its centre.
     fsel = sel.freq_mhz
     near = np.clip(np.searchsorted(gfreq, fsel), 1, len(gfreq) - 1)
     near -= (fsel - gfreq[near - 1]) < (gfreq[near] - fsel)
     width = np.median(np.diff(gfreq)) if len(gfreq) > 1 else np.inf
-    found = np.abs(gfreq[near] - fsel) <= width / 4
+    found = np.abs(gfreq[near] - fsel) <= width / 2
     amp = gain[near][:, inp]                                       # (n_freq_sel, n_el)
     with np.errstate(divide="ignore"):
         w = np.where(found[:, None] & (amp > 0), 1.0 / np.where(amp > 0, amp, 1.0), np.nan)
