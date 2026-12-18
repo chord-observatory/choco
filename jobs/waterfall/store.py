@@ -160,6 +160,17 @@ class AcquisitionStore:
         return self.index.get("partners") == "unmasked"
 
     @property
+    def off_array(self) -> list[int]:
+        """The elements left out of the array's coherence (``start``)."""
+        return [int(e) for e in self.index.get("off_array") or []]
+
+    def _array_levels(self, levels: np.ndarray) -> np.ndarray:
+        """``reduce.array_levels`` over the elements of the array."""
+        on = np.ones(levels.shape[0], bool)
+        on[self.off_array] = False
+        return array_levels(levels[on])
+
+    @property
     def trimmed(self) -> bool:
         """Whether the cross products' images are removed (``trim_crosses``);
         nothing is folded into the acquisition after that."""
@@ -367,6 +378,10 @@ class AcquisitionStore:
             # a masked feed is no partner in the coherence (reduce.fold_file);
             # an index without the key is from before 2026-11-14 and keeps them
             self.index["partners"] = "unmasked"
+            # neither is an element that is not a dish of the array (an RFI
+            # antenna), and the array's median leaves it out; an index
+            # without the key is from before 2026-12-18 and counts every one
+            self.index["off_array"] = [int(e) for e in axes.off_array]
             self.index["coarse_bytes"] = 0
             self.index["matrix_bytes"] = 0
             self.index["coarse_times_bytes"] = 0
@@ -604,10 +619,10 @@ class AcquisitionStore:
             done_rows = int(self.index.get("coarse_rows", 0))
             array_state = None
             if array_rec and int(array_rec.get("rows", 0)) == done_rows * r:
-                array_state = wfpng.append(self.array_path, array_levels(coh),
+                array_state = wfpng.append(self.array_path, self._array_levels(coh),
                                            wfpng.WfState.from_dict(array_rec), level=level)
             elif not array_rec and done_rows == 0:
-                array_state = wfpng.create(self.array_path, array_levels(coh),
+                array_state = wfpng.create(self.array_path, self._array_levels(coh),
                                            pal_default, level=level)
             full_state = None
             if full_rec is not None:
@@ -665,7 +680,7 @@ class AcquisitionStore:
         try:
             stack = np.stack([wfpng.read(self.coherence_path(e))[0][:rows]
                               for e in range(len(elements))])
-            st = wfpng.create(self.array_path, array_levels(stack), wfpng.palette(), level=level)
+            st = wfpng.create(self.array_path, self._array_levels(stack), wfpng.palette(), level=level)
         except (OSError, ValueError) as e:
             log.warning("%s: array coherence not rebuilt (%s)", self.path, e)
             return False

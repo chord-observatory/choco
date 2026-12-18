@@ -739,3 +739,36 @@ def test_array_levels_are_the_median_over_elements_with_data():
     assert out.shape == (1, 2) and out[0, 0] == 20 and out[0, 1] == wfpng.MISSING
     # an even count takes the lower middle
     assert R.array_levels(np.array([[[10]], [[40]]], np.uint8))[0, 0] == 10
+
+
+def test_an_element_off_the_array_is_no_partner_and_not_in_the_median(tmp_path):
+    path = tmp_path / "v.h5"
+    make_file(path)
+    with h5py.File(path, "a") as f:                 # element 1 is an RFI antenna
+        f["index_map"].create_dataset("type", data=np.array([0, 1, 0, 0], np.int32))
+    ax = R.read_axes(path)
+    assert ax.off_array == [1]
+    sel, _ = R.select(ax, {"autos": True})
+    # its autocorrelation keeps a scale of its own
+    assert R.auto_groups(sel, ax.labels) == [[0, 1], [2, 3]]
+    assert R.auto_groups(sel, ax.labels, ax.off_array) == [[2, 3]]
+    spec = R.overview_spec(ax, sel, 2, array_full=True)
+    lo, hi = R.scale_from_sample(R.sample_magnitudes(path, sel))
+    _, plain = R.fold_file(path, lo, hi, sel=sel, axes=ax, overview=spec)
+    _, ov = R.fold_file(path, lo, hi, sel=sel, axes=ax, overview=spec, off_array=ax.off_array)
+    with h5py.File(path) as f:
+        mag = np.abs(f["vis"][()])
+    auto = {0: 0, 1: 4, 2: 7, 3: 9}
+    pairs = {(a, b): p for p, (a, b) in enumerate(zip(ax.input_a, ax.input_b))}
+
+    def co(e, b, sl=np.s_[0:16, :]):
+        return mag[:, pairs[min(e, b), max(e, b)], :][sl] / np.sqrt(mag[:, auto[e], :][sl] * mag[:, auto[b], :][sl])
+
+    for e in range(4):                              # each one's mean over the array's feeds
+        want = np.mean([co(e, b) for b in (0, 2, 3) if b != e])
+        assert ov.coherence[e, 0, 0] == pytest.approx(want, rel=1e-4)
+    assert ov.coherence[0, 0, 0] != pytest.approx(plain.coherence[0, 0, 0], rel=1e-6)
+    np.testing.assert_array_equal(ov.matrix, plain.matrix)
+    # the array at channel 5, bin 3: the median (the lower middle) of elements 0, 2, 3
+    each = sorted(np.mean([co(e, b, np.s_[5, 3]) for b in (0, 2, 3) if b != e]) for e in (0, 2, 3))
+    assert ov.array[3, 5] == R.quantize_unit(np.array([each[1]]))[0]

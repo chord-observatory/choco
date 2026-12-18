@@ -59,7 +59,11 @@ per chunk and file): per product the mean |V| over each cell
 (`coarse.dat`; any product renders on request as a waterfall at cell
 resolution), per element the mean over its partners of
 |V_ab| / √(V_aa V_bb) per cell (`co_eNNNN.png`; a feed kotekan masked is
-not a partner, in acquisitions started from 2026-11-14), and per band the same
+not a partner, in acquisitions started from 2026-11-14; neither is an
+element that is not a dish of the array, an RFI antenna by
+`index_map/type`, from 2026-12-18: it is left out of the array's coherence
+below, its own image is its coherence with the array's feeds, and its
+autocorrelation has a scale of its own), and per band the same
 coherence as an element × element matrix, one frame per file (`matrix.dat`; the matrix page steps through them and a
 click on a cell opens that product).  Coherence is an amplitude mean,
 not a coherent sum — the sky rotates through the fringes of a long

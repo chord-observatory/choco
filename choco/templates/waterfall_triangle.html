@@ -82,6 +82,8 @@ table.tri a:focus-visible { outline: 2px solid var(--pico-primary, #1c5a5c);
 .dg .cell img { width: 100%; height: var(--imgh, 4.2em); display: block; object-fit: fill;
                 image-rendering: pixelated; background: var(--surface); }
 .dg .cell .none { height: var(--imgh, 4.2em); background: var(--surface); }
+.dg-other { margin: -0.6em 0 1.2em 1.6em; }
+.dg-other img { height: 4.2em; object-fit: fill; }
 .dg-note { font-size: 0.78em; color: var(--pico-muted-color); margin: -0.8em 0 1.2em; }
 /* One grid at a time: autocorrelations or coherence, chosen by radio tabs. */
 .dg-tabs { margin: 0 0 1.2em; }
@@ -171,7 +173,7 @@ table.tri a:focus-visible { outline: 2px solid var(--pico-primary, #1c5a5c);
     <div class="ar-key">
         {%- if sheet.gradient %}<span>0.001</span><span class="bar" style="background: {{ sheet.gradient }}"></span><span>1</span>{% endif %}
         <span>· per {{ A.cell }}, the median over all feeds of their coherence with the
-        array{% if sheet.partners_unmasked %} (a masked feed is not a partner){% endif %} · frequency across{% if A.freq_axis.unit == 'MHz' %} (MHz){% endif %}, time down
+        array{% if sheet.partners_unmasked %} (a masked feed is not a partner){% endif %}{% if sheet.off_array %}, without {{ sheet.off_array | join(', ') }}{% endif %} · frequency across{% if A.freq_axis.unit == 'MHz' %} (MHz){% endif %}, time down
         ({{ A.time_axis.unit }}) · black: no data{% if A.full %} · click for every channel and bin{% endif %}</span>
     </div>
 </div>
@@ -235,19 +237,43 @@ table.tri a:focus-visible { outline: 2px solid var(--pico-primary, #1c5a5c);
 </div>
 {%- endmacro %}
 
+{#- the inputs that are no dish of the grid: an RFI antenna #}
+{%- macro other_feeds(kind, view) %}
+{%- set feeds = G.other | selectattr(kind) | list %}
+{%- if feeds %}
+<div class="strip dg-other">
+    {%- for f in feeds %}
+    <figure>
+        <a href="{{ request.script_root }}{{ f[view] }}" title="{{ f.label }}">
+            <img src="{{ request.script_root }}{{ f[kind] }}" loading="lazy" decoding="async" alt="{{ f.label }}"
+                 onerror="this.style.visibility='hidden'"></a>
+        <figcaption>{{ f.label }}</figcaption>
+    </figure>
+    {%- endfor %}
+</div>
+{%- endif %}
+{%- endmacro %}
+
 <h3>Per feed</h3>
 <div class="dg-tabs">
     <input type="radio" name="dg-tab" id="dg-auto" value="autocorrelations" checked><label for="dg-auto">Autocorrelations</label>
     <input type="radio" name="dg-tab" id="dg-co" value="coherence"><label for="dg-co">Coherence</label>
     <div class="dg-pane dg-pane-auto">
         {{ dish_grid('auto', 'auto_view') }}
+        {{ other_feeds('auto', 'auto_view') }}
         <p class="dg-note">Each dish: X left, Y right; frequency across, time down.  Click for the full waterfall,
-            with the feed's mask, the RFI mask and the lost channels beside it, row for row.</p>
+            with the feed's mask, the RFI mask and the lost channels beside it, row for row.
+            {%- if G.other %}  Below the grid: the inputs that are not a dish of it
+            {%- if sheet.off_array %}, each on a scale of its own{% endif %}.{% endif %}</p>
     </div>
     <div class="dg-pane dg-pane-co">
         {{ dish_grid('co', 'co_view') }}
+        {{ other_feeds('co', 'co_view') }}
         <p class="dg-note">Each dish: X left, Y right.  Each image: frequency across, one row per file; the feed's
-            coherence with the array on the same scale as above.  Click for the image with axes and the feed's mask.</p>
+            coherence with the array on the same scale as above.  Click for the image with axes and the feed's mask.
+            {%- if G.other %}  Below the grid: the inputs that are not a dish of it
+            {%- if sheet.off_array %}, each one's coherence with the array's feeds; they are not
+            in the array's coherence and not a partner of any feed{% endif %}.{% endif %}</p>
     </div>
 </div>
 <script>

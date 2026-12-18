@@ -1021,6 +1021,7 @@ def coherence_view_context(store, root: str, acq: str, name: str, index: dict,
         "gradient": palette_gradient(head["palette"] if head else None),
         "n_files": len(index.get("files") or []),
         "partners_unmasked": index.get("partners") == "unmasked",
+        "off_array": [label(x) for x in index.get("off_array") or [] if isinstance(x, int)],
     }
 
 
@@ -1485,6 +1486,9 @@ def sheet_context(store, root: str, acq: str, node_versions: dict | None = None,
         "grid": grid, "last_when": when,
         "gains_divided": index.get("gains") == "divided",
         "partners_unmasked": index.get("partners") == "unmasked",
+        # the labels of the elements the job kept out of the array's coherence
+        "off_array": [labels[e] for e in index.get("off_array") or []
+                      if isinstance(e, int) and 0 <= e < n],
         "ratio_labels": _RATIO_LABELS,
         "gradient": palette_gradient(store.palette(root, acq), direction="to right"),
         "streams": _stream_table(store.diag(root, acq) or [], node_versions or {}, zone),

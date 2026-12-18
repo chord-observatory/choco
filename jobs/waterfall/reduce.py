@@ -46,7 +46,7 @@ log = logging.getLogger("waterfall.reduce")
 
 from choco import n2file  # noqa: E402
 from choco.acqtree import product_name  # noqa: E402
-from choco.dishlabels import dish_table, find_key  # noqa: E402
+from choco.dishlabels import DISH_ARRAY, DISH_TYPE_CODES, dish_table, find_key  # noqa: E402
 
 
 def _element_labels(f) -> list:
@@ -72,6 +72,19 @@ def _element_labels(f) -> list:
     except ValueError as exc:
         log.warning("%s; storing element indices instead of labels", exc)
         return []
+
+
+def _off_array(f, n_elements: int) -> list[int]:
+    """The elements that are not main-array dishes: ``index_map/type``
+    (kotekan's ``DishType`` per element) other than ``ArrayDish``, so an
+    RFI-monitor antenna and an unpopulated slot.  Empty for a file without
+    the table, or with one that is not per element."""
+    if "index_map/type" not in f:
+        return []
+    kinds = np.asarray(f["index_map/type"][()]).reshape(-1)
+    if kinds.shape[0] != n_elements:
+        return []
+    return [int(e) for e in np.flatnonzero(kinds != DISH_TYPE_CODES[DISH_ARRAY])]
 
 
 #: Frequency rows per streamed block, a multiple of the 16-row chunk.
@@ -102,6 +115,8 @@ class Axes:
     freq_mhz: np.ndarray
     labels: list = field(default_factory=list)
     times_ns: np.ndarray = None
+    #: Elements that are not main-array dishes (:func:`_off_array`).
+    off_array: list = field(default_factory=list)
 
     chunk_rows: int = DEFAULT_CHUNK_ROWS
     #: Fine channels per coarse channel (kotekan's upchannelization factor;
@@ -155,6 +170,7 @@ def read_axes(path) -> Axes:
             freq_mhz=f["index_map/freq"]["centre"][:].astype(float),
             labels=_element_labels(f),
             times_ns=times,
+            off_array=_off_array(f, n_elements),
             chunk_rows=int(vis.chunks[0]) if vis.chunks else DEFAULT_CHUNK_ROWS,
             upchan=(int(f["index_map/freq_upchan_index"][:].max()) + 1
                     if "index_map/freq_upchan_index" in f else 1),
@@ -459,14 +475,18 @@ class FileOverview:
     array: np.ndarray | None = None   # (n_time, n_freq) uint8 quantize_unit levels, with array_full
 
 
-def _incidence(n_el: int, input_a: np.ndarray, input_b: np.ndarray) -> np.ndarray:
+def _incidence(n_el: int, input_a: np.ndarray, input_b: np.ndarray,
+               on_array: np.ndarray | None = None) -> np.ndarray:
     """``(n_el, n_prod)`` float32: 1 where the product is a cross product of
-    the element."""
+    the element with a partner; with ``on_array`` (bool per element) only
+    an element of the array is a partner."""
     m = np.zeros((n_el, input_a.shape[0]), np.float32)
     cross = input_a != input_b
     p = np.flatnonzero(cross)
-    m[input_a[p], p] = 1.0
-    m[input_b[p], p] = 1.0
+    if on_array is None:
+        on_array = np.ones(n_el, bool)
+    m[input_a[p], p] = on_array[input_b[p]]
+    m[input_b[p], p] = on_array[input_a[p]]
     return m
 
 
@@ -721,15 +741,18 @@ def scale_from_sample(sample: np.ndarray, pct=(0.5, 99.5),
     return lo, hi
 
 
-def auto_groups(sel: Selection, labels) -> list[list[int]]:
+def auto_groups(sel: Selection, labels, off_array=()) -> list[list[int]]:
     """The selected autocorrelations by polarization (the label's last
     letter): each group shares one scale and one palette, so the feeds'
     levels compare across images.  Empty without labels, since an index
-    alone does not say the polarization."""
+    alone does not say the polarization.  An ``off_array`` element (an
+    RFI antenna) is in no group: its level is not a dish's, and it keeps
+    a scale of its own."""
     labels = [str(lbl) for lbl in (labels or [])]
+    off = {int(e) for e in off_array}
     groups: dict[str, list[int]] = {}
     for p, (a, b) in enumerate(zip(sel.input_a, sel.input_b)):
-        if a == b and 0 <= a < len(labels):
+        if a == b and 0 <= a < len(labels) and int(a) not in off:
             groups.setdefault(labels[a][-1:], []).append(p)
     return [g for _, g in sorted(groups.items()) if len(g) > 1]
 
@@ -794,7 +817,8 @@ def fold_file(path, lo: np.ndarray, hi: np.ndarray, out: np.ndarray | None = Non
               sel: Selection | None = None, axes: Axes | None = None,
               overview: OverviewSpec | None = None,
               gains: np.ndarray | None = None,
-              unmasked: bool = False) -> tuple[np.ndarray, FileOverview | None]:
+              unmasked: bool = False,
+              off_array=()) -> tuple[np.ndarray, FileOverview | None]:
     """One pass over the file: the selected products' pixels and, with an
     ``overview``, the three cubes of :class:`OverviewSpec`.  ``gains``
     (:func:`gain_weights`) divides the gains out of the pixels and the
@@ -805,7 +829,10 @@ def fold_file(path, lo: np.ndarray, hi: np.ndarray, out: np.ndarray | None = Non
     F-engine's own lines (multiples of 12.5 MHz on the 2026-11-13 files)
     correlate between such inputs and stood in every feed's mean.  A
     masked feed keeps its own coherence, with its unmasked partners, and
-    the matrix keeps every pair.
+    the matrix keeps every pair.  ``off_array`` lists the elements that
+    are not dishes of the array (an RFI antenna): such an element is no
+    partner either and is left out of the array's median, and its own
+    coherence is its mean over the array's feeds.
 
     With an overview the pass reads one chunk at a time with every
     product in it (the overview needs them all); without, the selected
@@ -837,7 +864,9 @@ def fold_file(path, lo: np.ndarray, hi: np.ndarray, out: np.ndarray | None = Non
         has_auto = (auto_of[axes.input_a] >= 0) & (auto_of[axes.input_b] >= 0)
         a_auto = np.where(has_auto, auto_of[axes.input_a], 0)
         b_auto = np.where(has_auto, auto_of[axes.input_b], 0)
-        inc = _incidence(n_el, axes.input_a, axes.input_b)       # (n_el, n_prod)
+        on_array = np.ones(n_el, bool)
+        on_array[[int(e) for e in off_array]] = False
+        inc = _incidence(n_el, axes.input_a, axes.input_b, on_array)   # (n_el, n_prod)
         r = int(overview.rows_per_file)
         parts = overview.parts(n_time)
         coarse = np.full((r, n_pf, overview.n_chunk), np.nan, np.float32)
@@ -860,7 +889,8 @@ def fold_file(path, lo: np.ndarray, hi: np.ndarray, out: np.ndarray | None = Non
                     masked &= valid[axes.stream_rows, None, :]          # no frame, no mask
                 # each masked feed's cross products and the feed at their other end
                 cross = axes.input_a != axes.input_b
-                for e in np.flatnonzero(masked.any(axis=(0, 2))):
+                # (a feed off the array is in no mean to begin with)
+                for e in np.flatnonzero(masked.any(axis=(0, 2)) & on_array):
                     p = np.flatnonzero(cross & ((axes.input_a == e) | (axes.input_b == e)))
                     partners[int(e)] = (p, np.where(axes.input_a[p] == e, axes.input_b[p],
                                                     axes.input_a[p]))
@@ -938,7 +968,7 @@ def fold_file(path, lo: np.ndarray, hi: np.ndarray, out: np.ndarray | None = Non
                 # over the elements of each one's mean over its partners
                 with np.errstate(invalid="ignore", divide="ignore"):
                     each = np.where(ecnt > 0, esum / np.maximum(ecnt, 1), np.nan)
-                array[:, i:i + nc] = array_levels(quantize_unit(each).transpose(0, 2, 1))
+                array[:, i:i + nc] = array_levels(quantize_unit(each[on_array]).transpose(0, 2, 1))
     if overview is None:
         return out, None
     # the matrix: band means of |V_ab| normalized by the band means of the autos

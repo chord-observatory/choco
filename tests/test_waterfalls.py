@@ -1125,6 +1125,25 @@ class TestSheet:
         assert feeds["A01X"]["auto_view"].endswith("/view/wf_e0000xe0000.png")
         assert ctx["array"]["src"].endswith("/array/co_array.png") and ctx["array"]["rows"] == 3
 
+    def test_an_input_off_the_grid_is_drawn_below_it(self, tmp_path, sh_images):
+        path = sh_images / "subset" / SH_ACQ
+        index = json.loads((path / "index.json").read_text())
+        index["labels"] = ["A01X", "RFIA1X", "B01X", "A01Y", "RFIA1Y", "B01Y"]
+        index["off_array"] = [1, 4]
+        (path / "index.json").write_text(json.dumps(index))
+        from choco.waterfalls import sheet_context
+        ctx = sheet_context(WaterfallStore(sh_images, ttl_s=0), "subset", SH_ACQ, tz="UTC")
+        assert [f["label"] for f in ctx["grid"]["other"]] == ["RFIA1X", "RFIA1Y"]
+        assert ctx["grid"]["other"][0]["co"].endswith("/e0001/co_e0001.png")
+        assert ctx["off_array"] == ["RFIA1X", "RFIA1Y"]
+        with _app(tmp_path, sh_images).test_client() as client:
+            login(client)
+            body = client.get(f"/files/subset/{SH_ACQ}/triangle").data.decode()
+            assert "dg-other" in body and "<figcaption>RFIA1X</figcaption>" in body
+            assert "without RFIA1X, RFIA1Y" in body
+            body = client.get(f"/waterfall/subset/{SH_ACQ}/view/co_array.png").data.decode()
+            assert "RFIA1X, RFIA1Y are not of the array" in body
+
     def test_streams_name_nodes_and_count_steps_out(self, sh_store):
         from choco.waterfalls import sheet_context
         st = sheet_context(sh_store, "subset", SH_ACQ, node_versions={"cx52": "+1242"}, tz="UTC")["streams"]

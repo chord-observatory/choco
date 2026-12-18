@@ -343,7 +343,7 @@ def process_acquisition(root: dict, acq: str, cfg: dict, budget: int,
             if int(np.isfinite(lo).sum()) == 0:
                 drop(os.path.basename(path), "no product has usable data")
                 continue
-            groups = R.auto_groups(sel, axes.labels)
+            groups = R.auto_groups(sel, axes.labels, axes.off_array)
             lo, hi = R.pool_scale(sample, lo, hi, groups)
             scaled = (path, axes, sel, lo, hi, gains is not None, groups, shape)
             break
@@ -406,7 +406,8 @@ def process_acquisition(root: dict, acq: str, cfg: dict, budget: int,
             buf = np.empty((sel.n_prod, axes.n_time, sel.n_freq), np.uint8)
         try:
             _, overview = R.fold_file(path, lo, hi, out=buf, sel=sel, axes=axes, overview=spec,
-                                      gains=gains, unmasked=store.partners_unmasked)
+                                      gains=gains, unmasked=store.partners_unmasked,
+                                      off_array=store.off_array)
             try:
                 diag = R.read_diag(path, axes)
             except (KeyError, ValueError, TypeError) as exc:

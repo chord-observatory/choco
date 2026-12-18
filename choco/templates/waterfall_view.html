@@ -98,6 +98,10 @@
     {%- if partners_unmasked %}
     A masked feed is not a partner.
     {%- endif %}
+    {%- if off_array %}
+    {{ off_array | join(', ') }} {{ 'is' if off_array | length == 1 else 'are' }} not of the array:
+    not a partner, and not in the array's coherence.
+    {%- endif %}
     Frequency across{% if freq_axis.unit == 'MHz' %} in MHz{% else %} in channel index{% endif %},
     time down{% if time_axis.unit == 'scanline' %} in scanline number{% else %} in local time ({{ time_axis.unit }}){% endif %};
     black is missing data.

@@ -461,6 +461,23 @@ at the end of a run: a backfill run of 40 files (about 4 min each at 128
 elements) otherwise showed no autocorrelation thumbnails for over two
 hours.
 
+**An RFI antenna is not of the array (2026-12-18).**  C01's inputs carry
+the RFI antenna RFIA1 since 2026-12-16 (``index_map/type`` 1, kotekan's
+``RFIDish``).  Its autocorrelations and its coherence image were made
+like a dish's, but the acquisition page drew only the labels of the dish
+grid, and the antenna stood among every feed's 127 partners and in the
+array's median.  New acquisitions record the elements whose type is not
+``ArrayDish`` (``off_array`` in the index, from the file that starts
+them).  Such an element is no partner of any feed and is left out of
+``co_array.png`` and ``co_array_full.png``; its own ``co_eNNNN.png`` is
+its mean over the array's feeds (not the antenna's other polarization),
+which is where interference that the dishes also see shows; its
+autocorrelation is in no ``scale_groups`` group, since its level is not
+a dish's.  The matrix and the coarse cube keep every pair.  The page
+draws the inputs off the grid in a row below it, for any acquisition.
+An acquisition started earlier keeps the antenna in its means; remove
+its image directory to draw it again.
+
 **Masked feeds are not partners (2026-11-14).**  Every array coherence
 image of ``acq_20261113_222845`` had lines at multiples of 12.5 MHz
 (the 3200 MHz sample rate over 256).  They are the F-engine's own, on
