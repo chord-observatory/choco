@@ -225,7 +225,12 @@ holds it is an administrator; the trigger secret opens one route.
 What choco decides (``choco.trigger``): the seven fields exactly, typed
 and bounded, and kotekan's optional ``beamformed`` and ``beams``
 (2026-12-13, for the dumps of the formed beams: a bool, and distinct
-beam numbers); a start inside a window around now; ``file_path`` replaced
+beam numbers), or ``target`` in place of the two (2026-12-18: a tracking
+target's name, which choco turns into the beam the tracking job holds on
+it, because a beam number means another source every few hours and only
+choco knows which; ``no_beam`` when the window is closed), and the event's
+``ra_deg`` with ``dec_deg`` (ICRS, for the record and the plot; never sent
+to kotekan); a start inside a window around now; ``file_path`` replaced
 by ``<sender>/YYYY/MM/DD/event_<id>``, because kotekan's handler only
 strips trailing slashes before using it as a directory; one forward per
 ``event_id``, remembered in the record across restarts.  The

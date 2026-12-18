@@ -287,7 +287,10 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   **and** `baseband_trigger.secret`, which must differ from the sign-in
   secret and opens nothing else; unconfigured, the route is a 404.  The
   body is parsed strictly and rebuilt, never passed on as received, and
-  `file_path` is always choco's (kotekan joins it into a path).  The
+  `file_path` is always choco's (kotekan joins it into a path).  A
+  `target` becomes the beam the tracking job holds on it now, and it and
+  the event's position stay choco's: the nodes get
+  `trigger.kotekan_request`, never the record's request.  The
   request goes straight to the nodes, not through their queues (a late
   trigger is useless), and only to a node the worker last saw running
   and that is not in maintenance: `/baseband` is fatal to an idle

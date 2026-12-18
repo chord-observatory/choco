@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .observatory import KDM_S, REF_FREQ_MHZ
+from .tracking import NAME_RE
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,12 @@ FIELDS = ("event_id", "start_unix_seconds", "start_unix_nano", "duration_nano",
           "dm", "dm_error", "file_path")
 #: kotekan's optional fields: ``beamformed`` asks for the formed beams in
 #: place of the inputs, ``beams`` for some of them (default all).
-OPTIONAL_FIELDS = ("beamformed", "beams")
+OPTIONAL_FIELDS = ("beamformed", "beams", "target", "ra_deg", "dec_deg")
+#: choco's own fields: ``target`` names a tracking target and stands for
+#: ``beamformed`` with the beam that is on it now; ``ra_deg`` and
+#: ``dec_deg`` are the event's ICRS position in degrees, for the record
+#: and the plot.  kotekan does not get them (:func:`kotekan_request`).
+CHOCO_FIELDS = ("target", "ra_deg", "dec_deg")
 #: The most beams one request may list.
 MAX_BEAMS = 64
 
@@ -60,7 +66,7 @@ SCHEDULED_SENDER = "scheduled"
 #: ``/metrics`` counts each from zero, so the first one after a start is
 #: an increase and not a new series (a rule on ``increase()`` sees it).
 RESULTS = ("forwarded", "malformed", "out_of_range", "unknown_sender",
-           "outside_window", "duplicate", "too_soon", "daily_limit", "beam_limit")
+           "outside_window", "duplicate", "too_soon", "daily_limit", "beam_limit", "no_beam")
 
 DEFAULTS = {
     "peer": None,
@@ -210,9 +216,24 @@ def beam_targets(cfg: dict, req: dict, held) -> list[str]:
     of the inputs."""
     if not req.get("beamformed"):
         return []
-    names = {b.get("slot"): name for name, b in held.items() if isinstance(b, dict)} \
-        if isinstance(held, dict) else {}
+    names = {slot: name for name, slot in held_slots(cfg, held).items()}
     return [names.get(n, f"beam {n}") for n in req.get("beams", range(cfg["beams"]))]
+
+
+def held_slots(cfg: dict, held) -> dict[str, int]:
+    """The beam number of each name in the tracking job's *held* (its
+    state's ``beams``), for those that have one of kotekan's beams."""
+    if not isinstance(held, dict):
+        return {}
+    return {name: b["slot"] for name, b in held.items()
+            if isinstance(b, dict) and isinstance(b.get("slot"), int)
+            and not isinstance(b["slot"], bool) and 0 <= b["slot"] < cfg["beams"]}
+
+
+def kotekan_request(req: dict) -> dict:
+    """*req* as kotekan's ``POST /baseband`` takes it: without choco's
+    own fields."""
+    return {k: v for k, v in req.items() if k not in CHOCO_FIELDS}
 
 
 def authorized(cfg: dict, remote_addr: str | None, supplied: str | None) -> bool:
@@ -264,14 +285,19 @@ def _number(body: dict, key: str, low: float, high: float) -> float:
 
 
 def parse_request(data: bytes, cfg: dict, sender: str, now: float,
-                  scheduled: bool = False) -> dict:
+                  scheduled: bool = False, held=None) -> dict:
     """The request to forward, rebuilt from *data*, or :class:`Refused`.
 
     Exactly kotekan's seven fields, each of its type and inside the
     configured limits, and optionally ``beamformed`` (true or false) and
-    with it ``beams`` (distinct beam numbers, at most ``MAX_BEAMS``); the start inside the window around *now* (kotekan
-    reads a negative start as "now", which a relayed trigger never
-    means).  ``file_path`` becomes ``<sender>/YYYY/MM/DD/event_<id>``
+    with it ``beams`` (distinct beam numbers, at most ``MAX_BEAMS``); the
+    start inside the window around *now* (kotekan reads a negative start
+    as "now", which a relayed trigger never means).  ``target`` in place
+    of ``beams`` names a tracking target: the request becomes one for the
+    beam that the tracking job's *held* (its state's ``beams``) has on it,
+    or is refused as ``no_beam``.  ``ra_deg`` with ``dec_deg`` is the
+    event's ICRS position, kept with the request and not sent to kotekan
+    (:func:`kotekan_request`).  ``file_path`` becomes ``<sender>/YYYY/MM/DD/event_<id>``
     from the start time.  A dump larger than choco would ever forward
     (:func:`dump_bytes` past ``max_gb_per_day``, or for the beams
     ``max_backlog_gb``) is ``out_of_range``.  *scheduled* is choco's own
@@ -304,11 +330,17 @@ def parse_request(data: bytes, cfg: dict, sender: str, now: float,
         raise Refused("malformed", "file_path must be plain names (letters, digits, - and _) "
                                    "separated by /")
 
-    beamformed = body.get("beamformed", False)
+    target = body.get("target")
+    beamformed = body.get("beamformed", target is not None)
     if not isinstance(beamformed, bool):
         raise Refused("malformed", "beamformed must be true or false")
     beams = body.get("beams")
-    if beams is not None:
+    if "target" in body:
+        if not isinstance(target, str) or not NAME_RE.match(target):
+            raise Refused("malformed", "target must be the name of a tracking target")
+        if not beamformed or beams is not None:
+            raise Refused("malformed", "target stands for beamformed and beams: send neither")
+    elif beams is not None:
         if not beamformed:
             raise Refused("malformed", "beams needs beamformed")
         if not isinstance(beams, list) or not 1 <= len(beams) <= MAX_BEAMS:
@@ -317,6 +349,17 @@ def parse_request(data: bytes, cfg: dict, sender: str, now: float,
         if len(set(beams)) != len(beams):
             raise Refused("malformed", "beams names a beam twice")
 
+    position = None
+    if "ra_deg" in body or "dec_deg" in body:
+        if not ("ra_deg" in body and "dec_deg" in body):
+            raise Refused("malformed", "ra_deg and dec_deg go together")
+        position = (_number(body, "ra_deg", 0.0, 360.0), _number(body, "dec_deg", -90.0, 90.0))
+
+    if target is not None:
+        slot = held_slots(cfg, held).get(target)
+        if slot is None:
+            raise Refused("no_beam", f"no tracking beam is on {target} now")
+        beams = [slot]
     if scheduled and (beams is None or len(beams) != 1):
         raise Refused("malformed", "a scheduled dump is of one beam")
 
@@ -333,6 +376,10 @@ def parse_request(data: bytes, cfg: dict, sender: str, now: float,
         req["beamformed"] = True
     if beams is not None:
         req["beams"] = sorted(beams)
+    if target is not None:
+        req["target"] = target
+    if position is not None:
+        req["ra_deg"], req["dec_deg"] = position
     size_gb = dump_bytes(cfg, req) / 1e9
     limit_gb = min(cfg["max_gb_per_day"], cfg["max_backlog_gb"] if beamformed else math.inf)
     if size_gb > limit_gb:
@@ -516,8 +563,9 @@ def summarize(rec: dict) -> dict:
     files, and the ``files`` they named (each reply is kotekan's, an
     entry per frequency it will send; of a beam dump, the frequencies:
     the receiver writes them into fewer files), whether it asked for the
-    ``beamformed`` dump and its ``beams`` (None for all).  A field the
-    record lacks or has in an odd form is None."""
+    ``beamformed`` dump and its ``beams`` (None for all), the ``target``
+    it named, and the event's ``ra_deg`` and ``dec_deg`` (ICRS).  A field
+    the record lacks or has in an odd form is None."""
     try:
         unix = datetime.fromisoformat(rec.get("time")).timestamp()
     except (TypeError, ValueError):
@@ -529,6 +577,7 @@ def summarize(rec: dict) -> dict:
     dm, duration = request.get("dm"), request.get("duration_nano")
     dm_error = request.get("dm_error")
     beams = request.get("beams")
+    target, ra, dec = (request.get(k) for k in CHOCO_FIELDS)
     seconds, nano = request.get("start_unix_seconds"), request.get("start_unix_nano")
 
     def number(x):
@@ -550,4 +599,7 @@ def summarize(rec: dict) -> dict:
         "files": sum(len(r) for r in replies),
         "beamformed": request.get("beamformed") is True,
         "beams": beams if isinstance(beams, list) and all(map(integer, beams)) else None,
+        "target": target if isinstance(target, str) else None,
+        "ra_deg": float(ra) if number(ra) and number(dec) else None,
+        "dec_deg": float(dec) if number(ra) and number(dec) else None,
     }

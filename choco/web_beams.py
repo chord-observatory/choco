@@ -229,14 +229,11 @@ def api_triggers():
     return {"forwards": list(_trigger_log().forwards.values())}
 
 
-def _trigger_targets(cfg: dict, req: dict) -> list[str]:
-    """The targets whose dumps *req* counts as (``trigger.beam_targets``),
-    from the beams the tracking job holds now."""
-    if not req.get("beamformed"):
-        return []
+def _held_beams():
+    """The beams the tracking job holds now: its state's ``beams``."""
     svc = _service_registry().get("tracking") or {}
     state = read_state_json(svc.get("state_file")) if svc.get("state_file") else None
-    return trigger.beam_targets(cfg, req, (state or {}).get("beams"))
+    return (state or {}).get("beams")
 
 
 @bp.route("/trigger/baseband", methods=["POST"])
@@ -263,12 +260,14 @@ def trigger_baseband():
         log.record("malformed", sender=sender, error="body too large")
         return {"error": "body too large"}, 413
     try:
-        req = trigger.parse_request(request.get_data(cache=False), cfg, sender, time.time())
+        held = _held_beams()
+        req = trigger.parse_request(request.get_data(cache=False), cfg, sender, time.time(),
+                                    held=held)
     except trigger.Refused as e:
         logger.warning(f"baseband trigger from {sender!r} refused ({e.reason}): {e}")
         log.record(e.reason, sender=sender, error=str(e))
         return {"error": str(e)}, 400
-    return _forward_trigger(cfg, log, sender, req, _trigger_targets(cfg, req))
+    return _forward_trigger(cfg, log, sender, req, trigger.beam_targets(cfg, req, held))
 
 
 @bp.route("/api/trigger/scheduled", methods=["POST"])
@@ -288,9 +287,10 @@ def trigger_scheduled():
     log = _trigger_log()
     sender = trigger.SCHEDULED_SENDER
     try:
+        held = _held_beams()
         req = trigger.parse_request(request.get_data(cache=False), cfg, sender, time.time(),
-                                    scheduled=True)
-        targets = _trigger_targets(cfg, req)
+                                    scheduled=True, held=held)
+        targets = trigger.beam_targets(cfg, req, held)
         if targets[0] == f"beam {req['beams'][0]}":
             raise trigger.Refused("out_of_range", f"beam {req['beams'][0]} is on no target")
     except trigger.Refused as e:
@@ -325,8 +325,9 @@ def _forward_trigger(cfg: dict, log, sender: str, req: dict, targets: list[str])
     replies: dict[str, dict | None] = {}
 
     def one(node):
-        replies[node.key] = node.trigger_baseband(req, cfg["node_timeout_s"])
+        replies[node.key] = node.trigger_baseband(body, cfg["node_timeout_s"])
 
+    body = trigger.kotekan_request(req)
     gevent.joinall([gevent.spawn(one, n) for n in nodes])
     accepted = sorted(key for key, reply in replies.items() if reply is not None)
     if scheduled:

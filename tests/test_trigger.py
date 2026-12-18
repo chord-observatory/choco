@@ -83,6 +83,44 @@ class TestParseRequest:
         assert _parse(beamformed=True)["beamformed"] is True
         assert "beamformed" not in _parse(beamformed=False)
 
+    def test_a_target_stands_for_its_beam(self):
+        held = {"B0531+21": {"slot": 9}, "fence 0": {"slot": 0, "fixed": [180.0, 60.9]}}
+        req = trigger.parse_request(json.dumps({**BODY, "target": "B0531+21"}).encode(),
+                                    CFG, "chime", NOW, held=held)
+        assert (req["beamformed"], req["beams"], req["target"]) == (True, [9], "B0531+21")
+        assert trigger.kotekan_request(req) == {
+            **BODY, "file_path": req["file_path"], "beamformed": True, "beams": [9]}
+        assert trigger.beam_targets(CFG, req, held) == ["B0531+21"]
+
+    @pytest.mark.parametrize("held", [None, {}, {"B0531+21": {"slot": 16}}, {"Crab": {"slot": 1}}])
+    def test_a_target_without_a_beam_is_refused(self, held):
+        with pytest.raises(trigger.Refused) as e:
+            trigger.parse_request(json.dumps({**BODY, "target": "B0531+21"}).encode(),
+                                  CFG, "chime", NOW, held=held)
+        assert e.value.reason == "no_beam"
+
+    @pytest.mark.parametrize("change", [
+        {"target": 9}, {"target": ""}, {"target": "a/b"}, {"target": None},
+        {"target": "B0531+21", "beams": [9]}, {"target": "B0531+21", "beamformed": False},
+        {"ra_deg": 83.6}, {"dec_deg": 22.0}, {"ra_deg": "83.6", "dec_deg": 22.0},
+        {"ra_deg": True, "dec_deg": 22.0},
+    ])
+    def test_a_bad_target_or_position_is_malformed(self, change):
+        with pytest.raises(trigger.Refused) as e:
+            _parse(**change)
+        assert e.value.reason == "malformed"
+
+    def test_a_position_is_kept_and_not_sent(self):
+        req = _parse(ra_deg=83.6331, dec_deg=-22)
+        assert (req["ra_deg"], req["dec_deg"]) == (83.6331, -22.0)
+        assert trigger.kotekan_request(req) == {**BODY, "file_path": req["file_path"]}
+        brief = trigger.summarize({"request": req})
+        assert (brief["ra_deg"], brief["dec_deg"], brief["target"]) == (83.6331, -22.0, None)
+        for change in ({"ra_deg": 360.5, "dec_deg": 0}, {"ra_deg": 0, "dec_deg": 91}):
+            with pytest.raises(trigger.Refused) as e:
+                _parse(**change)
+            assert e.value.reason == "out_of_range"
+
     @pytest.mark.parametrize("change", [
         {"beams": [0]}, {"beamformed": False, "beams": [0]}, {"beamformed": "yes"},
         {"beamformed": 1}, {"beamformed": True, "beams": []},
@@ -477,6 +515,7 @@ class TestRoute:
         _post(client, body={**BODY, "dm": 1e9})                    # out_of_range
         _post(client, body={**BODY, "start_unix_seconds": 1})      # outside_window
         _post(client, headers={**HEADERS, trigger.SENDER_HEADER: "nobody"})
+        _post(client, body={**BODY, "target": "B0531+21"})         # no_beam
         assert {r["result"] for r in _records(app)} == set(trigger.RESULTS)
 
 
@@ -495,6 +534,28 @@ def on_target(app):
     d = app.config["state_dir"] / "tracking"
     d.mkdir(parents=True)
     (d / "state.json").write_text(json.dumps({"beams": {"B1937+21": {"slot": 10}}}))
+
+
+class TestTarget:
+    @responses.activate
+    def test_a_named_target_gets_its_beam(self, app, client, on_target):
+        _kotekan(app)
+        body = {**BODY, "target": "B1937+21", "ra_deg": 294.9107, "dec_deg": 21.5831}
+        assert _post(client, body=body).status_code == 202
+        sent = json.loads(_sent()[0].request.body)
+        assert sent["beams"] == [10] and sent["beamformed"] is True
+        assert not set(sent) & set(trigger.CHOCO_FIELDS)
+        rec, = _records(app)
+        assert rec["targets"] == ["B1937+21"] and rec["request"]["target"] == "B1937+21"
+        brief = client.get("/api/triggers").get_json()["forwards"][0]
+        assert (brief["target"], brief["beams"], brief["ra_deg"]) == ("B1937+21", [10], 294.9107)
+
+    @responses.activate
+    def test_a_target_whose_beam_is_closed_is_refused(self, app, client, on_target):
+        _kotekan(app)
+        resp = _post(client, body={**BODY, "target": "B0531+21"})
+        assert resp.status_code == 400 and "B0531+21" in resp.get_json()["error"]
+        assert not _sent() and _records(app)[0]["result"] == "no_beam"
 
 
 class TestScheduled:
