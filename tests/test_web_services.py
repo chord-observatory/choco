@@ -286,6 +286,17 @@ class TestServicePage:
         assert rows[4][2] is None and rows[7][2] is None   # ragged last column
         assert element_grid([], set(), {}) == []
 
+    def test_api_bffs_is_the_state_file(self, client, app, tmp_path, jobs):
+        assert client.get("/api/bffs").status_code == 404       # loopback: no login
+        state = {"updated": 1700000077.7, "bad_inputs": ["A02X"],
+                 "flagged_by": {"A02X": ["power"]}, "history": [{"time": 1700000000.0}]}
+        state_file = tmp_path / "bffs-state.json"
+        state_file.write_text(json.dumps(state))
+        _install_state(app, "bffs", state_file)
+        brief = client.get("/api/bffs").get_json()
+        assert brief == {k: v for k, v in state.items() if k != "history"}
+        assert client.get("/api/bffs?history=1").get_json() == state
+
     def test_calibration_detail_from_state_file(self, client, app, tmp_path, jobs):
         login(client)
         state = {"updated": 1700000200.0, "transit_time": 1700000100.0,

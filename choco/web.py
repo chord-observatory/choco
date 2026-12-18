@@ -1188,6 +1188,22 @@ def api_transits():
     return {"health": context["monitor"], "summary": context["summary"], "forecast": monitor.forecast}
 
 
+@bp.route("/api/bffs", methods=["GET"])
+@localhost_or_login_required
+def api_bffs():
+    """The bffs job's ``state.json`` as it is now: the bad feeds, which
+    source flags each and why, and the element axis.  Without
+    ``history`` (every change of the list since the first, megabytes)
+    unless ``?history=1`` asks for it."""
+    svc = _service_registry().get("bffs") or {}
+    state = read_state_json(svc.get("state_file"))
+    if state is None:
+        return {"error": "the bffs job has no state file"}, 404
+    if request.args.get("history") != "1":
+        state = {k: v for k, v in state.items() if k != "history"}
+    return state
+
+
 # --- The X-engine page and a node's pages --------------------------------------
 
 
