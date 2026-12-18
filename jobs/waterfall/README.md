@@ -138,6 +138,17 @@ A file of a divided acquisition without usable gains is skipped (its rows
 would sit on another scale). About 7 s of numpy per 128-element file.
 Acquisitions started before this keep the gains in.
 
+**An upchannelized file has its filter shape divided out too** (fixed per
+acquisition, recorded as `fine_shape` in the index). Such a file resolves
+the inside of each F-engine channel, so every coarse channel shows its
+filter's response: at 8 fine channels the levels are 0.57, 0.76, 0.94, 1,
+1, 0.94, 0.76, 0.57 (measured 2026-12-17), a stripe every 8 channels.
+`reduce.fine_shape` measures the shape on the autocorrelations of the
+acquisition's first file, and the pixels and `coarse.dat` are divided by
+it. This is for the display: the edge channels still hold power that the
+neighbouring coarse channel aliased in. An acquisition started before
+this keeps its stripes; remove its image directory to draw it again.
+
 **Newest acquisition first, capped work per run.** A full backfill is
 ~24 h; the live acquisition must never wait behind it.
 

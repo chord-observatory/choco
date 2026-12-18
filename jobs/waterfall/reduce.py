@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
+import warnings
 from dataclasses import dataclass, field
 
 import h5py
@@ -106,6 +107,16 @@ class Axes:
     #: Fine channels per coarse channel (kotekan's upchannelization factor;
     #: 1 for an ordinary file): that many rows in a row are one stream's.
     upchan: int = 1
+    #: Each file channel's place among its coarse channel's fine channels
+    #: (``index_map/freq_upchan_index``); None for an ordinary file.
+    fine_idx: np.ndarray = None
+
+    def fine_index(self, freq_idx) -> np.ndarray:
+        """Where each file channel sits within its coarse channel, 0..upchan-1."""
+        freq_idx = np.asarray(freq_idx, dtype=int)
+        if self.fine_idx is None:
+            return freq_idx % self.upchan
+        return self.fine_idx[freq_idx]
 
     def stream_of(self, freq_idx) -> np.ndarray:
         """The X-engine stream behind each file channel."""
@@ -147,6 +158,8 @@ def read_axes(path) -> Axes:
             chunk_rows=int(vis.chunks[0]) if vis.chunks else DEFAULT_CHUNK_ROWS,
             upchan=(int(f["index_map/freq_upchan_index"][:].max()) + 1
                     if "index_map/freq_upchan_index" in f else 1),
+            fine_idx=(f["index_map/freq_upchan_index"][:].astype(int)
+                      if "index_map/freq_upchan_index" in f else None),
         )
 
 
@@ -573,6 +586,66 @@ def gain_weights(path, axes: Axes, sel: Selection) -> tuple[np.ndarray | None, s
     with np.errstate(divide="ignore"):
         w = np.where(found[:, None] & (amp > 0), 1.0 / np.where(amp > 0, amp, 1.0), np.nan)
     return w.astype(np.float32), None
+
+
+def fine_shape(path, axes: Axes, sel: Selection, gains: np.ndarray | None = None,
+               block_stride: int = SAMPLE_BLOCK_STRIDE) -> np.ndarray | None:
+    """The level of each fine channel of a coarse channel, ``(upchan,)``
+    with the highest at 1; None for an ordinary file or a selection
+    without autocorrelations.
+
+    An upchannelized file resolves the inside of the F-engine's coarse
+    channels, so every coarse channel shows its filter's response: high
+    at the centre, about half at the edges, the same in each (measured
+    2026-12-17 at 8 fine channels: 0.57, 0.76, 0.94, 1, 1, 0.94, 0.76,
+    0.57).  It is measured here, not modelled: the median over inputs,
+    bins and the sampled chunks of each autocorrelation against its own
+    level in the chunk, so neither the band's slope nor an input's level
+    enters.  ``gains`` (:func:`gain_weights`) are divided out first, as
+    the fold will.  Reads what :func:`sample_magnitudes` reads.
+    """
+    u = int(axes.upchan)
+    autos = np.flatnonzero(sel.input_a == sel.input_b)
+    if u <= 1 or not autos.size:
+        return None
+    fine = axes.fine_index(sel.freq_idx)
+    el = sel.input_a[autos]
+    levels = [[] for _ in range(u)]
+    with h5py.File(path, "r") as f:
+        for i, blk in _blocks(f["vis"], sel, axes, every=max(1, int(block_stride))):
+            mag = np.abs(blk[:, autos, :]).astype(np.float64)       # (nc, n_auto, n_time)
+            if gains is not None:
+                mag *= np.nan_to_num(gains[i:i + mag.shape[0]][:, el].astype(np.float64) ** 2)[:, :, None]
+            mag[mag <= 0] = np.nan
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)     # all-nan slices: no data
+                level = np.nanmedian(mag, axis=2)                   # (nc, n_auto)
+                level = level / np.nanmedian(level, axis=0)
+            fi = fine[i:i + mag.shape[0]]
+            for k in range(u):
+                levels[k].append(level[fi == k].ravel())
+    shape = np.full(u, np.nan)
+    for k in range(u):
+        v = np.concatenate(levels[k]) if levels[k] else np.zeros(0)
+        v = v[np.isfinite(v)]
+        if v.size:
+            shape[k] = np.median(v)
+    if not np.isfinite(shape).all() or shape.min() <= 0:
+        return None
+    return shape / shape.max()
+
+
+def shape_weights(shape: np.ndarray, axes: Axes, sel: Selection,
+                  gains: np.ndarray | None = None) -> np.ndarray:
+    """``gains`` (ones without) with :func:`fine_shape` divided out too:
+    ``(sel.n_freq, n_el)`` float32 whose products over a pair flatten
+    |V| by ``1 / shape``.  The cross products follow the two
+    autocorrelations' levels, so one rule serves both."""
+    s = (1.0 / np.sqrt(np.asarray(shape, np.float64)))[axes.fine_index(sel.freq_idx)]
+    if gains is None:
+        n_el = int(axes.n_elements) or int(max(sel.input_a.max(), sel.input_b.max())) + 1
+        gains = np.ones((sel.n_freq, n_el), np.float32)
+    return (gains * s[:, None]).astype(np.float32)
 
 
 def _product_weights(w: np.ndarray, input_a: np.ndarray, input_b: np.ndarray) -> np.ndarray:

@@ -331,7 +331,10 @@ def process_acquisition(root: dict, acq: str, cfg: dict, budget: int,
                     gains, why = R.gain_weights(path, axes, sel)
                     if gains is None:
                         log.warning("%s: gains not divided out (%s)", acq, why)
-                sample = R.sample_magnitudes(path, sel, axes=axes, gains=gains)
+                # an upchannelized file: the coarse channels' filter shape too
+                shape = R.fine_shape(path, axes, sel, gains)
+                weights = gains if shape is None else R.shape_weights(shape, axes, sel, gains)
+                sample = R.sample_magnitudes(path, sel, axes=axes, gains=weights)
             except OSError as exc:
                 report["errors"].append(f"{path}: {exc}")
                 report["degraded"] = True
@@ -342,11 +345,14 @@ def process_acquisition(root: dict, acq: str, cfg: dict, budget: int,
                 continue
             groups = R.auto_groups(sel, axes.labels)
             lo, hi = R.pool_scale(sample, lo, hi, groups)
-            scaled = (path, axes, sel, lo, hi, gains is not None, groups)
+            scaled = (path, axes, sel, lo, hi, gains is not None, groups, shape)
             break
         if scaled is None:
             return 0
-        first_path, first_axes, first_sel, lo, hi, divided, groups = scaled
+        first_path, first_axes, first_sel, lo, hi, divided, groups, shape = scaled
+        if shape is not None:
+            log.info("%s: fine-channel shape divided out: %s", acq,
+                     " ".join(f"{x:.2f}" for x in shape))
         n_scaled = int(np.isfinite(lo).sum())
         if n_scaled < first_sel.n_prod:
             log.warning("%s: %d of %d products have no usable data",
@@ -359,7 +365,7 @@ def process_acquisition(root: dict, acq: str, cfg: dict, budget: int,
             else:
                 log.warning("%s: no num_elements in the file; no overview for this acquisition", acq)
         store.start(first_axes, lo, hi, first_sel, spec, gains_divided=divided,
-                    scale_groups=groups)
+                    scale_groups=groups, fine_shape=shape)
         # the files dropped above are behind the scale file; never fold them
         pending = [p for p in pending if os.path.basename(p[1]) not in store.skipped]
 
@@ -389,6 +395,13 @@ def process_acquisition(root: dict, acq: str, cfg: dict, budget: int,
                 # its rows would sit on another scale than the rest
                 drop(basename, f"the acquisition divides the gains out; {why}")
                 continue
+        shape = store.fine_shape
+        if shape is not None:
+            if axes.upchan != shape.shape[0]:
+                drop(basename, f"{axes.upchan} fine channels a coarse one, "
+                               f"the acquisition's shape has {shape.shape[0]}")
+                continue
+            gains = R.shape_weights(shape, axes, sel, gains)
         if buf is None or buf.shape != (sel.n_prod, axes.n_time, sel.n_freq):
             buf = np.empty((sel.n_prod, axes.n_time, sel.n_freq), np.uint8)
         try:

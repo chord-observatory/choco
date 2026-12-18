@@ -525,6 +525,44 @@ def test_gain_weights_reach_every_fine_channel_of_a_gain_channel(vis_file):
     np.testing.assert_allclose(w[9, 2], 1 / (40 * 2.0))
 
 
+def _upchannelize(path, shape):
+    """Make a make_file file upchannelized: len(shape) fine channels a
+    coarse one, each product's level following ``shape``."""
+    u = len(shape)
+    with h5py.File(path, "r+") as f:
+        n_freq = f["vis"].shape[0]
+        fine = np.arange(n_freq, dtype=np.uint32) % u
+        f.create_dataset("index_map/freq_upchan_index", data=fine)
+        f["vis"][...] = f["vis"][()] * np.asarray(shape, np.float32)[fine][:, None, None]
+
+
+def test_fine_shape_is_measured_and_divided_out(vis_file):
+    path, _ = vis_file
+    ax = R.read_axes(path)
+    sel, _ = R.select(ax, {"autos": True, "reference": ["A0X"]})
+    assert R.fine_shape(path, ax, sel) is None                    # an ordinary file
+    true = np.array([0.5, 1.0, 1.0, 0.6])
+    _upchannelize(path, true)
+    ax = R.read_axes(path)
+    assert ax.upchan == 4 and list(ax.fine_index([0, 5, 63])) == [0, 1, 3]
+    shape = R.fine_shape(path, ax, sel, block_stride=1)
+    np.testing.assert_allclose(shape, true, rtol=0.15)             # the fixture's 30 % noise
+    crosses, _ = R.select(ax, {"autos": False, "pairs": [["A0X", "A1X"]]})
+    assert R.fine_shape(path, ax, crosses) is None                # no autocorrelation to measure
+    # divided out: every fine channel of a product at one level again
+    w = R.shape_weights(shape, ax, sel)
+    assert w.shape == (64, 4) and w.dtype == np.float32
+    flat = R.sample_magnitudes(path, sel, block_stride=1, axes=ax, gains=w)
+    raw = R.sample_magnitudes(path, sel, block_stride=1, axes=ax)
+    fine = np.repeat(ax.fine_index(sel.freq_idx), ax.n_time)
+    spread = lambda m: np.ptp([np.median(m[0, fine == k]) for k in range(4)]) / np.median(m[0])
+    assert spread(raw) > 0.4 and spread(flat) < 0.15
+    # with gains: the two factors multiply
+    add_gains(path, np.tile([2.0, 3.0, 5.0, 7.0], (512, 1)))
+    g, _ = R.gain_weights(path, ax, sel)
+    np.testing.assert_allclose(R.shape_weights(shape, ax, sel, g), g * w, rtol=1e-6)
+
+
 def test_gain_weights_refuse_a_layout_that_does_not_fit(vis_file):
     path, _ = vis_file
     add_gains(path, np.ones((512, 6)))                     # 3 inputs a board, 2 dishes a board

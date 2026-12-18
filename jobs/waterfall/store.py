@@ -144,6 +144,12 @@ class AcquisitionStore:
         return set(self.index.get("files", []))
 
     @property
+    def fine_shape(self) -> np.ndarray | None:
+        """The fine-channel shape divided out of |V| (``start``), or None."""
+        s = self.index.get("fine_shape")
+        return np.asarray(s, np.float64) if s else None
+
+    @property
     def gains_divided(self) -> bool:
         """Whether |V| has the digital gains divided out (``start``)."""
         return self.index.get("gains") == "divided"
@@ -285,7 +291,8 @@ class AcquisitionStore:
 
     def start(self, axes: Axes, lo: np.ndarray, hi: np.ndarray,
               sel: Selection | None = None, overview: OverviewSpec | None = None,
-              gains_divided: bool = False, scale_groups: list | None = None) -> None:
+              gains_divided: bool = False, scale_groups: list | None = None,
+              fine_shape: np.ndarray | None = None) -> None:
         """Record the acquisition's shape and its frozen value scale.
 
         The scale is fixed here for the acquisition's whole life: it is
@@ -304,6 +311,9 @@ class AcquisitionStore:
         out (``gains: "divided"``), which every later file must match.
         ``scale_groups`` (``reduce.auto_groups``) lists products that
         share one ``(lo, hi)`` and one palette (``palette_counts``).
+        ``fine_shape`` (``reduce.fine_shape``, an upchannelized file's
+        level per fine channel) is divided out of |V| the same way and
+        recorded, since every later file must use the same numbers.
         """
         if sel is None:
             sel = everything(axes)
@@ -343,6 +353,8 @@ class AcquisitionStore:
         }
         if gains_divided:
             self.index["gains"] = "divided"
+        if fine_shape is not None:
+            self.index["fine_shape"] = [float(x) for x in fine_shape]
         if scale_groups:
             self.index["scale_groups"] = [[int(p) for p in g] for g in scale_groups]
         # the file shape this acquisition accepts; the selection within it
