@@ -261,6 +261,8 @@ vis_files:
     host: alpenhorn.site.chord-observatory.ca
     port: 9873
     root: /mnt/cs00/data/kotekan_vis_files/subset   # the root the archive mirrors (the transfer's source)
+    # A root beside it (upchan/) gets the column too once the transfer host
+    # lists its acquisitions (as upchan/acq_...); nothing to set here.
     interval: 600                                   # seconds between polls
     timeout: 300                                    # seconds to wait for one answer
 

@@ -138,6 +138,28 @@ class TestArchiveMonitor:
         assert monitor.covers("/data/subset")
         assert not monitor.covers("/data/full")
 
+    def test_a_second_root_is_listed_under_its_name(self):
+        """upchan's acquisitions are named like subset's: the transfer
+        host lists them as upchan/<acquisition>."""
+        monitor = ArchiveMonitor(host="h", port=1, root="/data/subset")
+        assert monitor.listing_of("/data/subset") == {}
+        assert monitor.listing_of("/data/upchan") is None      # not listed: no column
+        monitor.dirs = parse_listing(listing((ACQ_A, "vis_0.h5", 100, 1000),
+                                             ("upchan/" + ACQ_A, "vis_0.h5", 7, 8),
+                                             ("upchan/" + ACQ_B, ".partial/x.h5", 1, 2),
+                                             (MERGED, "merge.log", 7, 2)))
+        assert monitor.listing_of("/data/subset/") is monitor.dirs
+        assert monitor.listing_of("/data/upchan/") == {ACQ_A: {"vis_0.h5": (7, 8)},
+                                                       ACQ_B: {".partial/x.h5": (1, 2)}}
+        assert monitor.listing_of("/data/full") is None
+        assert monitor.listing_of("/other/upchan") is None
+        rows, summary = join_root({"dirs": []}, monitor.dirs, ACQ_NAME_RE)
+        assert [r["name"] for r in rows] == [ACQ_A]            # subset sees none of upchan's
+        for bad in ("upchan/notanacq/vis_0.h5 1 2\n", "up chan/" + ACQ_A + "/v.h5 1 2\n",
+                    "upchan/" + ACQ_A + " 1 2\n"):
+            with pytest.raises(ValueError):
+                parse_listing(bad)
+
     def test_poll_asks_for_the_listing(self, verify_socket):
         verify_socket["reply"] = listing((ACQ_A, "vis_0.h5", 100, 1000))
         monitor = ArchiveMonitor("127.0.0.1", verify_socket["port"], "/r", timeout_s=5)

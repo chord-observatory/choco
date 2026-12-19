@@ -37,6 +37,11 @@ logger = logging.getLogger(__name__)
 #: Any other first path component fails the answer, which a listing from
 #: anything but that script would.
 ACQ_NAME_RE = re.compile(r"^acq_[0-9]{8}_[0-9]{6}_[0-9]+$")
+#: A second root the transfer sends acquisitions from (``upchan``): the
+#: transfer host lists its acquisitions under the root's own name,
+#: ``<root name>/<acquisition>/<file>``, because the two roots'
+#: acquisitions are named alike.
+ROOT_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 #: Longest answer read: ~100 bytes a file, tens of thousands of files.
 REPLY_MAX_BYTES = 64 << 20
 #: The request: the per-file listing of everything the remote holds.
@@ -75,6 +80,25 @@ class ArchiveMonitor(PolledMonitor):
     def covers(self, root_path) -> bool:
         """Is *root_path* the root this archive mirrors?"""
         return self.root is not None and str(root_path).rstrip("/") == self.root
+
+    def listing_of(self, root_path) -> dict | None:
+        """The listing's directories of the data root *root_path*, by
+        acquisition name, or None when the archive says nothing of that
+        root: ``dirs`` for the root it mirrors; for a root beside it,
+        the directories listed under that root's name (``upchan/...``),
+        and None while the listing has none, so a transfer host that
+        does not list the root gives no column, not a column of
+        "none"."""
+        if self.root is None:
+            return None
+        path = str(root_path).rstrip("/")
+        if path == self.root:
+            return self.dirs
+        parent, _, name = path.rpartition("/")
+        if parent != self.root.rpartition("/")[0] or not ROOT_NAME_RE.match(name):
+            return None
+        prefix = name + "/"
+        return {k[len(prefix):]: v for k, v in self.dirs.items() if k.startswith(prefix)} or None
 
     def poll_once(self) -> None:
         """One request; a failure keeps the previous listing."""
@@ -147,7 +171,11 @@ def parse_listing(text: str) -> dict[str, dict[str, tuple[int, int]]]:
             raise ValueError(f"the transfer host says: {line[6:]}")
         parts = line.rsplit(None, 2)
         name, _, path = parts[0].partition("/") if len(parts) == 3 else ("", "", "")
-        if not path or not (ACQ_NAME_RE.match(name) or MERGED_NAME_RE.match(name)
+        acq, _, rest = path.partition("/")
+        if rest and ROOT_NAME_RE.match(name) and ACQ_NAME_RE.match(acq) \
+                and not ACQ_NAME_RE.match(name):
+            name, path = f"{name}/{acq}", rest       # an acquisition of a second root
+        elif not path or not (ACQ_NAME_RE.match(name) or MERGED_NAME_RE.match(name)
                             or NIGHT_NAME_RE.match(name) or name == DUMP_FILES_NAME):
             raise ValueError(f"unexpected answer line: {line[:80]!r}")
         try:

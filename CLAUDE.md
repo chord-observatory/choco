@@ -242,7 +242,9 @@ docs/design/        # Design rationale, one file per subsystem (see the end of t
   timeline request a root index whose scan saw `timeline.yaml`, and a
   baseband dump's info a directory the cached scan listed under the
   baseband root (the archive's listing is polled on a timer and joined to
-  the scan by name, never asked per request); a GitHub
+  the scan by name, never asked per request; a second root's
+  acquisitions are in it under the root's name, `upchan/acq_...`,
+  `ArchiveMonitor.listing_of`); a GitHub
   listing's file names go through `resolve_config_path` too, and the raw
   URL is built from the validated name at the resolved commit, never from
   the listing's `download_url`.

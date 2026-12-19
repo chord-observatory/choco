@@ -68,8 +68,9 @@ def partial_files():
     monitor = _component("archive_monitor")
     views = []
     for i, root in enumerate(result.get("roots") or []):
-        archived = monitor is not None and monitor.covers(root["path"])
-        rows, summary = (join_root(root, monitor.dirs, ARCHIVE_ACQ_RE) if archived
+        listing = monitor.listing_of(root["path"]) if monitor is not None else None
+        archived = listing is not None
+        rows, summary = (join_root(root, listing, ARCHIVE_ACQ_RE) if archived
                          else (root.get("dirs") or [], None))
         views.append({"idx": i, "root": root, "rows": rows, "archived": archived,
                       "summary": summary})
