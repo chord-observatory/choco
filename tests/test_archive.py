@@ -126,6 +126,15 @@ class TestCompareAndJoin:
         assert [r["name"] for r in rows] == [MERGED] and summary["archive_only"] == 1
 
 
+def test_raw_dumps_held_counts_the_assembled_files():
+    from choco.archive import raw_dumps_held
+    root = {"dirs": [{"name": "baseband_raw_42"}, {"name": "baseband_raw_43"}, {"name": "x"}]}
+    dirs = parse_listing(listing(("baseband_dumps", "baseband_42.h5", 9, 1),
+                                 ("baseband_dumps", "baseband_7.h5", 9, 1)))
+    assert raw_dumps_held(root, dirs) == 1
+    assert raw_dumps_held(root, {}) == 0 and raw_dumps_held(root, None) is None
+
+
 class TestArchiveMonitor:
     def test_unconfigured_without_every_part(self):
         assert not ArchiveMonitor().configured
