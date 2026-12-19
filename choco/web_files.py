@@ -9,8 +9,7 @@ import time
 from flask import abort, current_app, render_template, request, Response
 
 from .acqtree import MERGED_NAME_RE
-from .archive import (ACQ_NAME_RE as ARCHIVE_ACQ_RE, dumps_item, gains_item, join_root,
-                      raw_dumps_held)
+from .archive import ACQ_NAME_RE as ARCHIVE_ACQ_RE, dumps_item, gains_item, join_root
 from .auth import localhost_or_login_required, login_required
 from .datafiles import (baseband_facts, notes_html, read_baseband_dir, read_notes, run_blocking,
                         TIMELINE_NAME, timeline_rows)
@@ -83,17 +82,15 @@ def partial_files():
         baseband_view = {"root": baseband, "rows": rows, "archived": monitor is not None,
                          "summary": summary}
     # The triggered dumps are lines, not tables (/triggers has each event):
-    # the assembled files, which the archive gets, and the raw dumps.
+    # the assembled files, which the archive gets, and the beams' dumps.
     dumps = result.get("baseband_dumps")
     dumps_view = ({"root": dumps,
                    **dumps_item(dumps, monitor.dirs if monitor is not None else None)}
                   if dumps is not None else None)
-    # Of the raw ones the archive gets the assembled file; of the beam
-    # dumps the transfer sends nothing, so their line says nothing of Fir.
-    raw_dumps = [(what, result[key],
-                  raw_dumps_held(result[key], monitor.dirs)
-                  if what == "raw" and monitor is not None else None)
-                 for what, key in (("raw", "baseband_raw"), ("beam", "baseband_beams"))
+    # The raw dumps of the inputs have no line: each becomes one of the
+    # assembled files and is then deleted (jobs/dumpfile).  The dumps of
+    # the beams stay as they are and are not sent.
+    raw_dumps = [(what, result[key]) for what, key in (("beam", "baseband_beams"),)
                  if result.get(key) is not None]
     # The calibrated nights are one line, not a table: the gains of every
     # night as one item.

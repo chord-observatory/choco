@@ -24,7 +24,7 @@ import re
 import socket
 import time
 
-from .acqtree import DUMP_FILES_NAME, MERGED_NAME_RE, NIGHT_NAME_RE, RAW_DUMP_NAME_RE
+from .acqtree import DUMP_FILES_NAME, MERGED_NAME_RE, NIGHT_NAME_RE
 from .datafiles import H5_SUFFIX
 from .monitor import PolledMonitor
 
@@ -296,15 +296,3 @@ def dumps_item(scan: dict, dirs: dict | None) -> dict:
     there, here = dirs.get(DUMP_FILES_NAME) or {}, scan.get("h5") or {}
     return {**item, "held": compare_dir(there, here)["held"],
             "archive_only": len(set(there) - set(here))}
-
-
-def raw_dumps_held(root: dict, dirs: dict | None) -> int | None:
-    """How many of the raw triggered dumps here the archive holds as
-    their assembled file: the transfer sends ``baseband_<event>.h5``
-    (jobs/dumpfile), never the raw files.  *root* is the scan of the raw
-    dumps' root, *dirs* the archive's listing; None without an archive."""
-    if dirs is None:
-        return None
-    there = dirs.get(DUMP_FILES_NAME) or {}
-    events = (RAW_DUMP_NAME_RE.match(d["name"]) for d in root.get("dirs") or [])
-    return sum(1 for m in events if m and f"baseband_{m.group(1)}.h5" in there)

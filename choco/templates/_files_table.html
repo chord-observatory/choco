@@ -229,20 +229,13 @@
 <div class="notice notice-bad">{{ dumps.root.error }}</div>
 {% endif %}
 {% endif %}
-{% for what, root, held in raw_dumps %}
+{% for what, root in raw_dumps %}
 <div class="root-header section-head">
     <h3>{{ root.path }}</h3>
     {% if not root.error %}
     <small>{{ root.dirs | length }} {{ what }} dump{{ '' if root.dirs | length == 1 else 's' }} ·
            {{ root.files }} file{{ '' if root.files == 1 else 's' }} ·
            {{ root.bytes | filesize }}</small>
-    {% if held is not none %}
-    <span class="archive-summary">
-    {%- if not known -%}<small class="t-warn">Fir not listed yet</small>
-    {%- else -%}<small title="The transfer sends each raw dump as its one HDF5 file (baseband_dumps), not the raw files">Fir holds {{ held }} of {{ root.dirs | length }}, as HDF5 files</small>
-    {%- endif -%}
-    </span>
-    {% endif %}
     {% endif %}
 </div>
 {% if root.error %}
