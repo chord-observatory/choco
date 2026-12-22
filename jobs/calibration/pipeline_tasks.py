@@ -12,6 +12,7 @@ memory in one piece, so the job runs it in three kinds of caput run:
 The tasks here are the joints: cut a timestream to the samples the
 calibration reads (:class:`SelectNearTransit`), carry what the telescope
 model needs across runs (:class:`SaveHeader`, :class:`TelescopeFromHeaders`),
+keep the sensitivity of a block with impossible powers (:class:`SystemSensitivity`),
 join the blocks along frequency (:class:`ConcatFreq`), and mask the
 decompositions after the fact (:class:`MaskEigen`).
 
@@ -29,6 +30,7 @@ from caput import config
 from caput.containers import ContainerPrototype, copy_datasets_filter, empty_like
 from caput.pipeline import tasklib
 from caput.pipeline.exceptions import PipelineStopIteration
+from chord_pipeline.analysis.rfi import ComputeSystemSensitivity
 from chord_pipeline.core import container as ccontainers
 from chord_pipeline.core.telescope import CHORDPathfinder
 from chord_util import rfi as crfi
@@ -51,6 +53,30 @@ def _hour_angle(telescope, source, times):
     ra = telescope.unix_to_lsa(times)
     src_ra, _ = telescope.object_coords(body, date=ttrans, deg=True)
     return np.radians(((ra - src_ra + 180.0) % 360.0) - 180.0)
+
+
+class SystemSensitivity(ComputeSystemSensitivity):
+    """ComputeSystemSensitivity, with no NaN where the autocorrelations are negative.
+
+    The N2 correlator's result is wrong, and can be a negative power, when a
+    voltage sample is -8.  The radiometric noise is then the root of a
+    negative number, and caput does not save a container with a NaN: the
+    block would have no sensitivity file.  Such a sample gets a radiometric
+    noise of 0, which RFISensitivityMask takes as missing and masks.
+    """
+
+    def process(self, data):
+        with np.errstate(invalid="ignore"):
+            metrics = super().process(data)
+        radiometer = _array(metrics.radiometer)
+        bad = np.isnan(radiometer)
+        if np.any(bad):
+            radiometer[bad] = 0.0
+            self.log.warning(
+                f"{int(bad.sum())} samples in {int(np.any(bad, axis=(1, 2)).sum())} channels "
+                "have negative autocorrelations; they will be masked."
+            )
+        return metrics
 
 
 class SelectNearTransit(tasklib.base.ContainerTask):

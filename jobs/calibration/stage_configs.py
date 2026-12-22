@@ -95,7 +95,7 @@ _BLOCK = """\
       params:
         input_type: dish
 
-    - type: chord_pipeline.analysis.rfi.ComputeSystemSensitivity
+    - type: pipeline_tasks.SystemSensitivity
       requires: tel
       in: tstream_good
       out: sens

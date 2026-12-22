@@ -346,6 +346,18 @@ def run_blocks(work: Path, blocks: list[int], workers: int) -> None:
     log.info("blocks: %.0f s", time.time() - t0)
 
 
+def check_blocks(work: Path, blocks: list[int]) -> None:
+    """Every block must have its files.  caput does not write a container
+    with a NaN and still ends well, and the band's run would fail on the
+    missing channels after half an hour."""
+    for b in blocks:
+        for product in ("sens", "eigen"):
+            path = work / f"{product}_{b:04d}.h5"
+            if not path.exists():
+                (work / f"block_{b:04d}.done").unlink(missing_ok=True)
+                raise RuntimeError(f"block {b} made no {path.name}: see block_{b:04d}.log")
+
+
 def frame_gains(work: Path, name: str, axes: dict):
     """The gains of the runs in *work* on the files' axes: ``gain_final``
     where it has a gain, ``gain_interp`` in the channels it does not.
@@ -491,6 +503,7 @@ def run_low_band(work: Path, name: str, night: dict, first_file: str, ncfg: dict
              len(labels) - len(low["bad_inputs"]))
 
     run_blocks(low_work, blocks, int(ncfg["workers"]))
+    check_blocks(low_work, blocks)
     run_stage(low_work, "band", int(ncfg["workers"]))
     # FlagAmplitude ends the run without gains when too few channels are good
     missing = [p.format(name=name) for p in LOW_PRODUCTS
@@ -543,6 +556,7 @@ def run_night(cfg: dict, found: dict, name: str) -> dict:
              len(blocks))
 
     run_blocks(work, blocks, int(ncfg["workers"]))
+    check_blocks(work, blocks)
     run_stage(work, "band", int(ncfg["workers"]))
     try:
         run_stage(work, "ringmap", int(ncfg["workers"]))

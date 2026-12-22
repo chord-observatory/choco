@@ -70,6 +70,9 @@ def test_stage_configs_are_caput_configs():
     assert tasks["LoadCorrDataFiles"]["params"]["exclude_datasets"] == ["eval", "evec", "erms"]
     assert tasks["QueryInputs"]["params"]["save"] is False
     assert tasks["QueryInputs"]["params"]["use_feedmask"] is False
+    # chord_pipeline's own task leaves no file when a power is negative
+    assert tasks["SystemSensitivity"]["type"] == "pipeline_tasks.SystemSensitivity"
+    assert tasks["SystemSensitivity"]["params"]["output_name"] == "sens_0003.h5"
     assert tasks["PerformEigenDecomp"]["params"]["output_name"] == "eigen_0003.h5"
     assert tasks["SelectFreq"]["params"] == {"channel_index": [5, 60], "save": True,
                                              "output_name": "rm_0003.h5"}
@@ -355,6 +358,20 @@ def test_run_blocks_resumes_and_reports_the_failure(tmp_path, monkeypatch):
     assert not (tmp_path / "block_0000.log").exists()          # a done block is not run again
 
 
+def test_a_block_without_its_file_stops_the_night(tmp_path, monkeypatch):
+    """caput ends well when it drops a container with a NaN."""
+    fake_caput(monkeypatch)
+    nightly.run_blocks(tmp_path, [0, 1], workers=2)
+    for name in ("sens_0000.h5", "eigen_0000.h5", "eigen_0001.h5"):
+        (tmp_path / name).touch()
+    with pytest.raises(RuntimeError, match="block 1 made no sens_0001.h5"):
+        nightly.check_blocks(tmp_path, [0, 1])
+    assert (tmp_path / "block_0000.done").exists()
+    assert not (tmp_path / "block_0001.done").exists()         # the next run makes it again
+    (tmp_path / "sens_0001.h5").touch()
+    nightly.check_blocks(tmp_path, [0, 1])
+
+
 def test_publish_is_all_or_nothing(tmp_path):
     work, products = tmp_path / "work", tmp_path / "products"
     work.mkdir()
@@ -450,6 +467,7 @@ def test_a_night_keeps_its_gains_when_the_low_band_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(nightly, "band_channels",
                         lambda path, freq_range=None: {"band": np.arange(128), "ring": [1]})
     monkeypatch.setattr(nightly, "run_blocks", lambda work, blocks, workers: None)
+    monkeypatch.setattr(nightly, "check_blocks", lambda work, blocks: None)
     monkeypatch.setattr(nightly, "run_stage", lambda work, stage, threads: None)
     seen = {}
 
@@ -491,6 +509,7 @@ def test_a_night_keeps_its_gains_when_the_ring_map_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(nightly, "band_channels",
                         lambda path, freq_range=None: {"band": np.arange(128), "ring": [1]})
     monkeypatch.setattr(nightly, "run_blocks", lambda work, blocks, workers: None)
+    monkeypatch.setattr(nightly, "check_blocks", lambda work, blocks: None)
     fail = {"ringmap": RuntimeError("ringmap failed (1): MemoryError")}
 
     def run_stage(work, stage, threads):
