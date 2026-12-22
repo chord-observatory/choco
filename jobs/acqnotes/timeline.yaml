@@ -445,31 +445,71 @@ entries:
     Boards 12 (E05-E08 and F05-F08, Y) and 13 (G01-G08, X) send no data.  From the
     acquisition of 2026-10-19 21:28 all four boards send data.
 - topic: badfeed
-  from: 2026-12-15T17:12
+  from: 2026-12-01T18:58
   to: null
-  source: "PDB channel states; raw autocorrelations (auto / digital gain squared) at 200-1500 MHz in one file of each acquisition from 2026-12-15 00:09 to 2026-12-16 21:08"
+  source: "choco power log (`pdb:`); level and coherence of the inputs at 580 and 717 MHz in one file of each night, 2026-12-15 to 12-22; files of 12-02"
   text: >-
-    From 2026-12-15 17:12 UTC, the PDB power of dishes E03 and F07 is off, both
-    polarizations.  Their inputs have no
-    signal, and bffs flags them.
+    Dishes B01, B02 and E07 have no signal in either polarization from 2026-12-01 or before.
+    Do not use them, also where `flags` shows them as good.
+- topic: badfeed
+  from: 2026-12-01T18:58
+  to: 2026-12-19T17:14
+  source: "choco power log (`pdb:`); level and coherence of the inputs at 580 and 717 MHz in one file of each night, 2026-12-15 to 12-22; digital gains 20261219T162703Z"
+  text: >-
+    Dishes A02 and D04 have no signal until 2026-12-18.  Their PDB power is on from
+    2026-12-18 17:03 (A02) and 16:55 UTC (D04).  They see the sky in the files from
+    2026-12-19 05:46 UTC.  Their digital gains are not correct until the F-engine start of
+    2026-12-19 17:14 UTC.  Use them only from that time.
 - topic: badfeed
   from: 2026-12-15T17:11
   to: 2026-12-16T22:15
-  source: "PDB channel states; raw autocorrelations in one file of each acquisition"
+  source: "choco power log (`pdb:`); level and coherence of the inputs at 580 and 717 MHz in one file of each night, 2026-12-15 to 12-22"
   text: >-
     From 2026-12-15 17:11 to 2026-12-16 22:15 UTC, the PDB power of dish C01 is off, both
     polarizations.  Its inputs have no signal, and bffs flags them.
 - topic: badfeed
-  from: 2026-12-16T00:05
-  to: null
-  source: "PDB channel states; raw autocorrelations in one file of each acquisition; bffs state history"
+  from: 2026-12-15T17:12
+  to: 2026-12-19T17:14
+  source: "choco power log (`pdb:`); level and coherence of the inputs at 580 and 717 MHz in one file of each night, 2026-12-15 to 12-22; digital gains 20261219T162703Z"
   text: >-
-    From 2026-12-16 00:05 UTC, the PDB power of dishes C08 and F01 is on again.  F01 has a
-    normal signal.  C08 has no signal.  Above 400 MHz its raw autocorrelations are about
-    25 dB below those of the other dishes, and it has no coherence with them.  bffs flags C08 only part of the time, because the
-    digital gains hide the low level.  Do not use C08X and C08Y, also where `flags` shows
-    them as good.
-  summary: "C08 has no signal, and is not always flagged"
+    The PDB power of dish E03 is off from 2026-12-15 17:12 to 2026-12-17 16:42 UTC, and its
+    inputs have no signal.  E03 sees the sky again in the files from 2026-12-17 21:00 UTC.
+    Its digital gains are not correct until the F-engine start of 2026-12-19 17:14 UTC.  Use
+    E03 only from that time.
+- topic: badfeed
+  from: 2026-12-15T17:12
+  to: null
+  source: "choco power log (`pdb:`); level and coherence of the inputs at 580 and 717 MHz in one file of each night, 2026-12-15 to 12-22"
+  text: >-
+    Dish F07 has no signal from 2026-12-15 17:12 UTC, both polarizations.  Its PDB power was
+    on from 2026-12-17 16:42 to 2026-12-18 17:17 UTC, but its inputs had no signal in that
+    period.  bffs does not flag them in all the files of that period.  Do not use F07.
+- topic: badfeed
+  from: 2026-12-01T18:58
+  to: 2026-12-15T19:43
+  source: "choco power log (`pdb:`); level and coherence of the inputs at 580 and 717 MHz in one file of each night, 2026-12-15 to 12-22; files of 12-02"
+  text: >-
+    Dish F01 has no signal in either polarization until 2026-12-15.  Its PDB power is on
+    from 2026-12-15 19:43 UTC, and it has a normal signal in the files from 2026-12-16 00:42
+    UTC.
+- topic: badfeed
+  from: 2026-12-01T18:58
+  to: 2026-12-17T01:14
+  source: "choco power log (`pdb:`); level and coherence of the inputs at 580 and 717 MHz in one file of each night, 2026-12-15 to 12-22; files of 12-02"
+  text: >-
+    Dish C08 has no signal in either polarization in the files to 2026-12-16 02:45 UTC,
+    although its PDB power is on from 2026-12-16 00:05 UTC.  It sees the sky in all files
+    from 2026-12-17 02:43 UTC.  bffs flags C08 only part of the time on 2026-12-16.  Do not
+    use C08X and C08Y from before 2026-12-17, also where `flags` shows them as good.
+- topic: badfeed
+  from: 2026-12-19T17:14
+  to: null
+  source: "choco log (bffs manual flag); choco power log; level and coherence of the inputs, 2026-12-20 to 12-22"
+  text: >-
+    From 2026-12-20 04:00 UTC an operator flags B01, B02, B04, E07, F07 (both polarizations)
+    and H06Y by hand.  B04 and H06Y
+    have a signal and coherence with the other inputs in this period.  The PDB
+    power of B04 and D04 is off from 2026-12-19 04:42 to 05:27 and from 05:36 to 05:41 UTC.
 
 # ---- data / software ----------------------------------------------------------------
 - topic: data
@@ -528,3 +568,128 @@ entries:
     and cx43 are in no file, although these nodes sent data.  Where a cx config is missing,
     the settings in these notes come from the measured data or from a neighbouring
     acquisition.
+
+# ---- nightly calibration: one entry for each period between two F-engine starts --------
+- topic: calibration
+  from: 2026-12-01T18:58
+  to: null
+  source: "choco jobs/calibration; kotekan bufferGains; choco log of the gains that were sent and withdrawn"
+  text: >-
+    The visibilities are not calibrated.  The nightly calibration on Tau A writes its gains
+    to
+    `/mnt/cs00/data/kotekan_vis_files/calibration/<acquisition>_<YYYYMMDD>/gain_kotekan_*.h5`.
+    A gain with weight 0 is not valid.  The gains of a night are valid only for data between
+    the same two F-engine starts, before and after the transit.  The dataset `gain` of the
+    files shows the gains that the X-engines had for the beams.  Do not use it to calibrate:
+    after an F-engine start it can show gains that are not valid, or 1.
+- topic: calibration
+  from: 2026-12-01T18:58
+  to: 2026-12-22T00:00
+  source: "weights of gain_kotekan_*.h5 of each night; choco 4e2ec39"
+  text: >-
+    The gains of the nights 12-02 to 12-21 have no solution for A02, A04Y, C08, D04, D07X,
+    F01, G03X and G07.
+    An old static list of bad inputs removed them, also when they had a good signal.  Thus an input without a
+    gain is not always a bad input.  From 2026-12-22 the calibration does not use this list.
+- topic: calibration
+  from: 2026-11-26T17:59
+  to: 2026-12-03T19:33
+  source: "F-engine start times (`frame0_unix_ns` of the files, Prometheus `crs_control_frame0_ctime`, run directories of fpga_master); night.json of each night"
+  text: >-
+    From 2026-11-26 17:59 to 2026-12-03 19:33 UTC the gains of the nights 12-02 and 12-03
+    are valid.
+- topic: calibration
+  from: 2026-12-03T21:40
+  to: 2026-12-08T00:01
+  source: "F-engine start times (`frame0_unix_ns` of the files, Prometheus `crs_control_frame0_ctime`, run directories of fpga_master); night.json of each night"
+  text: >-
+    From 2026-12-03 21:40 to 2026-12-08 00:01 UTC the gains of the nights 12-04, 12-05,
+    12-06 and 12-07 are valid.
+- topic: calibration
+  from: 2026-12-08T00:02
+  to: 2026-12-09T00:20
+  source: "F-engine start times (`frame0_unix_ns` of the files, Prometheus `crs_control_frame0_ctime`, run directories of fpga_master); night.json of each night"
+  text: >-
+    From 2026-12-08 00:02 to 2026-12-09 00:20 UTC the gains of the night 12-08 are valid.
+- topic: calibration
+  from: 2026-12-09T00:20
+  to: 2026-12-11T19:39
+  source: "F-engine start times (`frame0_unix_ns` of the files, Prometheus `crs_control_frame0_ctime`, run directories of fpga_master); night.json of each night"
+  text: >-
+    From 2026-12-09 00:20 to 2026-12-11 19:39 UTC the gains of the nights 12-09 and 12-11
+    are valid.
+- topic: calibration
+  from: 2026-12-11T21:02
+  to: 2026-12-14T19:06
+  source: "F-engine start times (`frame0_unix_ns` of the files, Prometheus `crs_control_frame0_ctime`, run directories of fpga_master); night.json of each night"
+  text: >-
+    From 2026-12-11 21:02 to 2026-12-14 19:06 UTC the gains of the nights 12-13 and 12-14
+    are valid.  The night 12-12 has no gains, because the acquisition started too near the
+    transit.
+- topic: calibration
+  from: 2026-12-14T19:07
+  to: 2026-12-15T23:11
+  source: "F-engine start times (`frame0_unix_ns` of the files, Prometheus `crs_control_frame0_ctime`, run directories of fpga_master); night.json of each night"
+  text: >-
+    From 2026-12-14 19:07 to 2026-12-15 23:11 UTC the gains of the night 12-15 are valid.
+- topic: calibration
+  from: 2026-12-15T23:12
+  to: 2026-12-16T00:15
+  source: "F-engine start times (`frame0_unix_ns` of the files, Prometheus `crs_control_frame0_ctime`, run directories of fpga_master); night.json of each night"
+  text: >-
+    From 2026-12-15 23:12 to 2026-12-16 00:15 UTC no valid gains exist, because there was no
+    transit between the F-engine starts.
+- topic: calibration
+  from: 2026-12-16T00:15
+  to: 2026-12-17T01:14
+  source: "F-engine start times (`frame0_unix_ns` of the files, Prometheus `crs_control_frame0_ctime`, run directories of fpga_master); night.json of each night"
+  text: >-
+    From 2026-12-16 00:15 to 2026-12-17 01:14 UTC the gains of the night 12-16 are valid.
+- topic: calibration
+  from: 2026-12-17T01:14
+  to: 2026-12-18T17:25
+  source: "F-engine start times (`frame0_unix_ns` of the files, Prometheus `crs_control_frame0_ctime`, run directories of fpga_master); night.json of each night"
+  text: >-
+    From 2026-12-17 01:14 to 2026-12-18 17:25 UTC the gains of the nights 12-17 and 12-18
+    are valid.
+- topic: calibration
+  from: 2026-12-18T17:25
+  to: 2026-12-19T05:45
+  source: "F-engine start times (`frame0_unix_ns` of the files, Prometheus `crs_control_frame0_ctime`, run directories of fpga_master); night.json of each night"
+  text: >-
+    From 2026-12-18 17:25 to 2026-12-19 05:45 UTC no valid gains exist, because there was no
+    transit between the F-engine starts.
+- topic: calibration
+  from: 2026-12-19T05:45
+  to: 2026-12-19T15:10
+  source: "F-engine start times (`frame0_unix_ns` of the files, Prometheus `crs_control_frame0_ctime`, run directories of fpga_master); night.json of each night"
+  text: >-
+    From 2026-12-19 05:45 to 2026-12-19 15:10 UTC the gains of the night 12-19 are valid.
+- topic: calibration
+  from: 2026-12-19T15:10
+  to: 2026-12-19T17:13
+  source: "F-engine start times (`frame0_unix_ns` of the files, Prometheus `crs_control_frame0_ctime`, run directories of fpga_master); night.json of each night"
+  text: >-
+    From 2026-12-19 15:10 to 2026-12-19 17:13 UTC no valid gains exist, because there was no
+    transit between the F-engine starts.
+- topic: calibration
+  from: 2026-12-19T17:13
+  to: 2026-12-20T18:09
+  source: "F-engine start times (`frame0_unix_ns` of the files, Prometheus `crs_control_frame0_ctime`, run directories of fpga_master); night.json of each night"
+  text: >-
+    From 2026-12-19 17:13 to 2026-12-20 18:09 UTC the gains of the night 12-20 are valid.
+- topic: calibration
+  from: 2026-12-20T18:09
+  to: 2026-12-20T19:59
+  source: "F-engine start times (`frame0_unix_ns` of the files, Prometheus `crs_control_frame0_ctime`, run directories of fpga_master); night.json of each night"
+  text: >-
+    From 2026-12-20 18:09 to 2026-12-20 19:59 UTC no valid gains exist, because there was no
+    transit between the F-engine starts.
+- topic: calibration
+  from: 2026-12-20T19:59
+  to: null
+  source: "F-engine start times (`frame0_unix_ns` of the files, Prometheus `crs_control_frame0_ctime`, run directories of fpga_master); night.json of each night"
+  text: >-
+    From 2026-12-20 19:59 UTC the gains of the night 12-21, and of later nights, are valid
+    until the next F-engine start.  The first run of the calibration for the night 12-22
+    failed.  The move of the crs-control VM on 2026-12-22 did not start the F-engine again.
