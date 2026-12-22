@@ -22,7 +22,14 @@ newest_s: 1.0
 # The targets to dump, by their name in the Beams page's list: the length
 # of one dump and the dispersion measure it is dedispersed at.  A name
 # that is not in the list, or has no beam, is skipped.  Empty: no dumps.
+# With timing, every start moves back to lead_ms before a pulse: the pulse
+# that comes at phase (in rotations) of f0, f1, f2 from epoch_mjd + epoch_s
+# (TDB, at the solar system's barycentre), at infinite frequency.
 targets: {}
-#  B0531+21 CRAB: {window_ms: 18.405, dm: 56.771}
+#  B0531+21 CRAB:
+#    window_ms: 18.405
+#    dm: 56.711
+#    timing: {ra_deg: 83.6330565, dec_deg: 22.014498, epoch_mjd: 61328, epoch_s: 0.018819,
+#             f0: 29.533132252, f1: -3.6575991e-10, f2: 1.1147e-20, phase: 0.923, lead_ms: 2.3}
 #  B1937+21: {window_ms: 4.454, dm: 71.0151}
 #  B1957+20: {window_ms: 1.922, dm: 29.1168}

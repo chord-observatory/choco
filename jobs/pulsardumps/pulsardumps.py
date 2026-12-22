@@ -9,8 +9,13 @@ apart before it.  All of them are in the ring that kotekan reads a beam
 dump from, which holds 20 s; kotekan waits for the low frequencies, which
 come later.
 
-The start times are not timed to the pulses.  A dump is whole frames of
-5.24 ms, more than three rotations of a millisecond pulsar.
+A target with a ``timing`` block has its dumps timed to the pulses: each
+start moves back, by less than one rotation, to ``lead_ms`` before a pulse
+(:func:`timed_start`).  The other targets' starts are not timed: a dump is
+whole frames of 5.24 ms, more than three rotations of a millisecond pulsar.
+
+No dump is asked for while the calibration job has withdrawn the gains
+(after a start of the F-engine): the beams are zeros until the next night's.
 
 choco's route (``POST /api/trigger/scheduled``) checks each request as it
 checks an outside telescope's trigger, sends it to the X-engines and keeps
@@ -35,6 +40,7 @@ import yaml
 from choco import tracking
 from choco.jobclient import (STATE_NAME, Degraded, post_json, refuse_unknown, run_job,
                              write_json_atomic)
+from choco.observatory import SITE_HEIGHT_M, SITE_LAT_DEG, SITE_LON_DEG
 
 log = logging.getLogger("pulsardumps")
 
@@ -52,6 +58,15 @@ ROUTE = "/api/trigger/scheduled"
 MAX_AGE_S = 15.0
 MAX_WINDOW_MS = 1000.0
 MAX_DM = 10000.0
+#: The keys of a target's ``timing``, all needed: the phase at the solar
+#: system's barycentre is ``f0 t + f1 t^2 / 2 + f2 t^3 / 6``, t from
+#: ``epoch_mjd`` plus ``epoch_s`` (TDB), and the pulse to catch comes at ``phase``.
+TIMING_KEYS = {"ra_deg", "dec_deg", "epoch_mjd", "epoch_s", "f0", "f1", "f2", "phase",
+               "lead_ms"}
+#: Dispersion delay in s = K_DM dm / nu^2, nu in MHz.
+K_DM = 4.148808e3
+#: The start time of a dump is that of this frequency.
+REFERENCE_MHZ = 400.0
 
 
 def load_config(path) -> dict:
@@ -84,12 +99,22 @@ def load_config(path) -> dict:
     for name, spec in cfg["targets"].items():
         if not isinstance(name, str) or not tracking.NAME_RE.fullmatch(name):
             raise ValueError(f"targets: {name!r} is not a target name")
-        if not isinstance(spec, dict) or set(spec) != {"window_ms", "dm"}:
-            raise ValueError(f"targets.{name} must have window_ms and dm, and no other key")
+        if not isinstance(spec, dict) or set(spec) - {"timing"} != {"window_ms", "dm"}:
+            raise ValueError(f"targets.{name} must have window_ms and dm, and no other key "
+                             "but timing")
         if not number(spec["window_ms"], 0.01, MAX_WINDOW_MS):
             raise ValueError(f"targets.{name}.window_ms must be from 0.01 to {MAX_WINDOW_MS:g}")
         if not number(spec["dm"], 0, MAX_DM):
             raise ValueError(f"targets.{name}.dm must be from 0 to {MAX_DM:g}")
+        if "timing" in spec:
+            timing = spec["timing"]
+            if not isinstance(timing, dict) or set(timing) != TIMING_KEYS:
+                raise ValueError(f"targets.{name}.timing must have {sorted(TIMING_KEYS)}")
+            if not all(number(v, -1e6, 1e6) for v in timing.values()):
+                raise ValueError(f"targets.{name}.timing: every value must be a number "
+                                 "(YAML needs the point in 1.0e-10)")
+            if not number(timing["f0"], 0.1, 1000):
+                raise ValueError(f"targets.{name}.timing.f0 must be from 0.1 to 1000 Hz")
     return cfg
 
 
@@ -101,6 +126,13 @@ def read_json(path) -> dict:
     return obj if isinstance(obj, dict) else {}
 
 
+def gains_withdrawn(calibration_dir: Path) -> bool:
+    """Whether kotekan has no gains, by the calibration job's record.  With
+    no record it is not known, and the dumps go on."""
+    state = read_json(calibration_dir / STATE_NAME)
+    return "in_force" in state and state["in_force"] is None
+
+
 def starts(cfg: dict, window: tuple[float, float], duration_s: float, now: float) -> list[float]:
     """The start times of a run's dumps, oldest first, in whole ms: those
     whose span is inside the target's *window*."""
@@ -110,6 +142,39 @@ def starts(cfg: dict, window: tuple[float, float], duration_s: float, now: float
         if window[0] <= start and start + duration_s <= window[1]:
             out.append(start)
     return out
+
+
+def rotations(timing: dict, unix: float) -> float:
+    """The pulsar's rotations since the epoch of *timing*, for a pulse of
+    infinite frequency that arrives at the telescope at *unix*."""
+    # Seconds to import, and most runs have no timed dump to ask for
+    from astropy import units as u
+    from astropy.coordinates import EarthLocation, SkyCoord
+    from astropy.time import Time
+    from astropy.utils import iers
+    iers.conf.auto_download = False
+    # UT1 from an old table: 1 s of it is 2 us of light travel time
+    iers.conf.auto_max_age = None
+    iers.conf.iers_degraded_accuracy = "ignore"
+    site = EarthLocation(lat=SITE_LAT_DEG * u.deg, lon=SITE_LON_DEG * u.deg,
+                         height=SITE_HEIGHT_M * u.m)
+    when = Time(unix, format="unix", scale="utc", location=site)
+    light = when.light_travel_time(SkyCoord(timing["ra_deg"] * u.deg, timing["dec_deg"] * u.deg),
+                                   ephemeris="builtin")
+    epoch = Time(timing["epoch_mjd"], timing["epoch_s"] / 86400, format="mjd", scale="tdb")
+    t = (when.tdb + light - epoch).to_value(u.s)
+    return timing["f0"] * t + timing["f1"] * t**2 / 2 + timing["f2"] * t**3 / 6
+
+
+def timed_start(start: float, spec: dict) -> float:
+    """The last start not after *start* that is ``lead_ms`` before a pulse
+    of the target, in whole ms."""
+    timing = spec["timing"]
+    # From a dump's start to the arrival, at infinite frequency, of the
+    # pulse lead_ms into it
+    to_pulse = timing["lead_ms"] * 1e-3 - K_DM * spec["dm"] / REFERENCE_MHZ ** 2
+    late = (rotations(timing, start + to_pulse) - timing["phase"]) % 1.0
+    return round(start - late / timing["f0"], 3)
 
 
 def request(start: float, slot: int, spec: dict) -> dict:
@@ -155,6 +220,8 @@ def run(cfg: dict, state_dir, now: float, dry_run: bool = False) -> tuple[int, d
     state = read_json(state_dir / STATE_NAME).get("targets")
     state = state if isinstance(state, dict) else {}
     sent, at_limit, problems = {}, [], []
+    if gains_withdrawn(state_dir.parent / "calibration"):
+        return 0, {"sent": sent, "at_limit": at_limit, "no_gains": True}
     stop = None
     for name, spec in sorted(cfg["targets"].items()):
         target, beam = by_name.get(name), held.get(name)
@@ -166,6 +233,8 @@ def run(cfg: dict, state_dir, now: float, dry_run: bool = False) -> tuple[int, d
         if entry.get("window_start") != round(window[0]):
             entry = {"window_start": round(window[0]), "sent": 0}
         for start in starts(cfg, window, spec["window_ms"] * 1e-3, now):
+            if "timing" in spec:
+                start = timed_start(start, spec)
             body = request(start, beam["slot"], spec)
             if dry_run:
                 log.warning("would ask for %s: beam %d, %s", name, beam["slot"], body)

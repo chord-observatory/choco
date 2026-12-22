@@ -624,7 +624,9 @@ The [pulsardumps job](jobs/pulsardumps/) (`choco-pulsardumps.timer`, every minut
 
 - A target gets dumps only while it has a tracking beam and is inside its window.
 - Each run asks for `dumps_per_run` (5) dumps of each such target. The newest starts `newest_s` (1 s) before the run, and the others are `spacing_s` (3 s) apart before it. kotekan reads a dump from a ring that holds 20 s.
-- The start times are not timed to the pulses. A dump is whole frames of 5.24 ms.
+- With a `timing` block, a target has its dumps timed to the pulses. Each start moves back, by less than one rotation, to `lead_ms` before a pulse. The block has the position, the ephemeris (`epoch_mjd`, `epoch_s`, `f0`, `f1`, `f2`) and the `phase` of the pulse. Measure the phase again on new dumps from time to time, and after a glitch.
+- Without the block, the start times are not timed to the pulses. A dump is whole frames of 5.24 ms.
+- The job asks for no dumps while the calibration job has withdrawn the gains, because the beams are then zeros. `run.json` has `no_gains`.
 - choco sends at most `baseband_trigger.max_scheduled_dumps` (100) dumps of one target in 12 hours. These are counted apart from the dumps that an outside telescope asks for. At the limit, the job stops for that target. This is not an error.
 - The dump receiver writes each dump as `baseband_raw_<event_id>`, as it writes a triggered dump. The `event_id` is the start time in milliseconds and the beam: `ms × 100 + beam`.
 - The dumps are not on the Triggered dumps page, and the dumpplot job does not draw them. The dumpgains unit puts the digital gains beside each one.

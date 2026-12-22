@@ -715,6 +715,19 @@ The user asked for dumps of the tracking beams on three pulsars, each a
 - The data rate is accepted (user): about 16 GB a night for the Crab and
   3 GB for each of the other two, at the limit.
 
+**Crab dumps timed to the pulses, and none without gains (2026-12-22).**
+Of 100 untimed dumps 54–58 held the main pulse and 14–18 both it and the
+interpulse, 13.7 ms later.  Both fit in 18.4 ms with 2.3 ms on each side.
+The phase is our own: giant pulses in the dumps of 12-18 and 12-22 came at
+0.923 and 0.919 of Jodrell's 15 OCT 26 ephemeris (their DM, 56.711, moves
+the arrival at infinite frequency by +0.004).  That is 2.6 ms before its
+prediction, and it drifts by about 0.035 ms a day, so the margin lasts
+some weeks; then ``phase``, or the ephemeris, needs an update, by hand in
+chord-sysops.  A glitch needs one at once.  The start stays in whole ms,
+which the ``event_id`` holds.  The millisecond pulsars need no timing:
+every dump spans whole rotations.  500 of the first 900 dumps were zeros,
+taken after the calibration job had withdrawn the gains.
+
 Not done: several dumps in one second are untested on the nodes (the job
 stays at one in 3 s).  dumpgains looks at every dump directory in each
 run; with hundreds more a night that scan grows.
