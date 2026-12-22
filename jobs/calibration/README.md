@@ -25,7 +25,10 @@ of it, from one acquisition. A run does these steps:
    stop. The timer can thus tick frequently.
 2. Run the pipeline on blocks of 64 frequency channels, four blocks at a time:
    load, system sensitivity, eigendecomposition. A full night does not fit in
-   memory in one piece.
+   memory in one piece. A block that fails is run once more. If it fails
+   again, the night goes on without its channels: they get no gain, and
+   `night.json` names them in `failed_blocks`. If more than a quarter of the
+   blocks fail, the night stops.
 3. Run the band stage: RFI mask, gains, flagging, interpolation.
 4. Run the ring map stage on the 54 ring-map channels. If it fails, the
    night is not stopped: the gains are published without the ring map, and

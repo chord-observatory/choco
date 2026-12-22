@@ -337,39 +337,69 @@ def test_a_night_run_late_does_not_replace_a_newer_one(tmp_path, query, monkeypa
     assert run["status"] == "ok" and run["night"] == ACQ + "_20261201"
 
 
-def fake_caput(monkeypatch, fail=()):
-    """`caput-pipeline run block_NNNN.yaml` that fails for the named blocks."""
-    code = ("import sys; name = sys.argv[1]; print('ran', name); "
-            f"sys.exit('ValueError: bad ' + name if name[6:10] in {tuple(fail)!r} else 0)")
+def fake_caput(monkeypatch, fail=(), drop=(), once=()):
+    """`caput-pipeline run block_NNNN.yaml` that writes a block's files.  It
+    fails for the blocks of *fail*, for those of *once* the first time only,
+    and leaves out the sens file of those of *drop*."""
+    code = f"""
+import pathlib, sys
+b = sys.argv[1][6:10]
+seen = pathlib.Path("seen_" + b)
+first = not seen.exists()
+seen.touch()
+if b in {tuple(fail)!r} or (first and b in {tuple(once)!r}):
+    sys.exit("ValueError: bad " + sys.argv[1])
+for name in ("sens_%s.h5", "eigen_%s.h5", "header_%s.pkl", "rm_%s.h5"):
+    if not (name.startswith("sens") and b in {tuple(drop)!r}):
+        pathlib.Path(name % b).touch()
+"""
     monkeypatch.setattr(nightly, "caput_cmd", lambda: [sys.executable, "-c", code])
+    monkeypatch.setattr(nightly.time, "sleep", lambda s: None)
 
 
-def test_run_blocks_resumes_and_reports_the_failure(tmp_path, monkeypatch):
-    fake_caput(monkeypatch, fail=("0002",))
-    with pytest.raises(RuntimeError, match=r"block 2 failed \(1\): ValueError: bad block_0002"):
-        nightly.run_blocks(tmp_path, [0, 1, 2], workers=1)
-    assert (tmp_path / "block_0000.done").exists() and (tmp_path / "block_0001.done").exists()
-    assert not (tmp_path / "block_0002.done").exists()
+def test_a_failed_block_is_left_out_and_the_others_run(tmp_path, monkeypatch):
+    # 2 fails, 5 ends well without its sens file (caput and a NaN), 7 fails once
+    fake_caput(monkeypatch, fail=("0002",), drop=("0005",), once=("0007",))
+    failed = nightly.run_blocks(tmp_path, list(range(12)), workers=3)
+    assert list(failed) == [2, 5]
+    assert "ValueError: bad block_0002" in failed[2] and "made no sens_0005.h5" in failed[5]
+    # The band's run joins what it finds: nothing of a failed block may be left
+    for b in range(12):
+        there = [p.exists() for p in nightly.block_products(tmp_path, b)]
+        there += [(tmp_path / name).exists() for name in (f"rm_{b:04d}.h5", f"block_{b:04d}.done")]
+        assert there == [b not in failed] * 5
 
-    (tmp_path / "block_0000.log").unlink()
+    # The next run makes only those again
+    for path in tmp_path.glob("seen_*"):
+        path.unlink()
     fake_caput(monkeypatch)
-    nightly.run_blocks(tmp_path, [0, 1, 2], workers=2)
-    assert (tmp_path / "block_0002.done").exists()
-    assert not (tmp_path / "block_0000.log").exists()          # a done block is not run again
+    assert nightly.run_blocks(tmp_path, list(range(12)), workers=3) == {}
+    assert sorted(p.name for p in tmp_path.glob("seen_*")) == ["seen_0002", "seen_0005"]
 
 
-def test_a_block_without_its_file_stops_the_night(tmp_path, monkeypatch):
-    """caput ends well when it drops a container with a NaN."""
+def test_a_done_block_without_its_files_runs_again(tmp_path, monkeypatch):
     fake_caput(monkeypatch)
-    nightly.run_blocks(tmp_path, [0, 1], workers=2)
-    for name in ("sens_0000.h5", "eigen_0000.h5", "eigen_0001.h5"):
-        (tmp_path / name).touch()
-    with pytest.raises(RuntimeError, match="block 1 made no sens_0001.h5"):
-        nightly.check_blocks(tmp_path, [0, 1])
-    assert (tmp_path / "block_0000.done").exists()
-    assert not (tmp_path / "block_0001.done").exists()         # the next run makes it again
-    (tmp_path / "sens_0001.h5").touch()
-    nightly.check_blocks(tmp_path, [0, 1])
+    (tmp_path / "block_0000.done").touch()
+    assert nightly.run_blocks(tmp_path, [0], workers=1) == {}
+    assert (tmp_path / "sens_0000.h5").exists()
+
+
+def test_too_many_failed_blocks_stop_the_night(tmp_path, monkeypatch):
+    fake_caput(monkeypatch, fail=("0001", "0002", "0003"))
+    with pytest.raises(RuntimeError, match="of 8 blocks failed; block 1 failed"):
+        nightly.run_blocks(tmp_path, list(range(8)), workers=1)
+
+
+def test_without_blocks():
+    freq = np.zeros(20, dtype=[("centre", "f8"), ("width", "f8")])
+    freq["centre"] = 300.0 + np.arange(20)
+    axes = {"freq": freq, "band": np.arange(5, 15)}
+    out, record = nightly.without_blocks(axes, {1: "why", 2: "last"}, 4)   # blocks of 4, 4, 2
+    assert out["band"].tolist() == [5, 6, 7, 8] and out["whole_band"].size == 10
+    assert [r["mhz"] for r in record] == [[309.0, 312.0], [313.0, 314.0]]
+    assert nightly.missing_text(record) == "309-312 MHz, 313-314 MHz"
+    same, record = nightly.without_blocks(axes, {}, 4)
+    assert np.array_equal(same["band"], axes["band"]) and record == []
 
 
 def test_publish_is_all_or_nothing(tmp_path):
@@ -451,6 +481,15 @@ def test_the_low_band_joins_the_gains_in_kotekans_frame(tmp_path):
     assert np.array_equal(both["gain"][3:], alone["gain"][3:])
     assert np.allclose(both["gain"][:3], [[0, 6j], [0, 5j], [0, 0]])
     assert np.array_equal(both["weight"][:3], [[0, 2], [0, 1], [0, 0]])
+    # A failed block's channels have no gain and count against the fractions
+    short, _ = nightly.without_blocks(axes, {1: "why"}, 2)
+    gain_part(tmp_path / "short", "n", freq, short["band"], [[2, 3], [0, 0]], [[1, 1], [0, 0]],
+              [[2, 3], [7, 8]], [[9, 9], [9, 9]])
+    part = nightly.write_kotekan_gains(tmp_path / "short", "n", found, short, "TAU_A")
+    gains = gainfile.read(tmp_path / "short" / gainfile.NAME.format(name="n"))
+    assert np.array_equal(gains["gain"][3:5], alone["gain"][3:5]) and not gains["gain"][5].any()
+    assert part["good_frac"] == pytest.approx(2 / 6)
+    assert part["filled_frac"] == pytest.approx(4 / 6)
     # The fractions are the band's, as without the low band
     assert facts["good_frac"] == pytest.approx(4 / 6) and facts["filled_frac"] == 1.0
     assert facts["low_channels"] == 1 and facts["low_inputs"] == 1
@@ -466,8 +505,9 @@ def test_a_night_keeps_its_gains_when_the_low_band_fails(tmp_path, monkeypatch):
              "before": 3.55, "after": 3.55}
     monkeypatch.setattr(nightly, "band_channels",
                         lambda path, freq_range=None: {"band": np.arange(128), "ring": [1]})
-    monkeypatch.setattr(nightly, "run_blocks", lambda work, blocks, workers: None)
-    monkeypatch.setattr(nightly, "check_blocks", lambda work, blocks: None)
+    (tmp_path / "work" / "n").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(nightly, "run_blocks", lambda work, blocks, workers: (
+        work.mkdir(exist_ok=True), (work / "inputmap.h5").touch(), {})[-1])
     monkeypatch.setattr(nightly, "run_stage", lambda work, stage, threads: None)
     seen = {}
 
@@ -508,8 +548,9 @@ def test_a_night_keeps_its_gains_when_the_ring_map_fails(tmp_path, monkeypatch):
              "before": 3.55, "after": 3.55}
     monkeypatch.setattr(nightly, "band_channels",
                         lambda path, freq_range=None: {"band": np.arange(128), "ring": [1]})
-    monkeypatch.setattr(nightly, "run_blocks", lambda work, blocks, workers: None)
-    monkeypatch.setattr(nightly, "check_blocks", lambda work, blocks: None)
+    (tmp_path / "work" / "n").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(nightly, "run_blocks", lambda work, blocks, workers: (
+        work.mkdir(exist_ok=True), (work / "inputmap.h5").touch(), {})[-1])
     fail = {"ringmap": RuntimeError("ringmap failed (1): MemoryError")}
 
     def run_stage(work, stage, threads):

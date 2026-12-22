@@ -91,6 +91,9 @@ DEFAULTS = {
 
 DECOMPOSITIONS = ("recompute", "file")
 
+#: A night goes on without the blocks that fail, up to this share of them.
+MAX_FAILED_BLOCKS = 0.25
+
 #: The low band's runs and products, in the work and the product directory.
 LOW_DIR = "low"
 
@@ -313,49 +316,100 @@ def run_stage(work: Path, stage: str, threads: int) -> None:
     log.info("%s: %.0f s", stage, time.time() - t0)
 
 
-def run_blocks(work: Path, blocks: list[int], workers: int) -> None:
+def block_products(work: Path, block: int) -> list[Path]:
+    """What the band's run reads of a block."""
+    return [work / f"sens_{block:04d}.h5", work / f"eigen_{block:04d}.h5",
+            work / f"header_{block:04d}.pkl"]
+
+
+def block_failure(work: Path, block: int, rc: int) -> str | None:
+    """Why a block that ended with *rc* has failed, or None.  caput does not
+    write a container with a NaN and still ends with 0, so the files count."""
+    if rc != 0:
+        return f"block {block} failed ({rc}): {last_line(work / f'block_{block:04d}.log')}"
+    for path in block_products(work, block):
+        if not path.exists():
+            return f"block {block} made no {path.name}: see block_{block:04d}.log"
+    return None
+
+
+def run_blocks(work: Path, blocks: list[int], workers: int) -> dict[int, str]:
     """Run the blocks' stages, *workers* at a time, one thread each.  A
-    block that finished in an earlier run is not run again."""
-    todo = [b for b in blocks if not (work / f"block_{b:04d}.done").exists()]
+    block that finished in an earlier run is not run again.
+
+    A block that fails does not stop the others.  It is run once more, alone
+    (it may have been short of memory), and if it fails again its files are
+    removed, so that the band's run joins the others without it.  Returns the
+    blocks left out and why.  Raises when more than `MAX_FAILED_BLOCKS` of
+    them fail: then the fault is not in a few channels.
+    """
+    def done(b):
+        return work / f"block_{b:04d}.done"
+
+    def run(todo, workers):
+        todo, running, failed = list(todo), {}, {}
+        while todo or running:
+            while todo and len(running) < workers:
+                b = todo.pop(0)
+                done(b).unlink(missing_ok=True)
+                for path in block_products(work, b):
+                    path.unlink(missing_ok=True)
+                out = open(work / f"block_{b:04d}.log", "w")
+                proc = subprocess.Popen(caput_cmd() + [f"block_{b:04d}.yaml"], cwd=work,
+                                        stdout=out, stderr=subprocess.STDOUT,
+                                        env=pipeline_env(1))
+                running[b] = (proc, out)
+            for b, (proc, out) in list(running.items()):
+                rc = proc.poll()
+                if rc is None:
+                    continue
+                out.close()
+                del running[b]
+                why = block_failure(work, b, rc)
+                if why is None:
+                    done(b).touch()
+                else:
+                    log.warning("%s", why)
+                    failed[b] = why
+                    if len(failed) > MAX_FAILED_BLOCKS * len(blocks):
+                        todo.clear()
+            time.sleep(1.0)
+        if len(failed) > MAX_FAILED_BLOCKS * len(blocks):
+            raise RuntimeError(f"{len(failed)} of {len(blocks)} blocks failed; "
+                               f"{failed[min(failed)]}")
+        return failed
+
+    todo = [b for b in blocks
+            if not done(b).exists() or block_failure(work, b, 0) is not None]
     log.info("%d blocks, %d to run", len(blocks), len(todo))
-    running: dict[int, tuple] = {}
-    failed = None
     t0 = time.time()
-    while todo or running:
-        while todo and failed is None and len(running) < workers:
-            b = todo.pop(0)
-            out = open(work / f"block_{b:04d}.log", "w")
-            proc = subprocess.Popen(caput_cmd() + [f"block_{b:04d}.yaml"], cwd=work, stdout=out,
-                                    stderr=subprocess.STDOUT, env=pipeline_env(1))
-            running[b] = (proc, out)
-        if failed is not None:
-            todo.clear()
-        for b, (proc, out) in list(running.items()):
-            rc = proc.poll()
-            if rc is None:
-                continue
-            out.close()
-            del running[b]
-            if rc == 0:
-                (work / f"block_{b:04d}.done").touch()
-            elif failed is None:
-                failed = f"block {b} failed ({rc}): {last_line(work / f'block_{b:04d}.log')}"
-        time.sleep(1.0)
-    if failed is not None:
-        raise RuntimeError(failed)
+    failed = run(todo, workers)
+    if failed:
+        failed = run(failed, 1)
+    for b in failed:
+        for path in (*block_products(work, b), work / f"rm_{b:04d}.h5"):
+            path.unlink(missing_ok=True)
     log.info("blocks: %.0f s", time.time() - t0)
+    return dict(sorted(failed.items()))
 
 
-def check_blocks(work: Path, blocks: list[int]) -> None:
-    """Every block must have its files.  caput does not write a container
-    with a NaN and still ends well, and the band's run would fail on the
-    missing channels after half an hour."""
-    for b in blocks:
-        for product in ("sens", "eigen"):
-            path = work / f"{product}_{b:04d}.h5"
-            if not path.exists():
-                (work / f"block_{b:04d}.done").unlink(missing_ok=True)
-                raise RuntimeError(f"block {b} made no {path.name}: see block_{b:04d}.log")
+def without_blocks(axes: dict, failed: dict[int, str], size: int) -> tuple[dict, list[dict]]:
+    """The axes with the failed blocks' channels out of ``band``
+    (``whole_band`` keeps them), and the record of what is missing."""
+    band = np.asarray(axes["band"])
+    keep = np.ones(band.size, dtype=bool)
+    record = []
+    for b, why in failed.items():
+        part = slice(b * size, (b + 1) * size)
+        keep[part] = False
+        centre = axes["freq"]["centre"][band[part]]
+        record.append({"block": b, "mhz": [float(centre.min()), float(centre.max())],
+                       "reason": why[:300]})
+    return {**axes, "band": band[keep], "whole_band": band}, record
+
+
+def missing_text(failed_blocks: list[dict]) -> str:
+    return ", ".join("{:.0f}-{:.0f} MHz".format(*f["mhz"]) for f in failed_blocks)
 
 
 def frame_gains(work: Path, name: str, axes: dict):
@@ -416,8 +470,10 @@ def write_kotekan_gains(work: Path, name: str, found: dict, axes: dict, source: 
     if changed:
         log.warning("%s: the digital gains changed within the window; the gains in kotekan's "
                     "frame are for the first set", name)
-    solved = measured_weight[axes["band"]] > 0
-    filled = k_weight[axes["band"]] > 0
+    # Of the band asked for: the channels of a failed block count as not solved
+    whole = axes.get("whole_band", axes["band"])
+    solved = measured_weight[whole] > 0
+    filled = k_weight[whole] > 0
     gainfile.write(work / gainfile.NAME.format(name=name), gain=k_gain, weight=k_weight,
                    freq=axes["freq"], labels=labels, attrs={
                        "name": name, "acquisition": found["acquisition"],
@@ -502,8 +558,9 @@ def run_low_band(work: Path, name: str, night: dict, first_file: str, ncfg: dict
     log.info("%s: low band, %d channels in %d blocks, %d inputs", name, nband, len(blocks),
              len(labels) - len(low["bad_inputs"]))
 
-    run_blocks(low_work, blocks, int(ncfg["workers"]))
-    check_blocks(low_work, blocks)
+    failed = run_blocks(low_work, blocks, int(ncfg["workers"]))
+    axes, record = without_blocks(axes, failed, size)
+    axes["failed_blocks"] = record
     run_stage(low_work, "band", int(ncfg["workers"]))
     # FlagAmplitude ends the run without gains when too few channels are good
     missing = [p.format(name=name) for p in LOW_PRODUCTS
@@ -551,12 +608,19 @@ def run_night(cfg: dict, found: dict, name: str) -> dict:
         blocks.append(block)
     (work / "band.yaml").write_text(stage_configs.band_config(
         night, name, max_hour_angle=ncfg["max_hour_angle"]))
-    (work / "ringmap.yaml").write_text(stage_configs.ringmap_config(name, axes["ring"]))
     log.info("%s: %d files, %d channels in %d blocks", name, len(found["files"]), nband,
              len(blocks))
 
-    run_blocks(work, blocks, int(ncfg["workers"]))
-    check_blocks(work, blocks)
+    failed = run_blocks(work, blocks, int(ncfg["workers"]))
+    if not (work / "inputmap.h5").exists():
+        raise RuntimeError("no inputmap.h5: block 0 did not write it")
+    # The ring map's channels that were made, by their place in the joined band
+    ring = [c - size * sum(b < c // size for b in failed) for c in axes["ring"]
+            if (work / f"rm_{c // size:04d}.h5").exists()]
+    (work / "ringmap.yaml").write_text(stage_configs.ringmap_config(name, ring))
+    axes, failed_blocks = without_blocks(axes, failed, size)
+    if failed:
+        log.warning("%s: calibrated without %s", name, missing_text(failed_blocks))
     run_stage(work, "band", int(ncfg["workers"]))
     try:
         run_stage(work, "ringmap", int(ncfg["workers"]))
@@ -572,6 +636,7 @@ def run_night(cfg: dict, found: dict, name: str) -> dict:
         try:
             low_axes = run_low_band(work, name, night, found["files"][0], ncfg)
             low_record = {"status": "ok", "channels": int(low_axes["band"].size),
+                          "failed_blocks": low_axes.get("failed_blocks", []),
                           "seconds": time.time() - t_low}
         except (RuntimeError, ValueError) as exc:
             # The band's gains do not wait for the low band's
@@ -584,6 +649,7 @@ def run_night(cfg: dict, found: dict, name: str) -> dict:
               "transit_time": float(found["transit"]),
               "hours_before": found["before"], "hours_after": found["after"],
               "files": len(found["files"]), "channels": nband, "blocks": len(blocks),
+              "failed_blocks": failed_blocks,
               "decomposition": decomposition, "ringmap": ringmap, "low_band": low_record,
               "seconds": time.time() - t0, "finished": time.time(), **facts}
     publish(work, Path(cfg["product_dir"]), name, record)
@@ -636,7 +702,8 @@ def main(argv=None) -> int:
             facts["seconds"] = record["seconds"]
             log.info("%s: done in %.0f s, %.1f %% of the band's gains solved", name,
                      record["seconds"], 100.0 * record["good_frac"])
-            return done(0, "ok", f"calibrated {name}")
+            missing = missing_text(record.get("failed_blocks") or [])
+            return done(0, "ok", f"calibrated {name}" + (f" without {missing}" if missing else ""))
         except (Degraded, OSError, ValueError, RuntimeError) as exc:
             code, reason = failure(exc, log)
             return done(code, None, reason)
