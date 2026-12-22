@@ -78,6 +78,7 @@ _BLOCK = """\
       params:
         save: {save_inputmap}
         output_name: inputmap.h5
+        use_feedmask: false
 
     - type: chord_pipeline.core.telescope.TelescopeFromData
       in: [tstream, inputmap]

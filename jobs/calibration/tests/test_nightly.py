@@ -69,6 +69,7 @@ def test_stage_configs_are_caput_configs():
     assert tasks["LoadCorrDataFiles"]["params"]["channel_range"] == [192, 256]
     assert tasks["LoadCorrDataFiles"]["params"]["exclude_datasets"] == ["eval", "evec", "erms"]
     assert tasks["QueryInputs"]["params"]["save"] is False
+    assert tasks["QueryInputs"]["params"]["use_feedmask"] is False
     assert tasks["PerformEigenDecomp"]["params"]["output_name"] == "eigen_0003.h5"
     assert tasks["SelectFreq"]["params"] == {"channel_index": [5, 60], "save": True,
                                              "output_name": "rm_0003.h5"}

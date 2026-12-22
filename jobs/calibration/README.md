@@ -199,6 +199,11 @@ A gain of 0 with weight 0 means "no solution": a masked channel, a bad input,
 a channel above 1526 MHz, or, below 300 MHz, an input that is not in rows G
 and H.
 
+A bad input is an input that kotekan flags for more than half of the night.
+The job does not use the static feed mask of `chord_util`
+(`pathfinder_feedmask.yaml`, `use_feedmask: false`): its last entry is from
+2026-11-06, and on 2026-12-21 it removed 12 inputs that see Tau A.
+
 ## Tests
 
 ```bash
